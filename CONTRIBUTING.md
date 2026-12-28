@@ -1,16 +1,31 @@
-# Como contribuir
+# Contribuir com o Walden
 
-Comece pelo [guia de compilação](README.md#primeiros-passos). O Walden está em alpha e a prioridade é manter a experiência Névoa legível e responsiva em máquinas com recursos limitados.
+Queremos que uma pessoa consiga abrir o navegador, encontrar uma aba e continuar o que estava fazendo, mesmo em uma máquina com pouca memória. Uma mudança precisa preservar a clareza da interface, os dados do usuário e a capacidade de resposta.
 
-## Escolha uma mudança pequena
+**Encontrou uma falha de segurança?** Use o [relato privado](https://github.com/HeversonSilva-gif/walden-browser/security/advisories/new). Siga [SECURITY.md](SECURITY.md) e evite publicar detalhes em uma issue ou em um pull request.
 
-- Para decisões sobre abas, espaços, PiP e permissões de leitura, procure a regra correspondente em [core](core). Mantenha o contrato C sincronizado com [src/model.rs](src/model.rs).
-- Para interface, confira os modos compacto e expandido, uma janela estreita, navegação por teclado e modo apresentação. Teste textos longos e acentos em português.
-- Para integrações com o sistema, veja [src/desktop.rs](src/desktop.rs) e [src/app](src/app). Uma nova dependência nativa deve entrar no pacote de teste e ter seus avisos de licença preservados.
-- Para o motor, altere a preparação reproduzível em [scripts/motor.py](scripts/motor.py). Não edite a instalação global do Cargo. O script valida o arquivo original pela soma SHA-256.
-- Para o atualizador, use uma pasta descartável, uma chave de teste e respostas simuladas. O formato do manifesto, a versão, o alvo e os caminhos aceitos fazem parte do contrato com o iniciador já instalado.
+## Antes de começar
 
-## Antes de enviar
+1. Confira o [roteiro](docs/ROTEIRO.md) e as [issues abertas](https://github.com/HeversonSilva-gif/walden-browser/issues). Se alguém já estiver trabalhando no problema, combine o escopo na própria discussão.
+2. Correções pequenas, testes e documentação podem vir direto em um pull request. Para um recurso novo, mudança visual ampla, dependência, alteração de formato ou de permissão, **aguarde o aceite do mantenedor na proposta**. Descreva o problema, quem ele afeta e como vamos verificar a solução.
+3. Crie um fork e um ramo com um objetivo. Siga o [guia de desenvolvimento](docs/DESENVOLVIMENTO.md). Não misture uma correção com formatação geral, mudanças de arquitetura ou atualizações de dependências sem relação.
+
+## O que a revisão exige
+
+| Área alterada | Evidência para revisar |
+| --- | --- |
+| Correção | Passos reproduzíveis, resultado esperado e teste de regressão. Quando a automação for inviável, inclua a verificação manual. |
+| Interface | Antes e depois com dados fictícios, barra compacta e expandida, janela estreita e escala de tela. Verifique teclado, foco visível, contraste, acentos, textos longos e modo apresentação. |
+| Desempenho | Compare a base e a mudança na mesma máquina e com a mesma carga. Informe versões, rodadas e variação. Inclua o custo em RAM privada, CPU e tempo da operação afetada. Use o [protocolo](bench/README.md). |
+| Núcleo e motor | Mantenha as regras de abas, PiP e permissões em [Blood](core) e confira a interface C em [model.rs](src/model.rs). Alterações do Servo devem ser reproduzíveis por [motor.py](scripts/motor.py). |
+| Perfil, rede, IA e atualização | Descreva quais dados entram e saem, permissões, recusas e recuperação. Teste em pasta descartável. Preserve os formatos consumidos pelas versões em uso ou forneça uma migração testada. |
+| Dependências e recursos visuais | Explique a necessidade, origem, licença, impacto no pacote e forma de atualização. Registre os avisos em [TERCEIROS.md](TERCEIROS.md). |
+
+Uma otimização que perde dados, desativa proteção ou prejudica uma tarefa comum fica bloqueada. Se o resultado piorar de forma repetível além da variação observada, explique o custo e discuta a decisão antes da integração. Não use uma rodada isolada para anunciar um ganho.
+
+## Antes de pedir revisão
+
+Execute os testes das áreas afetadas. Para mudanças no aplicativo, a sequência de referência é
 
 ```powershell
 .\scripts\compilar.ps1 -Release -Testes
@@ -20,11 +35,9 @@ python -B -m unittest discover -s bench -p "test_*.py"
 python -B -m unittest discover -s scripts -p "test_*.py"
 ```
 
-Use `-Rede` para incluir a navegação HTTPS a `example.org`. O teste opcional `-Carga` abre 25 janelas PiP ocultas e pode usar bastante RAM, GPU e CPU. Faça medições em uma execução separada da compilação. O [protocolo](bench/README.md) descreve a coleta e os critérios para aceitar uma amostra.
+Use `-Rede` para incluir HTTPS em `example.org`. Reserve `-Carga` para uma máquina com memória disponível para 25 vídeos. Faça medições separadas da compilação. Para testar o [atualizador](ATUALIZACOES.md), use apenas chaves de teste descartáveis e respostas simuladas.
 
-Na descrição da mudança, conte o problema que alguém percebe na interface, explique o comportamento novo e registre quais verificações passaram. Para mudanças de desempenho, inclua as versões e o procedimento de medição. Para interface, prefira capturas da nova aba ou dos exemplos locais, sem dados pessoais.
-
-Revise o conteúdo exato do commit antes do envio.
+Revise o que sairá da sua máquina, incluindo os metadados de imagens e de commits.
 
 ```powershell
 git diff --cached --check
@@ -32,6 +45,19 @@ git diff --cached --stat
 python -B scripts\revisar.py --indice
 ```
 
-A verificação procura identificadores locais e padrões conhecidos. Ela não substitui a leitura do diff. Não inclua arquivos de perfil, chaves de assinatura, binários gerados, logs, pastas de ferramentas nem credenciais. Para questões de segurança, use o [canal privado](SECURITY.md).
+- O verificador cobre padrões conhecidos. Leia o diff. Exclua perfis, histórico, logs pessoais, tokens, chaves privadas, credenciais, binários gerados e ferramentas locais.
+- Descreva o que testou, o que ficou sem testar e como desfazer a mudança. Não marque uma verificação que você não executou.
+- Você responde pelo código que envia, inclusive pelo que usou de IA. Leia, entenda, teste e confirme a origem do material. Não envie dados privados a serviços externos.
+- O código próprio usa a [MPL-2.0](LICENSE). Envie apenas material que você tenha o direito de compartilhar e preserve os avisos de terceiros.
 
-O código próprio é licenciado sob a [MPL-2.0](LICENSE). Preserve os avisos e documente a origem de qualquer material de terceiros.
+## Como uma contribuição entra na main
+
+Pull requests de colaboradores precisam da aprovação do [responsável pelo código](.github/CODEOWNERS). Mudanças de código após a aprovação exigem nova revisão. Resolva as conversas pendentes e explique como tratou os comentários. Uma aprovação de proposta permite trabalhar na ideia. A decisão de incorporar o código vem depois dos testes e da revisão.
+
+O proprietário mantém acesso direto para manutenção. Apenas o mantenedor prepara distribuições oficiais. A integração na `main` não publica uma versão.
+
+## Convivência e moderação
+
+Discuta o comportamento do produto e mostre exemplos. Respeite quem está aprendendo. Não publique dados de terceiros, ataques pessoais, assédio, discriminação, spam ou material sem autorização.
+
+O mantenedor pode pedir ajustes, fechar duplicatas e propostas fora do escopo, encerrar envios em massa sem revisão e restringir interações abusivas. Se uma contribuição for encerrada, apresente novas evidências no mesmo tópico ou indique a discussão anterior ao propor outra solução.

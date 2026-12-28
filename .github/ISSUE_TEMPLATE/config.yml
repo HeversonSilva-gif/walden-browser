@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Relatar uma vulnerabilidade em privado
+    url: https://github.com/HeversonSilva-gif/walden-browser/security/advisories/new
+    about: Use este canal para falhas de segurança e privacidade.
+  - name: Consultar as regras de contribuição
+    url: https://github.com/HeversonSilva-gif/walden-browser/blob/main/CONTRIBUTING.md
+    about: Veja como participar, testar e preparar uma mudança para revisão.

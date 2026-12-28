@@ -1,0 +1,47 @@
+name: Relatar um problema
+description: Algo falhou, ficou lento ou consumiu recursos demais.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Para vulnerabilidades, use o [canal privado](https://github.com/HeversonSilva-gif/walden-browser/security/advisories/new).
+        Utilize páginas de exemplo e dados fictícios. Remova nomes, URLs pessoais, tokens, cookies e caminhos locais.
+  - type: input
+    id: ambiente
+    attributes:
+      label: Versão do Walden e do Windows
+      description: Inclua o número da versão ou o commit e indique se usou o portátil.
+    validations:
+      required: true
+  - type: textarea
+    id: passos
+    attributes:
+      label: Como reproduzir
+      description: Comece com uma nova aba e descreva uma sequência mínima de ações.
+    validations:
+      required: true
+  - type: textarea
+    id: atual
+    attributes:
+      label: O que aconteceu
+      description: Indique a frequência e se ocorre com uma sessão vazia.
+    validations:
+      required: true
+  - type: textarea
+    id: esperado
+    attributes:
+      label: O que deveria acontecer
+    validations:
+      required: true
+  - type: textarea
+    id: medidas
+    attributes:
+      label: Medições ou imagens opcionais
+      description: Para lentidão, informe RAM e CPU no painel Recursos, quantidade de abas e vídeos, duração e se a janela estava visível. Confira o conteúdo antes de anexar.
+  - type: checkboxes
+    id: revisao
+    attributes:
+      label: Revisão do relato
+      options:
+        - label: Procurei relatos semelhantes e retirei dados pessoais e segredos.
+          required: true

@@ -1,0 +1,36 @@
+name: Propor uma melhoria
+description: Discuta o problema e os critérios de sucesso antes de programar.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Leia o [roteiro](https://github.com/HeversonSilva-gif/walden-browser/blob/main/docs/ROTEIRO.md) e as [regras](https://github.com/HeversonSilva-gif/walden-browser/blob/main/CONTRIBUTING.md).
+        Para vulnerabilidades, use o [canal privado](https://github.com/HeversonSilva-gif/walden-browser/security/advisories/new).
+  - type: textarea
+    id: problema
+    attributes:
+      label: Qual tarefa está difícil e para quem?
+      description: Conte uma situação concreta sem revelar dados pessoais.
+    validations:
+      required: true
+  - type: textarea
+    id: solucao
+    attributes:
+      label: Como seria a experiência desejada?
+      description: Descreva o menor ajuste útil e qualquer alternativa que já tentou.
+    validations:
+      required: true
+  - type: textarea
+    id: impacto
+    attributes:
+      label: O que muda na interface, no consumo e na privacidade?
+      description: Cite permissões, possíveis custos e o que ainda precisa ser medido.
+    validations:
+      required: true
+  - type: textarea
+    id: verificacao
+    attributes:
+      label: Como confirmar que funcionou?
+      description: Dê um exemplo de teste e diga qual resultado espera.
+    validations:
+      required: true

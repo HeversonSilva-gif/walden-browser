@@ -1,4 +1,4 @@
-# Atualizações do Walden Névoa
+# Atualizações do Walden
 
 O canal **alpha** usa pacotes assinados para Windows x64. O repositório do projeto é [HeversonSilva-gif/walden-browser](https://github.com/HeversonSilva-gif/walden-browser). Tornar o código público ou enviar commits para `main` não distribui uma atualização. A configuração e o empacotamento descritos aqui não publicam arquivos no GitHub.
 
@@ -37,7 +37,7 @@ A assinatura cobre o pacote do programa. A primeira distribuição do iniciador,
 
 ## Empacotamento local
 
-Quem deseja apenas compilar e executar pode seguir o [README](README.md#primeiros-passos). Esta etapa é para quem mantém uma distribuição e já possui a chave correspondente. O publicador é uma ferramenta separada e não é incluído no portátil.
+Quem deseja apenas compilar e executar pode seguir o [guia de compilação](docs/DESENVOLVIMENTO.md). Esta etapa é para quem mantém uma distribuição e já possui a chave correspondente. O publicador é uma ferramenta separada e não é incluído no portátil.
 
 Use uma sessão nova do PowerShell e uma pasta de compilação exclusiva fora do perfil do Windows e do projeto. O modo de distribuição usa um cache separado e a [remarcação dos caminhos do Rust](https://doc.rust-lang.org/rustc/remap-source-paths.html). A verificação local procura caminhos do perfil, do checkout e padrões de segredo no programa e nas bibliotecas antes de assinar. Revise também o conteúdo do ZIP. Escolha uma pasta de destino nova.
 

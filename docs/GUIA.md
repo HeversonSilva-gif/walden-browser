@@ -1,0 +1,71 @@
+# Primeiros passos com o Walden
+
+A alpha para Windows x64 é destinada a testes. Experimente os exemplos locais antes de abrir sites. Evite contas reais, senhas e dados pessoais. Leia os [limites de segurança](../SECURITY.md).
+
+O repositório oferece o [código para compilar](DESENVOLVIMENTO.md). Ainda não há instalador público. Se você já tem o portátil de uma fonte confiável, extraia a pasta inteira em um local gravável pela sua conta e abra **Walden.exe** na raiz. Mantenha a pasta `versoes` ao lado dele. O Walden não altera o navegador padrão.
+
+## Uma nota no tempo do vídeo
+
+1. Abra **⋯ → Os anéis de Saturno**. É um dos dois vídeos locais de demonstração.
+2. Clique com o botão direito no vídeo e escolha **Abrir em Picture-in-Picture**. Mova a janela pela barra de título e arraste as bordas para redimensionar.
+3. Feche a janela flutuante para devolver o vídeo à aba. No menu do vídeo, escolha **Anotar este momento**.
+4. Escreva uma nota e pressione <kbd>Ctrl</kbd> + <kbd>Enter</kbd>. Depois, clique em **Retomar** para voltar ao trecho.
+
+![O vídeo de Saturno ao lado de uma nota com o instante marcado e a ação Retomar](interface/notas.png)
+
+O limite é de **25 janelas PiP** entre todos os espaços. O desempenho depende do computador e de cada vídeo. Players próprios, DRM, determinados codecs e vídeos em frames de outros sites podem impedir a reprodução ou o destaque.
+
+## Escolha o que fica à vista
+
+| Para fazer isso | Use |
+| --- | --- |
+| Deixar mais espaço para a página | <kbd>Ctrl</kbd> + <kbd>B</kbd> alterna entre ícones e títulos. Você também pode arrastar a borda da barra lateral. |
+| Separar pesquisas | Organize abas, notas e favoritos em Pessoal, Trabalho e Estudos. |
+| Parar e continuar mais tarde | Salve uma sessão. A restauração abre a aba selecionada e deixa as demais em espera até o primeiro acesso. |
+| Reduzir o trabalho em segundo plano | Abra **⋯ → Recursos e abas** e suspenda uma página inativa. A aba será recarregada ao voltar. Salve formulários antes de suspender. |
+| Buscar uma referência | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>K</kbd> procura nas abas, notas e favoritos do espaço atual. |
+| Apresentar a tela | O modo apresentação oculta títulos, endereços já abertos e painéis pessoais. A página, os vídeos e o que você digitar continuam visíveis. |
+
+<details>
+<summary><strong>Ver a barra expandida</strong></summary>
+
+![Walden com a lista vertical de abas, sessões e favoritos](interface/expanded.png)
+
+</details>
+
+<details>
+<summary><strong>Outros atalhos</strong></summary>
+
+| Ação | Atalho |
+| --- | --- |
+| Nova aba, fechar e reabrir | `Ctrl+T`, `Ctrl+W`, `Ctrl+Shift+T` |
+| Alternar abas | `Ctrl+Tab`, `Ctrl+Shift+Tab` |
+| Editar o endereço ou pesquisar | `Ctrl+L` ou `Ctrl+K` |
+| Abrir as notas e salvar uma nota | `Ctrl+Shift+N` e `Ctrl+Enter` |
+| Adicionar ou remover favorito | `Ctrl+D` |
+| Abrir o agente | `Ctrl+Shift+A` |
+| Recarregar, voltar e avançar | `F5`, `Alt+←` e `Alt+→` |
+| Aumentar, diminuir e restaurar o zoom | `Ctrl++`, `Ctrl+−` e `Ctrl+0` |
+| Alternar foco e sair de um modo | `F11` e `Esc` |
+
+</details>
+
+## Quando o computador ficar lento
+
+Abra **⋯ → Recursos e abas**. A RAM privada indica quanto da memória física é de uso exclusivo do aplicativo e dos seus processos diretos de conteúdo. O iniciador do portátil e o Ollama ficam fora da conta.
+
+Para liberar memória, salve qualquer trabalho em andamento, troque de aba e escolha **Suspender** na página que pode ser recarregada. O conteúdo não salvo se perde. A aba ativa e os vídeos flutuantes ficam protegidos dessa ação. Se a meta é trabalhar com muitas referências, salve uma sessão e reabra só as que precisar.
+
+## IA local e privacidade
+
+O agente é opcional. Com o [Ollama](https://ollama.com/) em execução, informe o nome de um modelo local já instalado, conforme `ollama list`. Se quiser incluir um trecho da página, selecione o texto, autorize uma leitura e confira a prévia antes de enviar. O agente não tem controle sobre o navegador.
+
+- **Dados locais.** O Windows protege o perfil com DPAPI no contexto da sua conta. Rascunhos não salvos ficam na memória. Os espaços separam a organização das abas e compartilham a sessão de navegação.
+- **Conexões.** As buscas confirmadas na barra de endereços usam o DuckDuckGo. O agente consulta o Ollama local quando você envia uma pergunta. A busca interna do espaço usa os dados locais.
+- **Proteção de rede.** O escudo usa [adblock-rust](https://github.com/brave/adblock-rust) e uma [lista reduzida de regras](../assets/filtros.txt). A cobertura é parcial. Não há filtros cosméticos nem atualização automática dessas listas.
+
+## Atualizar uma cópia portátil
+
+O pacote portátil pode verificar e preparar atualizações em segundo plano. Escolha **⋯ → Atualizações** para conferir o canal, verificar agora ou desligar o download automático. Depois de preparada, a nova versão será testada na próxima abertura. Salve formulários e notas antes de escolher reiniciar.
+
+Veja [como funcionam as assinaturas, o canal do GitHub e a recuperação](../ATUALIZACOES.md).

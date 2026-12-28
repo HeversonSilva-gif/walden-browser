@@ -1,4 +1,4 @@
-# Validação do Walden Névoa 0.2.0 alpha
+# Validação do Walden 0.2.0 alpha
 
 A versão foi compilada em modo otimizado para Windows x64. Os testes usam perfis descartáveis, documentos de teste e os dois clipes locais do projeto. Os [resultados da versão 0.1.0](VALIDACAO-0.1.0.md) ficam separados porque aquela versão executava o conteúdo no processo da interface.
 
@@ -28,7 +28,7 @@ A seleção do item de PiP no menu de contexto é feita por código após locali
 
 ## Como repetir
 
-Depois de [preparar o ambiente](README.md#primeiros-passos), use o PowerShell na raiz do projeto.
+Depois de [preparar o ambiente](docs/DESENVOLVIMENTO.md), use o PowerShell na raiz do projeto.
 
 ```powershell
 .\scripts\compilar.ps1 -Release -Testes -Rede

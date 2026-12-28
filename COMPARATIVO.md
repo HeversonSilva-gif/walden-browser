@@ -1,4 +1,4 @@
-# Desempenho do Walden Névoa
+# Desempenho do Walden
 
 A versão **0.2.0 alpha** separa a interface dos processos de conteúdo e usa um iniciador no portátil. Isso altera tanto o custo de abertura quanto a quantidade de RAM. A medição de memória inclui o grupo de processos inteiro. O [protocolo](bench/README.md) descreve as duas baterias, os critérios de aceitação e as tarefas de diagnóstico.
 

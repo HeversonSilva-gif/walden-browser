@@ -1,4 +1,4 @@
-# Walden Névoa em comparação com Zen, Firefox, Brave e Chrome
+# Walden em comparação com Zen, Firefox, Brave e Chrome
 
 > **Arquivo da versão 0.1.0 alpha.** Os comandos e resultados abaixo correspondem à primeira versão. Consulte [a versão atual](COMPARATIVO.md) para o protocolo atualizado.
 

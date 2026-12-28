@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="3024" height="72" viewBox="0 0 1008 24" stroke="#fff" stroke-width="1.74" stroke-linecap="round" stroke-linejoin="round" fill="none">
+  <path id="plus" transform="translate(0 0)" d="M5 12h14M12 5v14"/>
+  <path id="minus" transform="translate(24 0)" d="M5 12h14"/>
+  <path id="close" transform="translate(48 0)" d="M6 6l12 12M18 6 6 18"/>
+  <path id="back" transform="translate(72 0)" d="M20 12H4m7-7-7 7 7 7"/>
+  <path id="next" transform="translate(96 0)" d="M4 12h16m-7-7 7 7-7 7"/>
+  <path id="chev" transform="translate(120 0)" d="m6 9 6 6 6-6"/>
+  <path id="right" transform="translate(144 0)" d="m9 6 6 6-6 6"/>
+  <path id="check" transform="translate(168 0)" d="m5 12 4.5 4.5L19 6.8"/>
+  <path id="rail" transform="translate(192 0)" d="M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm4 0v16"/>
+  <path id="reload" transform="translate(216 0)" d="M20 9a8.5 8.5 0 1 0 .1 6M20 4v5h-5"/>
+  <path id="search" transform="translate(240 0)" d="M17.4 10.5a6.9 6.9 0 1 1-13.8 0 6.9 6.9 0 0 1 13.8 0Zm-1.9 5.1 5 5"/>
+  <path id="layers" transform="translate(264 0)" d="M2 7.8 12 3l10 4.8L12 13 2 7.8Zm0 4.4 10 5.2 10-5.2m-20 4.6 10 5 10-5"/>
+  <path id="folder" transform="translate(288 0)" d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+  <path id="bookmark" transform="translate(312 0)" d="M6 4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17l-6-4-6 4z"/>
+  <path id="star" transform="translate(336 0)" d="m12 2.8 2.9 6 6.6.9-4.8 4.6 1.2 6.5-5.9-3.2-5.9 3.2 1.2-6.5-4.8-4.6 6.6-.9Z"/>
+  <path id="shield" transform="translate(360 0)" d="M12 2 4 5v6.2c0 4.8 3.2 8.4 8 10.8 4.8-2.4 8-6 8-10.8V5Zm-3.5 9.7 2.6 2.4 4.7-5.3"/>
+  <path id="note" transform="translate(384 0)" d="M21 10V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h9m7-10v3l-7 7v-5a2 2 0 0 1 2-2h5M7 8h9M7 12h4"/>
+  <path id="spark" transform="translate(408 0)" d="M10.8 4.4c.8 5.1 3 7.1 8 8.1-5 .9-7.1 3-8 8.3-1-5.2-3-7.3-8.3-8.3 5.3-1 7.4-3 8.3-8.1ZM19.1 1.9v5m-2.5-2.5h5M19 17v4m-2-2h4"/>
+  <path id="dots" transform="translate(432 0)" stroke-width="3.6" d="M4.7 12h.3m6.8 0h.3m6.8 0h.3"/>
+  <path id="sliders" transform="translate(456 0)" d="M3 7h4m4.5 0H21M3 17h9.5m4.5 0h4M11.5 7A2.25 2.25 0 1 1 7 7a2.25 2.25 0 0 1 4.5 0ZM17 17a2.25 2.25 0 1 1-4.5 0 2.25 2.25 0 0 1 4.5 0Z"/>
+  <path id="pop" transform="translate(480 0)" d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h6m-1 9L21 3m-7 0h7v7"/>
+  <path id="pip" transform="translate(504 0)" d="M21 10V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4m3-8h10v8H12z"/>
+  <path id="ret" transform="translate(528 0)" d="M20 10V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4m4-7h9v7h-9zM7 12V8h4m-4 0 4 4"/>
+  <path id="play" transform="translate(552 0)" d="M6 4.8c0-.8.8-1.2 1.5-.8l12 7.2c.7.4.7 1.2 0 1.6L7.5 20c-.7.4-1.5 0-1.5-.8Z"/>
+  <path id="pause" transform="translate(576 0)" d="M6.2 4.6h3.4v14.8H6.2zM14.4 4.6h3.4v14.8h-3.4z"/>
+  <path id="skip" transform="translate(600 0)" d="M5 5v14l11-7zm14 0v14"/>
+  <path id="mute" transform="translate(624 0)" d="M3 9v6h5l5 4V5L8 9H3zm14 1 5 5m0-5-5 5"/>
+  <path id="sound" transform="translate(648 0)" d="M3 9v6h5l5 4V5L8 9H3zm14-1a6 6 0 0 1 0 8m2-11a10 10 0 0 1 0 14"/>
+  <path id="full" transform="translate(672 0)" d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5"/>
+  <path id="handle" transform="translate(696 0)" d="m6 19 13-13m-6 13 6-6"/>
+  <path id="help" transform="translate(720 0)" d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Zm-12-2.5a3 3 0 1 1 4.4 2.7c-1 .5-1.4 1.1-1.4 2m0 2.9v.15"/>
+  <path id="clock" transform="translate(744 0)" d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l4 2"/>
+  <path id="book" transform="translate(768 0)" d="M2 5c3.5-1 7-1 10 1 3-2 6.5-2 10-1v14c-3.5-1-7-1-10 1-3-2-6.5-2-10-1zM12 6v14"/>
+  <path id="globe" transform="translate(792 0)" d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Zm-18 0h18M12 3c-5 4.1-5 13.9 0 18 5-4.1 5-13.9 0-18Z"/>
+  <path id="meter" transform="translate(816 0)" d="M4 18a9 9 0 1 1 16 0M12 14l5-5M4 18h16"/>
+  <path id="link" transform="translate(840 0)" d="M10 14a5 5 0 0 0 7 .1l3-3a5 5 0 0 0-7-7l-2 2m3 4a5 5 0 0 0-7-.1l-3 3a5 5 0 0 0 7 7l2-2"/>
+  <path id="lock" transform="translate(864 0)" d="M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3"/>
+  <path id="privacy" transform="translate(888 0)" d="m3 3 18 18M10 5h2c5 0 8 4 10 7l-3 4M7 7a18 18 0 0 0-5 5c2 3 5 7 10 7 2 0 4-.5 5-1.6M9.6 10A3.2 3.2 0 0 0 14 14.4"/>
+  <path id="bag" transform="translate(912 0)" d="M4 7h16a1.5 1.5 0 0 1 1.5 1.5v10A1.5 1.5 0 0 1 20 20H4a1.5 1.5 0 0 1-1.5-1.5v-10A1.5 1.5 0 0 1 4 7ZM9 7V4h6v3M3 12h18m-10 0v2h2v-2"/>
+  <path id="profile" transform="translate(936 0)" d="M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM5 20a7 6 0 1 1 14 0"/>
+  <path id="download" transform="translate(960 0)" d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/>
+  <path id="focus" transform="translate(984 0)" d="M8 4H4v4m12-4h4v4M8 20H4v-4m12 4h4v-4M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z"/>
+</svg>

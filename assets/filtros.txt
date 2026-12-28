@@ -1,0 +1,46 @@
+! Walden · lista inicial de rede
+! Domínios de publicidade e medição. Sem injeção de scripts.
+! Origem reservada para a prova local de bloqueio.
+||ads.walden.invalid^
+||doubleclick.net^
+||googlesyndication.com^
+||googleadservices.com^
+||adservice.google.com^
+||adservice.google.com.br^
+||amazon-adsystem.com^
+||advertising.com^
+||adnxs.com^
+||adsrvr.org^
+||adform.net^
+||ads.pubmatic.com^
+||openx.net^
+||rubiconproject.com^
+||casalemedia.com^
+||bidswitch.net^
+||criteo.com^
+||criteo.net^
+||outbrain.com^
+||taboola.com^
+||ads.linkedin.com^
+||adroll.com^
+||ads-twitter.com^
+||ad.gt^
+||analytics.tiktok.com^
+||pixel.facebook.com^
+||connect.facebook.net/*/fbevents.js
+||google-analytics.com^
+||googletagservices.com^
+||scorecardresearch.com^
+||hotjar.com^
+||clarity.ms^
+||bat.bing.com^
+||snap.licdn.com^
+||quantserve.com^
+||ads.yahoo.com^
+||ad.doubleclick.net^
+||ads-api.twitter.com^
+||ads.reddit.com^
+||pagead2.googlesyndication.com^
+||pixel.wp.com^
+||analytics.twitter.com^
+||tracking.tradetracker.net^

@@ -1,0 +1,197 @@
+namespace walden
+
+// Rows belong to the caller. Id zero is an unused slot, never a real page.
+// The session contains no URL, password, network handle or foreign pointer.
+@repr(C) @derive(Copy)
+pub struct Session {
+    last_id: u32 = 0
+    space: u32 = 1
+    active: u32 = 0
+    expanded: u32 = 0
+    panel: u32 = 0
+    focus: u32 = 0
+    presentation: u32 = 0
+    grant: u32 = 0
+}
+
+priv fn activate(mut state: Session, mut tabs: [Tab], id: u32) -> u32 {
+    let slot = tabs.len()
+    for i in 0..tabs.len() {
+        if tabs[i].id == id { slot = i }
+    }
+    if id == 0 || slot == tabs.len() { return 0 }
+    let space = tabs[slot].space
+    if state.active != id {
+        state.grant = 0
+        if state.space != space || state.panel == 2 { state.panel = 0 }
+    }
+    for tab in mut tabs {
+        if tab.space == space { tab.selected = 0 }
+    }
+    state.active = id
+    state.space = space
+    tabs[slot].selected = 1
+    tabs[slot].sleeping = 0
+    1
+}
+
+priv fn open(mut state: Session, mut tabs: [Tab], space: u32) -> u32 {
+    if space == 0 || space > 3 || state.last_id == 4294967295 { return 0 }
+    for i in 0..tabs.len() {
+        if tabs[i].id == 0 {
+            state.last_id = state.last_id + 1
+            let id = state.last_id
+            tabs[i] = Tab { id, space }
+            state.panel = 0
+            return activate(mut state, mut tabs, id)
+        }
+    }
+    0
+}
+
+priv fn close(mut state: Session, mut tabs: [Tab], id: u32) -> u32 {
+    if id == 0 { return 0 }
+    for i in 0..tabs.len() {
+        if tabs[i].id != id { continue }
+        let old = tabs[i]
+        // Pick the neighbour to the right, falling back to the left.
+        let next: u32 = 0
+        for j in 0..tabs.len() {
+            if j != i && tabs[j].space == old.space {
+                next = tabs[j].id
+                if j > i { break }
+            }
+        }
+        if old.selected == 1 && next == 0 && state.last_id == 4294967295 { return 0 }
+        tabs[i] = Tab { id: 0, space: 0 }
+        if old.selected == 0 { return 1 }
+        if state.active == id {
+            if next == 0 { return open(mut state, mut tabs, old.space) }
+            return activate(mut state, mut tabs, next)
+        }
+        for tab in mut tabs {
+            if next != 0 && tab.id == next { tab.selected = 1 }
+        }
+        return 1
+    }
+    0
+}
+
+priv fn change_space(mut state: Session, mut tabs: [Tab], space: u32) -> u32 {
+    if space == state.space { return 1 }
+    let id: u32 = 0
+    for t in tabs {
+        if t.space == space && t.selected == 1 { id = t.id }
+    }
+    if id == 0 { return open(mut state, mut tabs, space) }
+    activate(mut state, mut tabs, id)
+}
+
+priv fn cycle(mut state: Session, mut tabs: [Tab], reverse: bool) -> u32 {
+    let adjacent: u32 = 0
+    let wrap: u32 = 0
+    let passed = false
+    for i in 0..tabs.len() {
+        let index = if reverse { tabs.len() - 1 - i } else { i }
+        let tab = tabs[index]
+        if tab.space != state.space { continue }
+        if wrap == 0 { wrap = tab.id }
+        if passed { adjacent = tab.id
+            break }
+        if tab.id == state.active { passed = true }
+    }
+    let id = if adjacent == 0 { wrap } else { adjacent }
+    activate(mut state, mut tabs, id)
+}
+
+priv fn detach(mut tabs: [Tab], id: u32) -> u32 {
+    if count_floating(tabs) >= 25 { return 0 }
+    for tab in mut tabs {
+        if tab.id == id && tab.sleeping == 0 && tab.floating == 0 {
+            tab.floating = 1
+            return 1
+        }
+    }
+    0
+}
+
+// Restore a batch in the original order. The host validates the page data,
+// then reserves one empty slot per page at the end of its own buffer.
+@export("walden_restore")
+pub fn restore(mut state: Session, mut tabs: [Tab], start: u64, selected: u64) -> u32 {
+    if start >= tabs.len() || selected >= tabs.len() - start { return 0 }
+    if tabs.len() - start > (4294967295 - state.last_id).to_u64() { return 0 }
+    for i in start..tabs.len() {
+        if tabs[i].id != 0 { return 0 }
+    }
+    for i in start..tabs.len() {
+        state.last_id = state.last_id + 1
+        tabs[i] = Tab { id: state.last_id, space: state.space, sleeping: 1 }
+    }
+    state.panel = 0
+    let active = tabs[start + selected].id
+    activate(mut state, mut tabs, active)
+}
+
+// Numeric commands form the ABI with src/model.rs. Only presentation and
+// lifecycle decisions cross here. The caller owns/drops native resources.
+@export("walden_step")
+pub fn step(mut state: Session, mut tabs: [Tab], command: u32, arg: u32) -> u32 {
+    let current_space = state.space
+    if command == 1 { return open(mut state, mut tabs, current_space) }
+    if command == 2 { return close(mut state, mut tabs, arg) }
+    if command == 3 { return activate(mut state, mut tabs, arg) }
+    if command == 4 { return change_space(mut state, mut tabs, arg) }
+    if command == 5 { return cycle(mut state, mut tabs, arg != 0) }
+    if command == 6 {
+        state.expanded = if arg == 0 { 0 } else { 1 }
+        return 1
+    }
+    if command == 7 {
+        // During presentation only Spaces, Options and closing a panel are safe.
+        if arg > 10 { return 0 }
+        if state.presentation != 0 && arg != 0 && arg != 6 && arg != 7 { return 0 }
+        state.grant = 0
+        state.focus = 0
+        state.panel = if state.panel == arg { 0 } else { arg }
+        return 1
+    }
+    if command == 8 {
+        state.grant = 0
+        state.panel = 0
+        state.focus = 1 - state.focus
+        return 1
+    }
+    if command == 9 {
+        state.presentation = 1 - state.presentation
+        state.panel = 0
+        state.grant = 0
+        return 1
+    }
+    if arg == 0 { return 0 }
+    if command == 10 { return detach(mut tabs, arg) }
+    for tab in mut tabs {
+        if tab.id != arg { continue }
+        if command == 11 {
+            tab.floating = 0
+            return 1
+        }
+        if command == 12 && tab.id != state.active && tab.floating == 0 {
+            tab.sleeping = 1
+            return 1
+        }
+        if command == 13 && tab.id == state.active && state.panel == 2 && state.presentation == 0 {
+            state.grant = arg
+            return 1
+        }
+        if command == 14 && state.grant == arg && tab.id == state.active {
+            state.grant = 0
+            return 1
+        }
+        if command == 15 {
+            if state.grant == arg { state.grant = 0 }
+            return 1
+        }
+    }
+    0
+}

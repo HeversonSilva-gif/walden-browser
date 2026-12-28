@@ -1,0 +1,32 @@
+Walden · Névoa
+0.2.0 alpha para Windows x64
+
+Extraia a pasta inteira e abra Walden.exe na raiz. Mantenha a pasta versoes,
+os arquivos de configuração e os avisos de licença no mesmo local.
+Use páginas de confiança e dados de teste. O isolamento de conteúdo ainda
+é parcial. Senhas não são salvas. Evite usar contas reais nesta alpha.
+
+Para experimentar o vídeo flutuante, abra o menu de três pontos e escolha
+Órbita baixa. Clique com o botão direito no vídeo e selecione Abrir em
+Picture-in-Picture. Mova a janela pela barra de título, arraste as bordas
+para redimensionar e feche a janela para devolver o vídeo à aba.
+
+No menu do vídeo, escolha Anotar este momento. Ao salvar a nota, você
+poderá voltar ao trecho marcado usando Retomar.
+
+Ctrl+B          Alternar entre abas compactas e expandidas
+Ctrl+T          Nova aba
+Ctrl+L          Editar endereço
+Ctrl+Shift+K    Buscar nas abas, notas e favoritos do espaço atual
+Ctrl+Shift+N    Notas rápidas
+Ctrl+Enter      Salvar nota
+Ctrl+Shift+A    Agente local, que requer Ollama e modelo instalado
+F11             Modo foco
+
+Em ⋯ → Atualizações, veja o canal, verifique a versão ou desative o download
+automático. Uma atualização é testada na próxima abertura. Antes de reiniciar,
+salve formulários, sessões e notas em edição. Consulte ATUALIZACOES.md.
+
+Buscas na web são enviadas ao DuckDuckGo ao confirmar. O bloqueador usa uma
+lista local reduzida. O perfil fica em %LOCALAPPDATA%\Walden\Nevoa.
+Código e ajuda em https://github.com/HeversonSilva-gif/walden-browser

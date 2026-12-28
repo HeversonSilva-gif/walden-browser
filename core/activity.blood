@@ -1,0 +1,52 @@
+namespace walden
+
+// A manual check bypasses this schedule. Clock changes must never postpone
+// the next automatic attempt indefinitely or make it run in a busy loop.
+@export("walden_update_delay")
+pub fn update_delay(now: u64, last: u64) -> u64 {
+    if last == 0 || last > now { return 30 }
+    let elapsed = now - last
+    if elapsed >= 43200 { return 30 }
+    let remaining: u64 = 43200 - elapsed
+    if remaining < 30 { return 30 }
+    remaining
+}
+
+// A floating surface has independent visibility. In particular, minimizing the
+// main window should stop ordinary pages while leaving a visible PiP untouched.
+@export("walden_should_draw")
+pub fn should_draw(active: u32, main_hidden: u32, floating: u32, video_hidden: u32) -> u32 {
+    if floating != 0 {
+        if video_hidden == 0 { return 1 }
+        return 0
+    }
+    if active != 0 && main_hidden == 0 { return 1 }
+    0
+}
+
+test "updater waits twelve hours and handles clock jumps" {
+    assert update_delay(5, 0) == 30
+    assert update_delay(30, 35) == 30
+    assert update_delay(50000, 50000) == 43200
+    assert update_delay(200, 100) == 43100
+    assert update_delay(93200, 50000) == 30
+    assert update_delay(93199, 50000) == 30
+}
+
+test "PiP is independent of main window visibility" {
+    assert should_draw(1, 0, 0, 0) == 1
+    assert should_draw(0, 0, 0, 0) == 0
+    assert should_draw(1, 1, 0, 0) == 0
+    assert should_draw(0, 1, 1, 0) == 1
+    assert should_draw(1, 0, 1, 1) == 0
+}
+
+test "an update panel is hidden in presentation mode" {
+    let session = Session {}
+    let tabs = [Tab { id: 1, space: 1 }]
+    assert step(mut session, mut tabs, 7, 10) == 1
+    assert session.panel == 10
+    assert step(mut session, mut tabs, 9, 0) == 1
+    assert step(mut session, mut tabs, 7, 10) == 0
+    assert step(mut session, mut tabs, 7, 11) == 0
+}

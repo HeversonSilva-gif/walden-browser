@@ -1,0 +1,65 @@
+namespace walden
+
+// An intent is a UI decision, never a URL validator. The host parses the
+// candidate again and only allows http(s) with no embedded credentials.
+@export("walden_intent")
+pub fn intent(bytes: [u8]) -> u32 {
+    if bytes.len() == 0 || bytes.len() > 8192 { return 0 }
+    let text = std.bytes.to_str(bytes) ?? ""
+    if text.is_empty() || text.contains("\\") { return 0 }
+    for b in bytes {
+        if b < 32 || b == 127 { return 0 }
+    }
+    if text.starts_with("https://") || text.starts_with("http://") { return 1 }
+    let host = text.split("/")[0]
+    if host.contains("@") { return 0 }
+    if host.contains(":") {
+        let parts = host.split(":")
+        if parts.len() != 2 || parts[1].is_empty() || parts[0].is_empty() { return 0 }
+        for b in std.bytes.of_str(parts[1]) {
+            if b < 48 || b > 57 { return 0 }
+        }
+        return 2
+    }
+    if !text.contains(" ") && host.contains(".") { return 2 }
+    3
+}
+
+// Compute in logical points. The host converts to physical pixels once.
+@repr(C) @derive(Copy)
+pub struct Layout {
+    rail: u32
+    bar: u32
+    panel: u32
+    inset: u32
+}
+
+@export("walden_layout")
+pub fn layout(state: Session, width: u32) -> Layout {
+    if state.focus != 0 { return Layout { rail: 0, bar: 0, panel: 0, inset: 0 } }
+    let panel: u32 = if state.panel == 0 { 0 } else if width < 860 { 278 } else { 328 }
+    let narrow = width < panel + 754
+    let rail: u32 = if state.expanded == 0 || narrow { 44 } else { 222 }
+    Layout { rail, bar: 48, panel, inset: 7 }
+}
+
+test "address field distinguishes address, host, search, unsafe scheme" {
+    assert intent(std.bytes.of_str("https://exemplo.org/")) == 1
+    assert intent(std.bytes.of_str("localhost:8080")) == 2
+    assert intent(std.bytes.of_str("walden.com.br")) == 2
+    assert intent(std.bytes.of_str("nevoa na floresta")) == 3
+    assert intent(std.bytes.of_str("file:///c:/private")) == 0
+    assert intent(std.bytes.of_str("javascript:alert(1)")) == 0
+    assert intent(std.bytes.of_str("user:secret@host")) == 0
+    assert intent(std.bytes.of_str("a\nb")) == 0
+}
+
+test "narrow panels collapse the rail, focus frees the entire page" {
+    let state = Session { expanded: 1 }
+    assert layout(state, 1000).rail == 222
+    state.panel = 1
+    assert layout(state, 1000).rail == 44
+    state.focus = 1
+    assert layout(state, 1000).panel == 0
+    assert layout(state, 1000).bar == 0
+}

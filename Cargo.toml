@@ -1,0 +1,47 @@
+[package]
+name = "walden"
+version = "0.2.0"
+edition = "2024"
+publish = false
+license = "MPL-2.0"
+
+[features]
+default = ["video"]
+video = ["servo/media-gstreamer"]
+
+[dependencies]
+servo = { version = "=0.9.0", default-features = false, features = ["aws-lc-rs", "bundled", "js_jit", "harfrust", "multiprocess"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+winit = "0.30.13"
+euclid = "0.22"
+webrender_api = "0.70"
+egui = "=0.38.1"
+egui_glow = "=0.38.1"
+egui-winit = { version = "=0.38.1", default-features = false, features = ["clipboard"] }
+image = { version = "0.25", default-features = false, features = ["webp", "png"] }
+url = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_Security_Cryptography", "Win32_System_ProcessStatus", "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader"] }
+adblock = "0.14.0"
+ureq = { version = "3.6", default-features = false }
+http = "1"
+
+[build-dependencies]
+bindgen = "0.72"
+resvg = {version = "=0.50.0", default-features = false }
+
+[profile.dev]
+debug = 0
+incremental = false
+[profile.release]
+debug = 0
+strip = "debuginfo"
+opt-level = 2
+
+[profile.release.package.servo-layout]
+opt-level = 3
+
+[patch.crates-io]
+# Prepared and pinned by scripts/motor.py, without modifying Cargo's registry.
+servo-script = { path = ".tools/motor/servo-script-0.9.0" }

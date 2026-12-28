@@ -1,0 +1,49 @@
+namespace walden
+
+@repr(C) @derive(Copy)
+pub struct Tab {
+    id: u32
+    space: u32
+    floating: u32 = 0
+    sleeping: u32 = 0
+    selected: u32 = 0
+}
+
+priv fn count_floating(tabs: [Tab]) -> u32 {
+    let count: u32 = 0
+    for tab in tabs {
+        if tab.floating != 0 { count = count + 1 }
+    }
+    count
+}
+
+@export("walden_pip_slots")
+pub fn pip_slots(tabs: [Tab]) -> u32 {
+    let used = count_floating(tabs)
+    if used >= 25 { 0 } else { 25 - used }
+}
+
+test "the PiP budget includes every space" {
+    let tabs = [Tab { id: 1, space: 1, floating: 1 }, Tab { id: 2, space: 2, floating: 1 }]
+    assert pip_slots(tabs) == 23
+}
+
+// Only limit presentation. Audio, playback clocks and user input continue
+// at their original rates. A focused video retains the full PiP cadence.
+@export("walden_frame_period")
+pub fn frame_period(count: u32, floating: u32, focused: u32) -> u32 {
+    if floating == 0 { return 16 }
+    if count <= 4 || focused != 0 { return 33 }
+    if count <= 10 { return 42 }
+    if count <= 16 { return 55 }
+    83
+}
+
+test "a busy desktop favours the focused player and the foreground page" {
+    assert frame_period(1, 1, 0) == 33
+    assert frame_period(9, 1, 0) == 42
+    assert frame_period(14, 1, 0) == 55
+    assert frame_period(25, 1, 0) == 83
+    assert frame_period(25, 1, 1) == 33
+    assert frame_period(25, 0, 0) == 16
+}

@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Walden · Desempenho no Windows</title>
+<style>
+:root{--ink:var(--foreground,#203440);--weak:var(--muted-foreground,#5b6b74);--rule:var(--border,#d6e0e5);--tint:var(--secondary,#eff4f6);--surface:var(--card,#fff);--key:var(--chart-2,#177963);--corner:var(--radius,14px);color-scheme:light dark}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);font-size:14px;line-height:1.4}
+main{max-width:980px;margin:auto}
+button,select{font:inherit;color:inherit;cursor:pointer}
+button{border:0;background:transparent}
+header{display:flex;align-items:center;justify-content:space-between;gap:9px;flex-wrap:wrap;margin:3px 0 14px}
+nav{display:flex;background:var(--tint);border-radius:calc(.8 * var(--corner));padding:3px;gap:2px}
+nav button{font-size:13px;line-height:28px;font-weight:520;white-space:nowrap;padding:1px 12px;border-radius:calc(.67 * var(--corner));color:var(--weak)}
+nav button[aria-pressed=true]{background:var(--surface);box-shadow:0 1px 3px #0001;color:var(--ink);font-weight:650}
+.legend{font-size:12px;color:var(--weak);display:flex;align-items:center;gap:6px}
+.legend i{width:10px;height:10px;background:var(--key);border-radius:4px}
+.sensitivity{margin:0 0 13px;display:flex;flex-wrap:wrap;align-items:center;gap:7px 12px;font-size:12px;color:var(--weak)}
+.sensitivity label{color:var(--ink);cursor:pointer;font-weight:550;display:flex;align-items:center;gap:6px}
+.sensitivity input{margin:0;accent-color:var(--key);width:15px;height:15px}
+[hidden]{display:none!important}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+article{padding:16px;background:var(--surface);border:1px solid var(--rule);border-radius:var(--corner)}
+h2{font-size:15px;line-height:1.25;letter-spacing:-.02em;font-weight:640;margin:0 0 4px}
+p{margin:0;font-size:12px;color:var(--weak)}
+article>p{margin-bottom:11px}
+.row{display:grid;grid-template-columns:60px minmax(30px,1fr) 74px;align-items:center;gap:10px;min-height:31px;cursor:pointer;padding:0;width:100%;text-align:left;font-size:12.5px;line-height:1.2;font-variant-numeric:tabular-nums;outline-offset:2px}
+.row b{font-weight:480}
+.row:first-of-type b,.row:first-of-type .value{font-weight:700}
+.row[data-name=Walden] b{font-weight:670}
+.track{height:8px;border-radius:4px;background:color-mix(in srgb,var(--ink) 7%,transparent);overflow:hidden}
+.track i{display:block;border-radius:4px;height:100%;background:color-mix(in srgb,var(--ink) 43%,transparent)}
+.row[data-name=Walden] i{background:var(--key)}
+.row:hover .track i,.row:focus-visible .track i{filter:brightness(.83)}
+.row.compare b{text-decoration:underline;text-underline-offset:3px}
+.value{font-weight:540;text-align:right}
+#detail{border-top:1px solid var(--rule);padding:11px 0 2px;margin-top:14px;font-size:12px;color:var(--weak);font-variant-numeric:tabular-nums}
+#detail strong{color:var(--ink);font-weight:605}
+footer{font-size:12px;color:var(--weak);margin:9px 0 4px}
+@media(max-width:615px){.grid{grid-template-columns:minmax(0,1fr);gap:10px}.legend{margin:0 4px}nav{display:flex;width:100%;flex-wrap:wrap}nav button{padding:1px 4px;font-size:12px;flex:1}header{margin-bottom:10px}.row{min-height:29px}}
+@media(prefers-color-scheme:dark){:root{--ink:var(--foreground,#e3e9ec);--weak:var(--muted-foreground,#a5b3bd);--rule:var(--border,#36434b);--tint:var(--secondary,#233238);--surface:var(--card,#172328);--key:var(--chart-2,#52baa3)}}
+</style></head>
+<body><main>
+<header>
+<nav aria-label="Cenário">
+<button data-mode="summary" aria-pressed="true">Resumo</button>
+<button data-mode="startup" aria-pressed="false" hidden>Abertura</button>
+<button data-mode="single" aria-pressed="false">1 aba</button>
+<button data-mode="five" aria-pressed="false">5 abas</button>
+<button data-mode="video" aria-pressed="false">Vídeo</button>
+</nav>
+<div class="legend"><i></i> Walden &nbsp;·&nbsp; Mediana de cinco rodadas</div>
+</header>
+<div id="comparison" class="sensitivity" hidden>
+<label><input type="checkbox" id="initial">Usar a primeira tentativa de cada rodada</label>
+<span id="reason"></span>
+</div>
+<div class="grid" id="panels"></div>
+<div id="detail" role="status">Selecione uma barra para ver as cinco medições.</div>
+<footer>Windows 11 · Medianas de 5 execuções por cenário · Páginas locais e perfis de teste<br><span id="method"></span></footer>
+</main>
+<script>
+const data=__SERIES__;
+const charts={
+  start:['Abertura de uma página','Até a carga, com controle de CPU na abertura','startup_single','load_ms','ms'],
+  start5:['Abertura de cinco abas','Até a última página, com controle de CPU','startup_five','load_ms','ms'],
+  test:['JavaScript e layout','20 ciclos de ordenação e atualização da página','startup_single','task_ms','ms'],
+  work:['Tempo de CPU com uma aba','Soma em todos os núcleos até a carga','startup_single','work_ms','ms'],
+  open:['Abertura de uma página','Do início do processo ao evento de carga','single','load_ms','ms'],
+  dom:['JavaScript e layout','20 ciclos de ordenação e atualização da página','single','task_ms','ms'],
+  mem1:['RAM com uma aba','Memória privada residente','single','private_ws','MiB'],
+  cpu1:['CPU com uma aba','Página em repouso por cinco segundos','single','cpu','%'],
+  open5:['Abertura de cinco abas','Até a última página terminar de carregar','five','load_ms','ms'],
+  first5:['Primeira das cinco abas','Até a primeira página terminar de carregar','five','first_ms','ms'],
+  mem5:['RAM com cinco abas','Memória privada residente','five','private_ws','MiB'],
+  proc5:['Processos com cinco abas','Mediana de processos ativos no grupo','five','processes',''],
+  commit5:['Memória comprometida','Reserva privada, inclusive fora da RAM','five','private_commit','MiB'],
+  cpu5:['CPU com cinco abas','Páginas em repouso por cinco segundos','five','cpu','%'],
+  openV:['Abertura da página de vídeo','Até o evento de carga da página','video','load_ms','ms'],
+  cpuV:['CPU durante o vídeo','Uso total do processador com um vídeo VP9','video','cpu','%'],
+  memV:['RAM durante o vídeo','Memória privada residente','video','private_ws','MiB'],
+  commitV:['Memória comprometida','Reserva privada com vídeo, inclusive fora da RAM','video','private_commit','MiB']
+};
+const modes={summary:['open','dom','mem5','cpuV'], single:['open','dom','mem1','cpu1'],five:['open5','first5','mem5','cpu5','proc5','commit5'],video:['openV','cpuV','memV','commitV']};
+const hasStartup=!!data.Walden.startup_single;
+if(hasStartup){
+  document.querySelector('button[data-mode="startup"]').hidden=false;
+  modes.summary=['start','test','mem5','cpuV'];
+  modes.startup=['start','start5','test','work'];
+}
+const panels=document.getElementById('panels'),detail=document.getElementById('detail');
+const initial=document.getElementById('initial');
+initial.onchange=()=>render('startup');
+const explain=detail.textContent;
+function format(x,unit){
+  const decimals=unit==='%'?2:unit==='MiB'||(unit==='ms'&&x<100)?1:0;
+  return x.toLocaleString('pt-BR',{minimumFractionDigits:decimals,maximumFractionDigits:decimals})+(unit==='%'?'':' ')+unit;
+}
+function render(mode){
+  panels.replaceChildren();detail.textContent=explain;
+  document.getElementById('comparison').hidden=mode!=='startup';
+  const first=mode==='startup'&&initial.checked;
+  const info={
+    summary:'Tempos da bateria de abertura. RAM e CPU da bateria de recursos.',
+    startup:'Confirmação de velocidade com uso médio de CPU por outros programas de até 25% na abertura.',
+    all:'Bateria de recursos com uso de CPU por outros programas de até 35% durante a coleta de RAM.'
+  };
+  document.getElementById('method').textContent=first?
+    'Primeira tentativa concluída de cada rodada, incluindo as que excederam 25% de uso externo de CPU.':
+    (hasStartup&&info[mode])||info.all;
+  if(mode==='startup'){
+    const middle=values=>[...values].sort((a,b)=>a-b)[2];
+    const changes=Object.entries(data).map(([name,stats])=>{
+      const filtered=middle(stats.startup_five.load_ms), initial=middle(stats.initial_five.load_ms);
+      return {name,filtered,initial,delta:Math.abs(filtered-initial)};
+    });
+    const largest=changes.sort((a,b)=>b.delta-a.delta)[0];
+    document.getElementById('reason').textContent=largest.delta>0?
+      'Maior variação com 5 abas · '+largest.name+' · '+format(largest.filtered,'ms')+
+      ' com filtro e '+format(largest.initial,'ms')+' na primeira tentativa.':
+      'As medianas de cinco abas coincidiram nas duas leituras.';
+  }
+  for(const id of modes[mode]){
+    const [title,caption,group,key,unit]=charts[id];
+    const kind=first?group.replace('startup_', 'initial_'):group;
+    const sub=first&&key==='load_ms'?'Primeira tentativa concluída por rodada':caption;
+    const box=document.createElement('article');
+    box.innerHTML='<h2>'+title+'</h2><p>'+sub+'</p>';
+    const rows=Object.entries(data).map(([name,d])=>{
+      const samples=d[kind][key],sorted=[...samples].sort((a,b)=>a-b);
+      return {name,samples,mid:sorted[2]};
+    }).sort((a,b)=>a.mid-b.mid);
+    const mx=rows.at(-1).mid||1;
+    for(const r of rows){
+      const el=document.createElement('button');
+      el.className='row';el.dataset.name=r.name;
+      el.innerHTML='<b>'+r.name+'</b><span class="track"><i style="width:'+100*r.mid/mx+'%"></i></span><span class="value">'+format(r.mid,unit)+'</span>';
+      const info=r.samples.map(x=>format(x,unit)).join(' · ');
+      el.title=r.name+' — '+title+' — '+info;
+      el.setAttribute('aria-label',r.name+', '+title+', mediana de '+format(r.mid,unit)+'. Ver medições');
+      el.onclick=()=>{
+        document.querySelectorAll('.row').forEach(row=>row.classList.toggle('compare',row.dataset.name===r.name));
+        detail.innerHTML='<strong>'+r.name+' · '+title+'</strong> &nbsp; '+info;
+      };
+      box.appendChild(el);
+    }
+    panels.appendChild(box);
+  }
+}
+for(const button of document.querySelectorAll('nav button'))button.onclick=()=>{
+  for(const other of document.querySelectorAll('nav button'))other.setAttribute('aria-pressed',other===button?'true':'false');
+  render(button.dataset.mode);
+};
+render('summary');
+</script></body></html>

@@ -1,0 +1,99 @@
+# Atualizações do Walden Névoa
+
+O canal **alpha** usa pacotes assinados para Windows x64. O repositório do projeto é [HeversonSilva-gif/walden-browser](https://github.com/HeversonSilva-gif/walden-browser). Tornar o código público ou enviar commits para `main` não distribui uma atualização. A configuração e o empacotamento descritos aqui não publicam arquivos no GitHub.
+
+## Para quem usa o portátil
+
+Abra **⋯ → Atualizações**. O painel mostra o canal, a versão e o resultado da verificação. **Verificar agora** também prepara o download se houver uma versão válida. Você pode desativar a verificação automática sem perder a opção manual.
+
+Com a opção automática ligada, o núcleo Blood agenda uma consulta 30 segundos após a abertura se ela estiver pendente. Depois, o intervalo é de 12 horas. O programa precisa estar aberto, com o perfil gravável. Não há serviço de sistema, tarefa agendada nem reinício obrigatório. O binário de desenvolvimento e os processos de conteúdo não consultam releases.
+
+Quando o pacote fica pronto, termine seu trabalho e feche o navegador normalmente. Também é possível escolher **Reiniciar e atualizar** e confirmar. Guarde as sessões, os formulários e as notas em edição antes de reiniciar. O teste da versão candidata usa uma página de demonstração local e um perfil descartável. Se falhar, o iniciador mantém a versão anterior e sinaliza a recuperação.
+
+A versão 0.1.0 não tinha iniciador. Para migrar dela, feche o programa e extraia o novo portátil em outra pasta, sem mesclar as DLLs. O perfil do Windows fica em local separado.
+
+### De onde vêm os pacotes
+
+| Configuração do portátil | Comportamento |
+| --- | --- |
+| `canal.json` assinado ao lado de `Walden.exe` | Consulta as [releases públicas](https://docs.github.com/en/rest/releases/releases) do repositório vinculado, sem credenciais. A conexão informa ao GitHub o endereço IP e o identificador do atualizador. Não inclui abas, perfil ou notas. |
+| Sem `canal.json` | O atualizador consulta apenas a pasta `atualizacoes` da instalação. Para testar um pacote local, coloque ali o arquivo compactado e o manifesto correspondente. |
+| Assinatura ou formato do canal inválido | A consulta é interrompida. A origem não é trocada automaticamente. |
+
+Um canal válido sem release compatível mostra **Sem pacote disponível**. O verificador considera até 30 releases recentes e escolhe a maior versão numérica publicada com a tag `vX.Y.Z-alpha` e os dois arquivos esperados já enviados. Ignora rascunhos. A API é consultada por HTTPS. Os endereços dos [arquivos de release](https://docs.github.com/en/rest/releases/assets) são reconstruídos a partir do repositório assinado, da tag e do nome fixado. Redirecionamentos de arquivos são limitados aos hosts do GitHub previstos em [source.rs](updater/src/source.rs).
+
+## O que é verificado
+
+1. O iniciador contém a chave pública. Verifica a assinatura Ed25519 sobre os bytes do conteúdo do manifesto, além do esquema, produto, canal, plataforma, versão e prazo. Uma versão inferior é recusada. A candidata vence 90 dias após a assinatura. Há uma tolerância de uma hora para relógio adiantado no publicador.
+2. O download é gravado em arquivo temporário, com limite de 320 MiB. O tamanho e o SHA-256 precisam coincidir com os campos assinados. O pacote pode conter até 1.500 arquivos e 768 MiB descompactados.
+3. A extração usa uma pasta temporária no mesmo volume. Nomes, ordem, tipos, tamanhos e hashes individuais precisam coincidir com o inventário. Caminhos absolutos, atalhos de diretório, entradas duplicadas e links não fazem parte do formato.
+4. A versão validada passa a ocupar uma pasta própria. Uma trava serializa alterações. O estado é gravado por substituição de arquivo. Uma instalação já aberta continua com seus próprios arquivos.
+5. Na próxima abertura, o iniciador confere novamente o conteúdo da candidata e executa `WaldenApp.exe --check-install`. A troca exige saída com sucesso e o marcador da versão exata em até 50 segundos. O teste inicializa o motor, renderiza a página local e confere o bloqueio de um recurso sintético.
+6. Se a candidata falhar, a versão que funcionava continua ativa. A mesma versão com falha não é tentada de novo automaticamente. Se o executável ativo sumir, o iniciador verifica a versão anterior antes de tentar recuperá-la.
+
+Depois de ativada uma versão, as aberturas comuns verificam a assinatura do inventário e os tamanhos do executável e da DLL Blood. Não há varredura completa de todas as DLLs em cada abertura. A expiração da assinatura para atualização não desativa uma instalação existente. O mecanismo preserva as pastas antigas e pode consumir espaço em disco.
+
+A assinatura cobre o pacote do programa. A primeira distribuição do iniciador, sua substituição e a troca da chave pública ainda exigem um novo portátil obtido por um canal confiável. Não há certificado Authenticode, rotação automática de chaves ou implementação integral de [TUF](https://theupdateframework.github.io/specification/latest/). A recuperação cobre a inicialização e a validação dos componentes, sem garantia de detectar falhas de uso posteriores.
+
+## Empacotamento local
+
+Quem deseja apenas compilar e executar pode seguir o [README](README.md#primeiros-passos). Esta etapa é para quem mantém uma distribuição e já possui a chave correspondente. O publicador é uma ferramenta separada e não é incluído no portátil.
+
+Use uma sessão nova do PowerShell e uma pasta de compilação exclusiva fora do perfil do Windows e do projeto. O modo de distribuição usa um cache separado e a [remarcação dos caminhos do Rust](https://doc.rust-lang.org/rustc/remap-source-paths.html). A verificação local procura caminhos do perfil, do checkout e padrões de segredo no programa e nas bibliotecas antes de assinar. Revise também o conteúdo do ZIP. Escolha uma pasta de destino nova.
+
+```powershell
+. .\scripts\distribuicao.ps1 -Pasta 'D:\WaldenBuild'
+.\scripts\compilar.ps1 -Release -Testes
+.\scripts\empacotar.ps1 -Destino 'dist\Walden' -Repositorio 'HeversonSilva-gif/walden-browser'
+```
+
+A configuração assinada também pode ser produzida separadamente. O script recusa sobrescrever uma configuração existente. Copie o arquivo resultante ao lado de `Walden.exe`.
+
+```powershell
+.\scripts\canal.ps1 -Repositorio 'HeversonSilva-gif/walden-browser' -Destino 'dist\canal.json'
+```
+
+Sem `-Repositorio`, o empacotamento cria um portátil com canal local. Os dois arquivos de atualização saem em uma pasta ao lado do portátil. Os nomes para a versão 0.2.0 são
+
+```text
+dist/
+  Walden/
+    Walden.exe
+    base.json
+    canal.json                        (opcional)
+    atualizacoes/
+    versoes/0.2.0/
+      WaldenApp.exe
+      walden_core.dll
+      walden-windows-x64.json
+      …                               (bibliotecas e avisos)
+  github-releases/v0.2.0-alpha/
+    Walden-0.2.0-windows-x64.tar.gz
+    walden-windows-x64.json
+```
+
+O estado `instalacao.json` é criado quando uma versão é preparada. Não o edite nem misture duas cópias do portátil. Um arquivo ZIP do portátil inteiro serve para instalação inicial, não como pacote de atualização.
+
+### Ensaio completo antes de distribuir
+
+Na mesma sessão de distribuição, defina o diretório local de um pacote já assinado. O teste confere a assinatura oficial, cria uma chave descartável só na memória, ativa o programa real numa pasta temporária e verifica a recuperação com uma versão divergente. Não precisa da chave privada do canal.
+
+```powershell
+$env:WALDEN_RELEASE_DIR = (Resolve-Path 'dist\github-releases\v0.2.0-alpha').Path
+cargo test --release --locked --manifest-path updater\Cargo.toml --target-dir "$env:CARGO_TARGET_DIR\atualizador" --bin walden-launcher -- --ignored
+Remove-Item Env:WALDEN_RELEASE_DIR
+```
+
+Antes de uma futura publicação, confira os números de versão, os dois arquivos de atualização, o teste nativo e as licenças. A tag segue o padrão `v0.2.0-alpha`. Não reutilize uma versão para um pacote diferente. Se o pacote expirar antes da publicação, prepare uma versão nova.
+
+### Distribuições independentes
+
+Para um fork, use um par próprio e outro repositório. O utilitário `walden-publish init` cria dois arquivos novos e recusa substituir chaves. No exemplo, o diretório fica fora da árvore Git. A chave privada é protegida por DPAPI e depende da conta do Windows. Planeje a custódia e a recuperação da conta antes de distribuir.
+
+```powershell
+$dir = Join-Path $env:LOCALAPPDATA 'WaldenFork\Publicador'
+New-Item -ItemType Directory -Path $dir
+.\target\atualizador\release\walden-publish.exe init "$dir\chave.dpapi" "$dir\publica.hex"
+```
+
+Somente no fork, substitua `updater/chave-publica.hex` pela **chave pública** recém-criada e recompile o iniciador. Passe `-Chave "$dir\chave.dpapi"` aos scripts de assinatura e informe o repositório do fork. A privada nunca deve entrar em Git, arquivos de teste compartilhados ou pacotes. O conhecimento da chave pública permite verificar assinaturas e não permite assinar versões.

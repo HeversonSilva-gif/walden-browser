@@ -1,0 +1,20 @@
+# Segurança do Walden
+
+## Relatar um problema em privado
+
+Use o [formulário privado de segurança do repositório](https://github.com/HeversonSilva-gif/walden-browser/security/advisories/new). Informe a versão do Walden, o que aconteceu, o que você esperava e, se possível, passos com uma página de teste e dados fictícios. Evite publicar detalhes de segurança em issues abertas.
+
+Não anexe o perfil, o ambiente completo da máquina, chaves, cookies, senhas, dumps, históricos, URLs autenticadas ou capturas com dados pessoais. Revise qualquer log antes de compartilhá-lo. O canal usa os [relatos privados do GitHub](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configure-for-a-repository).
+
+## Escopo desta alpha
+
+O Walden é um navegador em desenvolvimento para Windows x64. As correções são preparadas no ramo `main`. A versão de desenvolvimento não é apropriada para banco, e-mail pessoal, senhas ou outros dados sensíveis. Não há auditoria independente publicada nem promessa de suporte para versões antigas.
+
+- **Páginas.** O Servo executa JavaScript e layout em processos separados da interface. O Walden aplica [políticas de mitigação do Windows](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setprocessmitigationpolicy) aos processos de conteúdo para restringir processos filhos, extensões legadas e carregamento de bibliotecas remotas ou de baixa integridade. O Servo 0.9.0 não fornece a sandbox nativa dele no Windows. Esses processos ainda usam a conta do usuário e não têm isolamento completo de rede e arquivos. A quantidade de processos é uma decisão do motor.
+- **Perfil.** Notas, sessões, favoritos, exceções e preferências salvas ficam em `%LOCALAPPDATA%\Walden\Nevoa\perfil-v1.dat`, protegidos pela [DPAPI do Windows](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata). Outro programa executado como o mesmo usuário pode ter acesso ao conteúdo. Evite salvar links que contenham tokens. Se a leitura falhar ou outra instância estiver com o perfil aberto, a janela temporária não sobrescreve os dados. Os espaços organizam o conteúdo e compartilham cookies do motor.
+- **Credenciais.** Não há cofre nem preenchimento automático de senhas. Não armazene segredos nas notas. Pedidos de permissão de páginas são negados nesta versão.
+- **Agente.** O cliente nativo consulta `127.0.0.1:11434/api/tags` e `/api/chat` ao enviar uma pergunta. Exige um modelo instalado sem indicação de hospedagem remota. Não segue redirecionamentos nem usa proxy. A pergunta pode ter até 12.000 caracteres e a seleção autorizada, até 6.000. Mudar de contexto revoga a autorização. Fechar o painel não desfaz o envio anterior. O Ollama é um processo independente que precisa ser confiável.
+- **Rede.** A filtragem de sub-recursos inclui destinos locais literais conhecidos e uma lista parcial de anúncios. As exceções do escudo não desativam a proteção dos destinos locais. Essa verificação não examina a resolução DNS e não cobre todo o tráfego do motor.
+- **Distribuição.** O [atualizador](ATUALIZACOES.md) verifica assinaturas e o conteúdo dos arquivos antes de promover uma versão. Uma cópia local do iniciador substituída por outro programa poderia ignorar essas verificações. Guarde o portátil em uma pasta com acesso de escrita restrito à sua conta.
+
+A chave em [updater/chave-publica.hex](updater/chave-publica.hex) serve apenas para verificação. A chave privada de publicação não pertence ao repositório. Alterações de chave pública, do iniciador, da origem dos downloads ou das decisões de permissão merecem revisão específica.

@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Walden · Desempenho no Windows</title>
+<style>
+:root{--ink:var(--foreground,#203440);--weak:var(--muted-foreground,#5b6b74);--rule:var(--border,#d6e0e5);--tint:var(--secondary,#eff4f6);--surface:var(--card,#fff);--key:var(--chart-2,#177963);--corner:var(--radius,14px);color-scheme:light dark}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);font-size:14px;line-height:1.4}
+main{max-width:980px;margin:auto}
+button,select{font:inherit;color:inherit;cursor:pointer}
+button{border:0;background:transparent}
+header{display:flex;align-items:center;justify-content:space-between;gap:9px;flex-wrap:wrap;margin:3px 0 14px}
+nav{display:flex;background:var(--tint);border-radius:calc(.8 * var(--corner));padding:3px;gap:2px}
+nav button{font-size:13px;line-height:28px;font-weight:520;white-space:nowrap;padding:1px 12px;border-radius:calc(.67 * var(--corner));color:var(--weak)}
+nav button[aria-pressed=true]{background:var(--surface);box-shadow:0 1px 3px #0001;color:var(--ink);font-weight:650}
+.legend{font-size:12px;color:var(--weak);display:flex;align-items:center;gap:6px}
+.legend i{width:10px;height:10px;background:var(--key);border-radius:4px}
+.sensitivity{margin:0 0 13px;display:flex;flex-wrap:wrap;align-items:center;gap:7px 12px;font-size:12px;color:var(--weak)}
+.sensitivity label{color:var(--ink);cursor:pointer;font-weight:550;display:flex;align-items:center;gap:6px}
+.sensitivity input{margin:0;accent-color:var(--key);width:15px;height:15px}
+[hidden]{display:none!important}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+article{padding:16px;background:var(--surface);border:1px solid var(--rule);border-radius:var(--corner)}
+h2{font-size:15px;line-height:1.25;letter-spacing:-.02em;font-weight:640;margin:0 0 4px}
+p{margin:0;font-size:12px;color:var(--weak)}
+article>p{margin-bottom:11px}
+.row{display:grid;grid-template-columns:60px minmax(30px,1fr) 74px;align-items:center;gap:10px;min-height:31px;cursor:pointer;padding:0;width:100%;text-align:left;font-size:12.5px;line-height:1.2;font-variant-numeric:tabular-nums;outline-offset:2px}
+.row b{font-weight:480}
+.row:first-of-type b,.row:first-of-type .value{font-weight:700}
+.row[data-name=Walden] b{font-weight:670}
+.track{height:8px;border-radius:4px;background:color-mix(in srgb,var(--ink) 7%,transparent);overflow:hidden}
+.track i{display:block;border-radius:4px;height:100%;background:color-mix(in srgb,var(--ink) 43%,transparent)}
+.row[data-name=Walden] i{background:var(--key)}
+.row:hover .track i,.row:focus-visible .track i{filter:brightness(.83)}
+.row.compare b{text-decoration:underline;text-underline-offset:3px}
+.value{font-weight:540;text-align:right}
+#detail{border-top:1px solid var(--rule);padding:11px 0 2px;margin-top:14px;font-size:12px;color:var(--weak);font-variant-numeric:tabular-nums}
+#detail strong{color:var(--ink);font-weight:605}
+footer{font-size:12px;color:var(--weak);margin:9px 0 4px}
+@media(max-width:615px){.grid{grid-template-columns:minmax(0,1fr);gap:10px}.legend{margin:0 4px}nav{display:flex;width:100%;flex-wrap:wrap}nav button{padding:1px 4px;font-size:12px;flex:1}header{margin-bottom:10px}.row{min-height:29px}}
+@media(prefers-color-scheme:dark){:root{--ink:var(--foreground,#e3e9ec);--weak:var(--muted-foreground,#a5b3bd);--rule:var(--border,#36434b);--tint:var(--secondary,#233238);--surface:var(--card,#172328);--key:var(--chart-2,#52baa3)}}
+</style></head>
+<body><main>
+<header>
+<nav aria-label="Cenário">
+<button data-mode="summary" aria-pressed="true">Resumo</button>
+<button data-mode="startup" aria-pressed="false" hidden>Abertura</button>
+<button data-mode="single" aria-pressed="false">1 aba</button>
+<button data-mode="five" aria-pressed="false">5 abas</button>
+<button data-mode="video" aria-pressed="false">Vídeo</button>
+</nav>
+<div class="legend"><i></i> Walden &nbsp;·&nbsp; Valores menores são melhores</div>
+</header>
+<div id="comparison" class="sensitivity" hidden>
+<label><input type="checkbox" id="initial">Usar a primeira tentativa de cada rodada</label>
+<span id="reason">O limite de CPU afetou principalmente o Zen com cinco abas.</span>
+</div>
+<div class="grid" id="panels"></div>
+<div id="detail" role="status">Selecione uma barra para ver as cinco medições.</div>
+<footer>Windows 11 · Medianas de 5 execuções por cenário · Páginas locais e perfis de teste<br><span id="method"></span></footer>
+</main>
+<script>
+const data={"Walden":{"single":{"load_ms":[651.44,6877.5,601.52,634.11,607.11],"first_ms":[651.44,6877.5,601.52,634.11,607.11],"private_ws":[120.07,120.2,121.97,122.0,121.49],"private_commit":[375.82,375.96,380.04,378.22,377.96],"cpu":[0.026,0.0,0.0,0.0,0.0],"processes":[1,1,1,1,1],"other_cpu":[26.976,31.585,30.256,22.993,29.451],"task_ms":[174.34,319.47,157.23,193.75,241.45]},"five":{"load_ms":[864.03,705.37,712.55,680.71,2093.45],"first_ms":[765.73,613.94,631.23,592.31,2055.45],"private_ws":[193.58,194.71,191.65,194.46,196.34],"private_commit":[552.64,555.84,551.21,553.81,555.39],"cpu":[0.0,0.0,0.052,0.0,0.026],"processes":[1,1,1,1,1],"other_cpu":[13.54,5.208,21.145,14.713,16.665]},"video":{"load_ms":[684.96,709.43,1071.92,657.63,740.4],"first_ms":[684.96,709.43,1071.92,657.63,740.4],"private_ws":[107.64,108.77,107.3,107.72,108.58],"private_commit":[341.41,343.61,342.82,341.57,343.68],"cpu":[1.458,1.406,1.771,3.229,1.042],"processes":[1,1,1,1,1],"other_cpu":[31.898,24.502,30.076,34.217,27.315]},"startup_single":{"load_ms":[544.34,1195.74,571.73,2662.51,541.81],"first_ms":[544.34,1195.74,571.73,2662.51,541.81],"other_cpu":[13.03,22.211,14.457,13.298,8.34],"work_ms":[1250.0,1484.38,1296.88,1843.75,1156.25],"task_ms":[138.14,255.12,157.93,370.08,142.28]},"initial_single":{"load_ms":[632.74,1195.74,571.73,2662.51,541.81],"first_ms":[632.74,1195.74,571.73,2662.51,541.81],"other_cpu":[31.931,22.211,14.457,13.298,8.34],"work_ms":[1406.25,1484.38,1296.88,1843.75,1156.25],"task_ms":[204.27,255.12,157.93,370.08,142.28]},"startup_five":{"load_ms":[672.89,713.66,762.84,772.4,742.59],"first_ms":[581.57,617.76,667.02,616.66,645.56],"other_cpu":[18.427,20.369,21.456,24.752,23.782],"work_ms":[1828.12,1953.12,2093.75,1984.38,2109.38]},"initial_five":{"load_ms":[753.94,713.66,837.99,772.4,742.59],"first_ms":[672.59,617.76,750.91,616.66,645.56],"other_cpu":[33.426,20.369,43.371,24.752,23.782],"work_ms":[1984.38,1953.12,2109.38,1984.38,2109.38]}},"Zen":{"single":{"load_ms":[1127.32,2104.81,5871.7,1151.14,1048.62],"first_ms":[1127.32,2104.81,5871.7,1151.14,1048.62],"private_ws":[385.5,389.29,406.2,397.73,400.19],"private_commit":[718.34,718.6,746.73,727.09,727.68],"cpu":[0.0,0.13,1.51,0.078,0.156],"processes":[10,10,10,10,10],"other_cpu":[19.582,21.197,33.485,20.18,25.179],"task_ms":[66,68,74,56,66]},"five":{"load_ms":[1427.89,3807.32,1050.59,1480.81,1600.77],"first_ms":[1412.48,3774.87,1031.29,1465.93,1481.93],"private_ws":[425.36,424.38,433.75,438.68,436.07],"private_commit":[803.27,812.46,831.86,831.38,814.74],"cpu":[0.234,0.208,1.406,0.104,0.078],"processes":[13,13,13,13,13],"other_cpu":[31.274,8.697,28.277,25.18,34.082]},"video":{"load_ms":[1725.68,1246.07,8142.62,4606.21,2488.31],"first_ms":[1725.68,1246.07,8142.62,4606.21,2488.31],"private_ws":[386.28,385.83,388.44,389.71,397.09],"private_commit":[724.22,720.53,725.64,729.63,731.87],"cpu":[2.422,1.745,1.38,0.338,0.651],"processes":[10,10,10,10,10],"other_cpu":[25.596,20.779,15.492,29.579,32.212]},"startup_single":{"load_ms":[1415.75,978.82,966.03,999.57,907.12],"first_ms":[1415.75,978.82,966.03,999.57,907.12],"other_cpu":[17.255,20.831,19.984,16.686,14.457],"work_ms":[2375.0,2187.5,2171.88,2234.38,2031.25],"task_ms":[51,54,47,57,55]},"initial_single":{"load_ms":[1800.64,978.82,966.03,1591.77,907.12],"first_ms":[1800.64,978.82,966.03,1591.77,907.12],"other_cpu":[40.222,20.831,19.984,27.859,14.457],"work_ms":[2453.12,2187.5,2171.88,2531.25,2031.25],"task_ms":[49,54,47,83,55]},"startup_five":{"load_ms":[1050.59,6645.81,12884.92,8996.47,1052.89],"first_ms":[1031.14,6642.97,12869.54,8983.62,1000.04],"other_cpu":[21.548,12.197,13.741,16.018,22.745],"work_ms":[2515.62,4296.88,3468.75,3375.0,2546.88]},"initial_five":{"load_ms":[1920.01,1419.39,1049.81,1568.78,1096.01],"first_ms":[1710.88,1283.71,1027.2,1550.12,1070.84],"other_cpu":[48.583,34.007,26.803,27.573,35.344],"work_ms":[3296.88,3437.5,2703.12,2890.62,2671.88]}},"Firefox":{"single":{"load_ms":[2038.43,2303.7,1159.96,1242.83,2322.4],"first_ms":[2038.43,2303.7,1159.96,1242.83,2322.4],"private_ws":[437.54,417.41,422.61,430.2,436.0],"private_commit":[747.85,717.28,717.91,718.2,724.71],"cpu":[1.693,0.651,0.469,0.338,0.573],"processes":[10,10,10,10,10],"other_cpu":[21.482,15.728,23.28,9.4,21.091],"task_ms":[167,103,101,105,121]},"five":{"load_ms":[1354.56,1693.55,1740.3,3394.55,3250.12],"first_ms":[1285.03,1650.14,1636.28,3369.69,3181.29],"private_ws":[463.88,454.84,470.93,473.19,467.58],"private_commit":[812.86,809.4,820.61,822.5,823.28],"cpu":[0.547,0.599,0.547,1.198,1.797],"processes":[13,14,13,14,15],"other_cpu":[34.292,22.185,14.165,27.966,34.893]},"video":{"load_ms":[1480.25,1380.05,2302.61,4349.56,2162.12],"first_ms":[1480.25,1380.05,2302.61,4349.56,2162.12],"private_ws":[421.09,431.34,430.99,446.37,437.34],"private_commit":[707.7,721.61,721.39,742.5,729.57],"cpu":[0.911,3.359,2.239,1.432,1.328],"processes":[10,11,10,13,11],"other_cpu":[21.222,25.621,25.154,34.97,29.813]},"startup_single":{"load_ms":[3661.8,1940.46,1180.7,1293.64,1084.82],"first_ms":[3661.8,1940.46,1180.7,1293.64,1084.82],"other_cpu":[19.233,14.816,24.842,21.88,23.381],"work_ms":[5625.0,3578.12,4109.38,4593.75,4296.88],"task_ms":[50,127,110,90,106]},"initial_single":{"load_ms":[1302.58,1225.23,1252.8,1293.64,1084.82],"first_ms":[1302.58,1225.23,1252.8,1293.64,1084.82],"other_cpu":[35.547,39.973,33.197,21.88,23.381],"work_ms":[4718.75,4546.88,4703.12,4593.75,4296.88],"task_ms":[133,135,89,90,106]},"startup_five":{"load_ms":[1248.21,2169.61,4924.26,3136.22,1274.61],"first_ms":[1188.58,2045.14,4850.62,3109.24,1203.07],"other_cpu":[22.064,20.49,23.421,20.787,24.007],"work_ms":[5109.38,4937.5,5171.88,5140.62,4984.38]},"initial_five":{"load_ms":[1624.05,2169.61,1553.36,1685.42,1281.56],"first_ms":[1404.62,2045.14,1494.05,1604.84,1223.33],"other_cpu":[42.949,20.49,48.684,51.112,29.358],"work_ms":[6718.75,4937.5,5781.25,6265.62,5234.38]}},"Brave":{"single":{"load_ms":[10109.47,1614.2,4205.33,372.12,419.11],"first_ms":[10109.47,1614.2,4205.33,372.12,419.11],"private_ws":[200.51,185.17,175.72,193.89,212.83],"private_commit":[315.8,312.68,301.52,308.93,327.87],"cpu":[0.391,0.677,2.005,0.391,0.703],"processes":[7,8,7,7,7],"other_cpu":[32.679,30.337,29.372,14.92,16.301],"task_ms":[121.4,104.4,78.3,118.2,87.9]},"five":{"load_ms":[446.73,613.35,1469.54,1398.85,529.14],"first_ms":[423.17,572.25,1439.68,1375.34,495.78],"private_ws":[213.35,224.94,219.6,215.73,213.09],"private_commit":[361.33,395.13,366.28,363.5,362.78],"cpu":[0.13,0.182,0.339,0.208,0.104],"processes":[11,11,11,11,11],"other_cpu":[30.31,25.622,18.071,21.3,19.113]},"video":{"load_ms":[1967.5,5595.88,1581.6,1009.37,653.8],"first_ms":[1967.5,5595.88,1581.6,1009.37,653.8],"private_ws":[155.73,179.62,147.14,171.64,181.66],"private_commit":[282.59,314.03,290.36,290.48,298.5],"cpu":[1.224,0.989,2.395,1.146,0.885],"processes":[8,7,7,7,7],"other_cpu":[34.425,24.893,27.6,16.509,21.455]},"startup_single":{"load_ms":[380.6,353.72,349.67,632.11,388.62],"first_ms":[380.6,353.72,349.67,632.11,388.62],"other_cpu":[17.576,14.965,23.665,10.673,15.89],"work_ms":[1328.12,1312.5,1375.0,1281.25,1187.5],"task_ms":[76.4,78.6,85,70.2,74.3]},"initial_single":{"load_ms":[380.6,353.72,349.67,1069.4,388.62],"first_ms":[380.6,353.72,349.67,1069.4,388.62],"other_cpu":[17.576,14.965,23.665,26.707,15.89],"work_ms":[1328.12,1312.5,1375.0,1500.0,1187.5],"task_ms":[76.4,78.6,85,119,74.3]},"startup_five":{"load_ms":[1409.39,445.83,1500.87,487.0,460.08],"first_ms":[1376.1,428.84,1479.14,468.7,455.88],"other_cpu":[20.192,24.513,19.053,17.856,21.586],"work_ms":[1984.38,2015.62,1812.5,1921.88,1921.88]},"initial_five":{"load_ms":[859.36,519.45,1500.87,487.0,460.08],"first_ms":[854.07,510.85,1479.14,468.7,455.88],"other_cpu":[35.201,25.964,19.053,17.856,21.586],"work_ms":[1984.38,1843.75,1812.5,1921.88,1921.88]}},"Chrome":{"single":{"load_ms":[1402.23,1742.38,1677.16,1178.87,12744.6],"first_ms":[1402.23,1742.38,1677.16,1178.87,12744.6],"private_ws":[168.21,160.4,160.41,160.07,162.88],"private_commit":[300.03,287.78,286.74,285.59,288.76],"cpu":[0.651,0.234,0.0,0.208,1.042],"processes":[9,9,9,9,9],"other_cpu":[9.53,25.154,29.737,13.28,21.483],"task_ms":[69.5,75.4,121.4,99.6,70.9]},"five":{"load_ms":[5226.58,4611.67,931.37,656.07,453.33],"first_ms":[5221.14,2428.89,918.46,649.39,441.17],"private_ws":[180.62,189.17,185.7,183.8,184.88],"private_commit":[338.1,348.72,347.9,343.08,340.16],"cpu":[0.365,1.614,2.369,0.13,0.495],"processes":[13,13,13,13,13],"other_cpu":[28.172,21.04,27.522,34.373,34.579]},"video":{"load_ms":[440.5,523.69,2339.75,517.09,563.7],"first_ms":[440.5,523.69,2339.75,517.09,563.7],"private_ws":[144.05,143.85,148.93,147.48,144.24],"private_commit":[276.06,275.8,279.85,276.25,291.25],"cpu":[0.859,1.12,1.406,1.094,1.25],"processes":[9,9,9,9,9],"other_cpu":[33.874,30.388,31.743,11.873,29.997]},"startup_single":{"load_ms":[20462.95,316.7,407.9,296.1,295.16],"first_ms":[20462.95,316.7,407.9,296.1,295.16],"other_cpu":[10.026,21.292,11.1,16.887,21.19],"work_ms":[1187.5,1250.0,1062.5,1250.0,1390.62],"task_ms":[92.2,73.1,66.9,69.4,68.5]},"initial_single":{"load_ms":[20462.95,316.7,331.25,340.17,344.08],"first_ms":[20462.95,316.7,331.25,340.17,344.08],"other_cpu":[10.026,21.292,36.88,39.916,38.411],"work_ms":[1187.5,1250.0,1421.88,1437.5,1375.0],"task_ms":[92.2,73.1,91.6,76.6,81.1]},"startup_five":{"load_ms":[1917.92,2250.78,626.31,1248.82,969.15],"first_ms":[1911.67,2249.55,616.59,1242.53,945.35],"other_cpu":[22.795,23.284,14.736,12.06,11.209],"work_ms":[2031.25,1921.88,1812.5,2093.75,1796.88]},"initial_five":{"load_ms":[15593.42,2250.78,378.18,1434.56,969.15],"first_ms":[15587.43,2249.55,358.12,1406.19,945.35],"other_cpu":[27.72,23.284,26.558,25.376,11.209],"work_ms":[1812.5,1921.88,2031.25,2046.88,1796.88]}}};
+const charts={
+  start:['Abertura de uma página','Até a carga, com controle de CPU na abertura','startup_single','load_ms','ms'],
+  start5:['Abertura de cinco abas','Até a última página, com controle de CPU','startup_five','load_ms','ms'],
+  test:['JavaScript e layout','20 ciclos de ordenação e atualização da página','startup_single','task_ms','ms'],
+  work:['Tempo de CPU com uma aba','Soma em todos os núcleos até a carga','startup_single','work_ms','ms'],
+  open:['Abertura de uma página','Do início do processo ao evento de carga','single','load_ms','ms'],
+  dom:['JavaScript e layout','20 ciclos de ordenação e atualização da página','single','task_ms','ms'],
+  mem1:['RAM com uma aba','Memória privada residente','single','private_ws','MiB'],
+  cpu1:['CPU com uma aba','Página em repouso por cinco segundos','single','cpu','%'],
+  open5:['Abertura de cinco abas','Até a última página terminar de carregar','five','load_ms','ms'],
+  first5:['Primeira das cinco abas','Até a primeira página terminar de carregar','five','first_ms','ms'],
+  mem5:['RAM com cinco abas','Memória privada residente','five','private_ws','MiB'],
+  cpu5:['CPU com cinco abas','Páginas em repouso por cinco segundos','five','cpu','%'],
+  openV:['Abertura da página de vídeo','Até o evento de carga da página','video','load_ms','ms'],
+  cpuV:['CPU durante o vídeo','Uso total do processador com um vídeo VP9','video','cpu','%'],
+  memV:['RAM durante o vídeo','Memória privada residente','video','private_ws','MiB'],
+  commitV:['Memória comprometida','Reserva privada com vídeo, inclusive fora da RAM','video','private_commit','MiB']
+};
+const modes={summary:['open','dom','mem5','cpuV'], single:['open','dom','mem1','cpu1'],five:['open5','first5','mem5','cpu5'],video:['openV','cpuV','memV','commitV']};
+const hasStartup=!!data.Walden.startup_single;
+if(hasStartup){
+  document.querySelector('button[data-mode="startup"]').hidden=false;
+  modes.summary=['start','test','mem5','cpuV'];
+  modes.startup=['start','start5','test','work'];
+}
+const panels=document.getElementById('panels'),detail=document.getElementById('detail');
+const initial=document.getElementById('initial');
+initial.onchange=()=>render('startup');
+const explain=detail.textContent;
+function format(x,unit){
+  const decimals=unit==='%'?2:unit==='ms'&&x<100?1:0;
+  return x.toLocaleString('pt-BR',{minimumFractionDigits:decimals,maximumFractionDigits:decimals})+(unit==='%'?'':' ')+unit;
+}
+function render(mode){
+  panels.replaceChildren();detail.textContent=explain;
+  document.getElementById('comparison').hidden=mode!=='startup';
+  const first=mode==='startup'&&initial.checked;
+  const info={
+    summary:'Tempos da bateria de abertura. RAM e CPU da bateria de recursos.',
+    startup:'Confirmação de velocidade com uso médio de CPU por outros programas de até 25% na abertura.',
+    all:'Bateria de recursos com uso de CPU por outros programas de até 35% durante a coleta de RAM.'
+  };
+  document.getElementById('method').textContent=first?
+    'Primeira tentativa concluída de cada rodada, incluindo as que excederam 25% de uso externo de CPU.':
+    (hasStartup&&info[mode])||info.all;
+  if(mode==='startup'){
+    const middle=values=>[...values].sort((a,b)=>a-b)[2];
+    const zen=data.Zen;
+    document.getElementById('reason').textContent='Zen com 5 abas · '+format(middle(zen.startup_five.load_ms),'ms')+
+      ' com filtro e '+format(middle(zen.initial_five.load_ms),'ms')+' na primeira tentativa.';
+  }
+  for(const id of modes[mode]){
+    const [title,caption,group,key,unit]=charts[id];
+    const kind=first?group.replace('startup_', 'initial_'):group;
+    const sub=first&&key==='load_ms'?'Primeira tentativa concluída por rodada':caption;
+    const box=document.createElement('article');
+    box.innerHTML='<h2>'+title+'</h2><p>'+sub+'</p>';
+    const rows=Object.entries(data).map(([name,d])=>{
+      const samples=d[kind][key],sorted=[...samples].sort((a,b)=>a-b);
+      return {name,samples,mid:sorted[2]};
+    }).sort((a,b)=>a.mid-b.mid);
+    const mx=rows.at(-1).mid||1;
+    for(const r of rows){
+      const el=document.createElement('button');
+      el.className='row';el.dataset.name=r.name;
+      el.innerHTML='<b>'+r.name+'</b><span class="track"><i style="width:'+100*r.mid/mx+'%"></i></span><span class="value">'+format(r.mid,unit)+'</span>';
+      const info=r.samples.map(x=>format(x,unit)).join(' · ');
+      el.title=r.name+' — '+title+' — '+info;
+      el.setAttribute('aria-label',r.name+', '+title+', mediana de '+format(r.mid,unit)+'. Ver medições');
+      el.onclick=()=>{
+        document.querySelectorAll('.row').forEach(row=>row.classList.toggle('compare',row.dataset.name===r.name));
+        detail.innerHTML='<strong>'+r.name+' · '+title+'</strong> &nbsp; '+info;
+      };
+      box.appendChild(el);
+    }
+    panels.appendChild(box);
+  }
+}
+for(const button of document.querySelectorAll('nav button'))button.onclick=()=>{
+  for(const other of document.querySelectorAll('nav button'))other.setAttribute('aria-pressed',other===button?'true':'false');
+  render(button.dataset.mode);
+};
+render('summary');
+</script></body></html>

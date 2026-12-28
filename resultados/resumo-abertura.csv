@@ -1,0 +1,11 @@
+﻿Navegador;Cenário;Até carregar (ms);Primeira página (ms);JS e layout (ms);CPU acumulada até a carga (ms);Maior média de CPU externa (%)
+Walden;1 aba;571,73;571,73;157,93;1296,88;13,298
+Walden;5 abas;742,59;617,76;;1984,38;21,456
+Zen;1 aba;978,82;978,82;54;2187,5;17,255
+Zen;5 abas;6645,81;6642,97;;3375,0;16,018
+Firefox;1 aba;1293,64;1293,64;106;4296,88;21,88
+Firefox;5 abas;2169,61;2045,14;;5109,38;22,064
+Brave;1 aba;380,6;380,6;76,4;1312,5;15,89
+Brave;5 abas;487,0;468,7;;1921,88;20,192
+Chrome;1 aba;316,7;316,7;69,4;1250,0;16,887
+Chrome;5 abas;1248,82;1242,53;;1921,88;14,736

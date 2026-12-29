@@ -47,6 +47,7 @@ impl TestInstall {
         fs::create_dir_all(dir.join("licencas/prova")).unwrap();
         fs::write(dir.join(MAIN), v).unwrap();
         fs::write(dir.join(LIB), b"shared").unwrap();
+        fs::write(dir.join("media.dll"), b"media").unwrap();
         fs::write(dir.join("licencas/prova/teste.txt"), "aviso").unwrap();
         pack(&dir, &self.feed(), version(v).unwrap(), &self.secret, now()).unwrap();
     }
@@ -63,6 +64,41 @@ impl TestInstall {
     }
     fn current(&self) -> PathBuf {
         self.root.join("versoes/0.2.0").join(MAIN)
+    }
+}
+
+#[test]
+fn normal_launch_rechecks_the_base_even_when_file_sizes_match() {
+    for (name, bytes) in [(MAIN, "v3"), (LIB, "other"), ("extra.dll", "unknown")] {
+        let t = TestInstall::new();
+        assert!(t.instance.start(|_, _| panic!()).is_ok());
+        fs::write(t.current().with_file_name(name), bytes).unwrap();
+        assert!(t.instance.start(|_, _| panic!()).is_err());
+        assert!(!t.root.join("instalacao.json").exists());
+    }
+}
+
+#[test]
+fn a_changed_dependency_after_activation_restores_only_an_intact_base() {
+    for intact in [true, false] {
+        let t = TestInstall::new();
+        t.publish("0.3.0");
+        t.instance.check().unwrap();
+        let (exe, _) = t.instance.start(|_, _| true).unwrap();
+        fs::write(exe.with_file_name("media.dll"), b"audio").unwrap();
+        if !intact {
+            fs::write(t.current(), b"v9").unwrap();
+        }
+        let result = t.instance.start(|_, _| panic!());
+        if intact {
+            assert_eq!(
+                result.unwrap(),
+                (t.current(), Some(version("0.3.0").unwrap()))
+            );
+            assert_eq!(t.instance.check().unwrap().kind, "recovered");
+        } else {
+            assert!(result.is_err());
+        }
     }
 }
 

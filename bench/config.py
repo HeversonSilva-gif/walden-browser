@@ -9,6 +9,26 @@ ROOT=Path(__file__).resolve().parents[1]
 BROWSERS=("Walden","Zen","Firefox","Brave","Chrome")
 
 
+def one_visible_page(row):
+    """Require one foreground document, regardless of which tab started first."""
+    if row.get("display_interrupted"):
+        return False
+    states = [doc.get("visible") for doc in row.get("docs", ())]
+    count = 5 if row.get("scenario") == "five" else 1
+    return len(states) == count and states.count("visible") == 1 and states.count("hidden") == count - 1
+
+
+def check_visibility(row):
+    # Preserve all original readings, including the load and CPU measurements
+    # from trials captured before the visibility check was added.
+    if row.get("ok") and not one_visible_page(row):
+        reason = ("O estado da tela mudou durante a tentativa" if row.get("display_interrupted")
+                  else "Era necessária exatamente uma página visível")
+        return dict(row, accepted=False, visibility_rejected=True,
+                    error=reason)
+    return row
+
+
 def workdir(name):
     if not re.fullmatch(r"WaldenBenchmark-[a-z0-9]{6,28}",name):
         raise ValueError("Nome de ambiente de teste inválido.")
@@ -30,11 +50,13 @@ def locate(name,folder):
             source=programs/"Mozilla Firefox"
         target=folder/name
         if not (target/exe).is_file() or abs((source/exe).stat().st_mtime-(target/exe).stat().st_mtime)>.5:
-            ignore = ["licencas", "*.md", "walden-qa"]
+            ignore = ["walden-qa"]
             if name=="Walden":
                 if (source/"instalacao.json").exists():
                     raise ValueError("Use o portátil original, sem atualizações instaladas.")
                 ignore += ["canal.json","atualizacoes","instalacao.lock"]
+            else:
+                ignore += ["licencas", "*.md"]
             shutil.copytree(source,target,dirs_exist_ok=True,ignore=shutil.ignore_patterns(*ignore))
         return target/exe
     return programs/{"Zen":"Zen Browser/zen.exe",

@@ -40,6 +40,7 @@ O limite é de **25 janelas PiP** entre todos os espaços. O desempenho depende 
 | --- | --- |
 | Nova aba, fechar e reabrir | `Ctrl+T`, `Ctrl+W`, `Ctrl+Shift+T` |
 | Alternar abas | `Ctrl+Tab`, `Ctrl+Shift+Tab` |
+| Conferir o uso de RAM e CPU | `Shift+Esc` |
 | Editar o endereço ou pesquisar | `Ctrl+L` ou `Ctrl+K` |
 | Abrir as notas e salvar uma nota | `Ctrl+Shift+N` e `Ctrl+Enter` |
 | Adicionar ou remover favorito | `Ctrl+D` |
@@ -52,9 +53,15 @@ O limite é de **25 janelas PiP** entre todos os espaços. O desempenho depende 
 
 ## Quando o computador ficar lento
 
-Abra **⋯ → Recursos e abas**. A RAM privada indica quanto da memória física é de uso exclusivo do aplicativo e dos seus processos diretos de conteúdo. O iniciador do portátil e o Ollama ficam fora da conta.
+Pressione **Shift + Esc** ou abra **⋯ → Recursos e abas**. A RAM privada indica quanto da memória física é de uso exclusivo do aplicativo e dos seus processos diretos de conteúdo. A CPU mostra a fração da capacidade total do computador ocupada por esse grupo. O iniciador do portátil e o Ollama ficam fora da conta. A primeira leitura de CPU requer duas amostras. Ela recomeça se um processo mudar. Feche o painel com **Esc**.
 
-Para liberar memória, salve qualquer trabalho em andamento, troque de aba e escolha **Suspender** na página que pode ser recarregada. O conteúdo não salvo se perde. A aba ativa e os vídeos flutuantes ficam protegidos dessa ação. Se a meta é trabalhar com muitas referências, salve uma sessão e reabra só as que precisar.
+![Leitura de RAM e CPU no painel Recursos](interface/recursos.png)
+
+Abra **Uso do computador** para conferir a RAM ainda disponível no Windows e a CPU total no mesmo intervalo. O total inclui o Walden. Por exemplo, se o painel mostrar 4% para o Walden e 40% para o computador, os demais processos e o sistema usam cerca de 36 pontos percentuais. Para ver quais são, abra o Gerenciador de Tarefas do Windows com **Ctrl + Shift + Esc**. O Walden não salva essas leituras no perfil.
+
+Para liberar memória, salve qualquer trabalho em andamento, troque de aba e escolha **Suspender** na página que pode ser recarregada. O conteúdo não salvo se perde. A aba ativa e os vídeos flutuantes ficam protegidos dessa ação. Se a meta é trabalhar com muitas referências, salve uma sessão e reabra só as que precisar. Veja [quanto a suspensão economizou com cinco páginas de teste](../VALIDACAO.md#suspensão-de-abas).
+
+Para entender o peso dos outros navegadores abertos, use o [diagnóstico local de CPU e RAM](../bench/README.md#o-que-está-consumindo-meu-computador-agora). Uma leitura com as suas abas ajuda a investigar a lentidão do computador. Para ver como os navegadores executam a mesma tarefa, consulte o [comparativo controlado](../COMPARATIVO.md).
 
 ## IA local e privacidade
 
@@ -67,5 +74,7 @@ O agente é opcional. Com o [Ollama](https://ollama.com/) em execução, informe
 ## Atualizar uma cópia portátil
 
 O pacote portátil pode verificar e preparar atualizações em segundo plano. Escolha **⋯ → Atualizações** para conferir o canal, verificar agora ou desligar o download automático. Depois de preparada, a nova versão será testada na próxima abertura. Salve formulários e notas antes de escolher reiniciar.
+
+![Painel de atualizações do portátil com o canal GitHub Releases e o controle de download automático](interface/atualizacoes.png)
 
 Veja [como funcionam as assinaturas, o canal do GitHub e a recuperação](../ATUALIZACOES.md).

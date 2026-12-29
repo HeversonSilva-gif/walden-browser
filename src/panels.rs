@@ -56,6 +56,32 @@ fn split(ui: &mut Ui) {
     ui.add_space(4.)
 }
 
+fn computer_usage(ui: &mut Ui, usage: &crate::resources::Reading) {
+    egui::CollapsingHeader::new(
+        egui::RichText::new("Uso do computador")
+            .size(14.)
+            .color(ACCENT),
+    )
+    .show(ui, |ui| {
+        let ram = match usage.available_mib {
+            Some(0) => "< 1 MiB".into(),
+            Some(mib) if mib < 1024 => format!("{mib} MiB"),
+            Some(mib) => format!("{:.2} GiB", mib as f64 / 1024.).replace('.', ","),
+            None => "—".into(),
+        };
+        let cpu = usage
+            .system_cpu
+            .map(|pct| format!("{pct:.2}%").replace('.', ","))
+            .unwrap_or_else(|| "Medindo…".into());
+        for (name, value) in [("RAM disponível", ram), ("CPU total", cpu)] {
+            let r = row(ui, 22.);
+            label(ui, r.left_center(), Align2::LEFT_CENTER, name, 13., MUTED);
+            label(ui, r.right_center(), Align2::RIGHT_CENTER, value, 14., FG);
+        }
+        caption(ui, "Inclui o Walden e os demais programas.");
+    });
+}
+
 impl Interface {
     pub fn panel(&mut self, ui: &mut Ui, rect: Rect) {
         fill(ui, rect, 14, PANEL);
@@ -128,7 +154,11 @@ impl Interface {
         for (ico, name, cmd) in [
             ("search", "Buscar no Walden", Action::Panel(Panel::Search)),
             ("profile", "Trocar de espaço", Action::Panel(Panel::Spaces)),
-            ("meter", "Recursos e abas", Action::Panel(Panel::Resources)),
+            (
+                "meter",
+                "Recursos e abas  ·  Shift+Esc",
+                Action::Panel(Panel::Resources),
+            ),
             (
                 "download",
                 if self.updates.ready() {
@@ -172,7 +202,7 @@ impl Interface {
         split(ui);
         caption(
             ui,
-            concat!("Walden ", env!("CARGO_PKG_VERSION"), "  ·  Névoa"),
+            concat!("Walden ", env!("CARGO_PKG_VERSION"), "  ·  Alpha"),
         );
         prose(
             ui,
@@ -185,7 +215,7 @@ impl Interface {
             ui,
             ver.left_center(),
             Align2::LEFT_CENTER,
-            "Walden Névoa",
+            "Walden",
             22.,
             FG,
         );
@@ -623,45 +653,81 @@ impl Interface {
         } else {
             format!("{} processos", usage.processes)
         };
-        caption(ui, &format!("RAM privada  ·  {processes}"));
-        let r = row(ui, 47.);
+        let header = row(ui, 20.);
+        label(
+            ui,
+            header.left_center(),
+            Align2::LEFT_CENTER,
+            "RAM privada",
+            13.,
+            MUTED,
+        );
+        label(
+            ui,
+            header.right_center(),
+            Align2::RIGHT_CENTER,
+            "CPU do Walden",
+            13.,
+            MUTED,
+        );
+        let r = row(ui, 37.);
         label(
             ui,
             r.left_center(),
             Align2::LEFT_CENTER,
             if usage.processes == 0 {
                 "Indisponível".to_string()
+            } else if usage.mib == 0 {
+                "< 1 MiB".to_string()
             } else {
                 format!("{} MiB", usage.mib)
             },
-            33.,
+            24.,
+            ACCENT,
+        );
+        let cpu = match usage.cpu {
+            Some(percent) => format!("{percent:.2}%").replace('.', ","),
+            None if usage.partial => "—".into(),
+            None => "Medindo…".into(),
+        };
+        label(
+            ui,
+            r.right_center(),
+            Align2::RIGHT_CENTER,
+            cpu,
+            if usage.cpu.is_some() { 24. } else { 16. },
             ACCENT,
         );
         if usage.partial {
             caption(ui, "Leitura parcial dos processos do Walden");
         }
+        let tabs = self.model.tabs.len();
+        let noun = if tabs == 1 { "aba" } else { "abas" };
+        let videos = 25 - self.model.slots();
         caption(
             ui,
-            &format!(
-                "{} abas  ·  {} de 25 vídeos flutuantes",
-                self.model.tabs.len(),
-                25 - self.model.slots()
-            ),
+            &format!("{processes}  ·  {tabs} {noun}  ·  PiP {videos}/25"),
         );
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs(2));
+        computer_usage(ui, &usage);
         split(ui);
-        prose(
-            ui,
-            "Suspender fecha o conteúdo da aba. Formulários não enviados serão perdidos. A página recarrega quando você voltar.",
-        );
-        for t in &self.model.tabs {
+        let active = self.model.active();
+        let pages = self.model.tabs.iter().filter_map(|t| {
             let info = &self.pages[&t.id];
-            if info.url.is_empty() {
-                continue;
-            }
+            let eligible = t.sleeping == 0 && t.floating == 0 && t.id != active;
+            (!info.url.is_empty()).then_some((t, info, eligible))
+        });
+        if pages.clone().any(|(_, _, eligible)| eligible) {
+            prose(
+                ui,
+                "Suspender fecha o conteúdo da aba. Formulários não enviados serão perdidos. A página recarrega quando você voltar.",
+            );
+        } else {
+            caption(ui, "Nenhuma aba disponível para suspender.");
+        }
+        for (t, info, eligible) in pages {
             let r = row(ui, 35.);
-            let eligible = t.sleeping == 0 && t.floating == 0 && t.id != self.model.active();
             line(ui, r.with_max_x(r.right() - 88.), info.label(), 14., MUTED);
             let text = if eligible {
                 "Suspender"

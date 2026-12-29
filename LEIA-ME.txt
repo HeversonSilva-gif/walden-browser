@@ -1,5 +1,5 @@
-Walden · Névoa
-0.2.0 alpha para Windows x64
+Walden
+0.2.4 alpha para Windows x64
 
 Extraia a pasta inteira e abra Walden.exe na raiz. Mantenha a pasta versoes,
 os arquivos de configuração e os avisos de licença no mesmo local.
@@ -15,6 +15,7 @@ No menu do vídeo, escolha Anotar este momento. Ao salvar a nota, você
 poderá voltar ao trecho marcado usando Retomar.
 
 Ctrl+B          Alternar entre abas compactas e expandidas
+Shift+Esc       Ver CPU e RAM e suspender abas inativas
 Ctrl+T          Nova aba
 Ctrl+L          Editar endereço
 Ctrl+Shift+K    Buscar nas abas, notas e favoritos do espaço atual

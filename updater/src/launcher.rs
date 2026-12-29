@@ -107,7 +107,7 @@ fn main() {
         eprintln!("{error}");
         if std::env::args_os().nth(1).is_none(){
             let msg="Não foi possível abrir uma versão válida do Walden. Extraia o pacote completo em uma nova pasta. Seu perfil foi preservado.\0".encode_utf16().collect::<Vec<_>>();
-            let title="Walden · Névoa\0".encode_utf16().collect::<Vec<_>>();
+            let title="Walden\0".encode_utf16().collect::<Vec<_>>();
             // SAFETY: both strings are NUL-terminated and live until the dialog returns.
             unsafe {MessageBoxW(std::ptr::null_mut(),msg.as_ptr(),title.as_ptr(),MB_ICONERROR|MB_OK);}
         }

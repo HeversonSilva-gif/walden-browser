@@ -142,6 +142,38 @@ fn address_click_replaces_existing_url() {
 }
 
 #[test]
+fn the_menu_points_to_private_resource_readings_in_a_compact_window() {
+    let mut h = Harness::new();
+    h.width = 620.;
+    h.ui.model.apply(Action::Panel(Panel::Options));
+    assert!(matches!(
+        h.by_label("Recursos e abas  ·  Shift+Esc"),
+        Some(Command::Act(Action::Panel(Panel::Resources)))
+    ));
+    h.ui.model.apply(Action::Panel(Panel::Resources));
+    h.pass(vec![]);
+    assert!(h.labels.contains_key("RAM privada"));
+    assert!(h.labels.contains_key("CPU do Walden"));
+    assert!(h.labels.contains_key("1 processo  ·  1 aba  ·  PiP 0/25"));
+    assert!(
+        h.labels
+            .contains_key("Nenhuma aba disponível para suspender.")
+    );
+    assert!(!h.labels.contains_key("CPU total"));
+    assert!(h.by_label("Uso do computador").is_none());
+    for _ in 0..10 {
+        h.pass(vec![]);
+    }
+    assert!(h.labels.contains_key("RAM disponível"));
+    assert!(h.labels.contains_key("CPU total"));
+    assert!(h.by_label("Uso do computador").is_none());
+    for _ in 0..10 {
+        h.pass(vec![]);
+    }
+    assert!(!h.labels.contains_key("CPU total"));
+}
+
+#[test]
 fn panels_fit_a_small_window_and_notes_accept_portuguese() {
     let mut h = Harness::new();
     h.width = 620.;
@@ -185,7 +217,7 @@ fn updates_can_be_checked_disabled_and_restarted_only_after_confirmation() {
     ));
     h.ui.updates.report = Some(crate::updates::Report {
         kind: "ready".into(),
-        version: Some("0.2.1".into()),
+        version: Some("0.2.4".into()),
         source: "Pasta local".into(),
         detail: "Atualização pronta.".into(),
     });

@@ -1,10 +1,16 @@
 use super::*;
 
 impl Browser {
-    fn shortcut(&mut self, events: &ActiveEventLoop, key: Key<&str>) -> bool {
-        let ctrl = self.modifiers.control_key();
-        let alt = self.modifiers.alt_key();
-        let shift = self.modifiers.shift_key();
+    pub(crate) fn shortcut(
+        &mut self,
+        events: &ActiveEventLoop,
+        key: Key<&str>,
+        modifiers: ModifiersState,
+        repeat: bool,
+    ) -> bool {
+        let ctrl = modifiers.control_key();
+        let alt = modifiers.alt_key();
+        let shift = modifiers.shift_key();
         let id = self.ui.model.active();
         let cmd = match key {
             Key::Character(s) if ctrl => match s.to_ascii_lowercase().as_str() {
@@ -47,6 +53,12 @@ impl Browser {
             Key::Named(NamedKey::ArrowRight) if alt => Command::History(1),
             Key::Named(NamedKey::F5) => Command::Reload,
             Key::Named(NamedKey::F11) => Command::Act(Action::Focus),
+            Key::Named(NamedKey::Escape) if modifiers == ModifiersState::SHIFT => {
+                if repeat {
+                    return true;
+                }
+                Command::Act(Action::Panel(Panel::Resources))
+            }
             Key::Named(NamedKey::Escape) if self.ui.model.session.focus == 1 => {
                 Command::Act(Action::Focus)
             }
@@ -128,7 +140,7 @@ impl Browser {
                     }
                     _ => (),
                 }
-            } else if self.shortcut(events, key.logical_key.as_ref()) {
+            } else if self.shortcut(events, key.logical_key.as_ref(), self.modifiers, key.repeat) {
                 return;
             }
         }

@@ -1,4 +1,4 @@
-"""Prepare pinned MPL-2.0 sources locally, leaving Cargo's registry untouched.
+"""Prepare pinned engine sources locally, leaving Cargo's registry untouched.
 Only modified files need the Walden changes. The source archive is verified
 before extraction on both cache hits and downloads.
 """
@@ -9,12 +9,59 @@ import tarfile
 from tempfile import TemporaryDirectory
 from urllib.request import urlopen
 
+if __package__:
+    from . import quadros
+else:
+    import quadros
+
 ROOT = Path(__file__).resolve().parents[1]
 MOTOR = ROOT / ".tools" / "motor"
 CARGO = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
 
 SCRIPT = "servo-script-0.9.0"
 HASH = "3fc8f877264cb7ff9371003223bbca36fee826d06a0c5937c930af57f3c95208"
+
+# Servo's cache, web storage and query adapter must use the same rusqlite.
+# Only their manifest version constraints change. Retain the upstream
+# feature flags and build the supported bundled SQLite (RUSTSEC-2026-0459).
+SQLITE_CONSUMERS = {
+    "servo-net-0.9.0": "4e4a81cdfd98a2462d0aa61223048c4a33cced3839b14f63034b988c8173456f",
+    "servo-storage-0.9.0": "2fc6c232d334f194f9f0bfbea355182a8c0b38348feee0ffdf6f526aeb8982df",
+    "sea-query-rusqlite-0.8.0": "1ec6038023c8517c623e5bf9606b3c54d40bc8296bb6b2986040428dd84deddd",
+}
+SQLITE_PATCH = {"Cargo.toml": [
+    ('[dependencies.rusqlite]\nversion = "0.38"',
+     '[dependencies.rusqlite]\nversion = "=0.43.0"'),
+]}
+
+# ipc-channel (MIT OR Apache-2.0). A completed overlapped read may still have
+# its packet in the completion port when CancelIoEx returns ERROR_NOT_FOUND.
+# A receiver set owns its reads until its existing drain loop consumes those
+# packets. Leave the separate, non-IOCP reader path unchanged.
+IPC = "ipc-channel-0.23.2"
+IPC_HASH = "65bc10d8e621bb8225c07c04b8e650c4a1b35fff5de8f5ede8facc6c795e5fcc"
+NOT_FOUND = "                assert!(error.code() == ERROR_NOT_FOUND.to_hresult());"
+RECOVER_HANDLES = "    fn recover_handles(&mut self) -> Result<(), WinError> {"
+IPC_PATCH = {
+    "src/platform/windows/mod.rs": [
+        (RECOVER_HANDLES, RECOVER_HANDLES + """
+        // Walden: the sender has already transferred these handles into
+        // this process. Wrap them exactly once in get_message, otherwise
+        // the extra copies keep whole video mappings alive until exit.
+        // Only a receiver moved to another process requires recovery.
+        if self.target_process_id == *CURRENT_PROCESS_ID {
+            return Ok(());
+        }
+"""),
+        (NOT_FOUND, NOT_FOUND + """
+
+                // Walden: a completed IOCP operation can already be queued.
+                // Keep the reader until OsIpcReceiverSet::drop drains it.
+                if self.entry_id.is_some() {
+                    return;
+                }"""),
+    ],
+}
 
 # Servo 0.9 already sends SetThrottled when WebView.hide/show is called, even
 # to a pending load. Feed that same state to the Document visibility algorithm.
@@ -92,4 +139,9 @@ def prepare(crate, checksum, changes):
 
 
 if __name__ == "__main__":
-    prepare(SCRIPT, HASH, PATCH)
+    for name, checksum in SQLITE_CONSUMERS.items():
+        prepare(name, checksum, SQLITE_PATCH)
+    prepare(quadros.PAINT_PROTOCOL_CRATE, quadros.PAINT_PROTOCOL_SHA256, quadros.API_PATCH)
+    prepare(quadros.PAINT, quadros.PAINT_HASH, quadros.PAINT_PATCH)
+    prepare(SCRIPT, HASH, PATCH | quadros.SCRIPT_PATCH)
+    prepare(IPC, IPC_HASH, IPC_PATCH)

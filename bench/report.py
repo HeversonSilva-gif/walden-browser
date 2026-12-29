@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from statistics import median
 
-from config import BROWSERS
+from config import BROWSERS, check_visibility, one_visible_page
 
 KINDS = {"single":"1 aba", "five":"5 abas", "video":"Vídeo"}
 FIELDS = ("load_ms","first_ms","private_ws","private_commit","cpu","processes","other_cpu")
@@ -20,7 +20,7 @@ def read_sources(paths):
     return rows
 
 
-def validate(rows, *, startup=False):
+def validate(rows, *, startup=False, legacy_visibility=False):
     kinds = ("single","five") if startup else tuple(KINDS)
     accepted = {}
     for r in rows:
@@ -34,6 +34,7 @@ def validate(rows, *, startup=False):
         valid = (r["ok"] and 0<=r["baseline_cpu"]<=25 and r["min_free"]>=1000
                  and 0<r["first_ms"]<=r["load_ms"] and r["windows"]==[[1240,800]]
                  and len(r["docs"])==(5 if key[1]=="five" else 1)
+                 and (legacy_visibility or one_visible_page(r))
                  and all(d["layout"]==5664 and d["scale"]==1 for d in r["docs"]))
         if startup:
             snapshots = [r["at_load"], r["at_end"]]
@@ -77,11 +78,11 @@ def aggregate(accepted, *, startup=False):
     return series
 
 
-def first_completed(rows):
+def first_completed(rows, *, legacy_visibility=False):
     """One observation per slot, independent of the number of load-based retries."""
     first={}
     for row in sorted(rows,key=lambda r:r["date"]):
-        if row["ok"] and row["min_free"]>=1000:
+        if row["ok"] and row["min_free"]>=1000 and (legacy_visibility or one_visible_page(row)):
             key=row["browser"],row["scenario"],row["round"]
             first.setdefault(key,row)
     return aggregate(first,startup=True)
@@ -120,9 +121,15 @@ def startup_rows(rows):
                r.get("error","")]
 
 
-def export(rows,dest,startup=None):
-    series = aggregate(validate(rows))
-    speed = aggregate(validate(startup,startup=True),startup=True) if startup is not None else None
+def export(rows,dest,startup=None, *, legacy_visibility=False):
+    if not legacy_visibility:
+        rows = [check_visibility(r) for r in rows]
+        if startup is not None:
+            startup = [check_visibility(r) for r in startup]
+    series = aggregate(validate(rows, legacy_visibility=legacy_visibility))
+    speed = None
+    if startup is not None:
+        speed = aggregate(validate(startup, startup=True, legacy_visibility=legacy_visibility), startup=True)
     dest.mkdir(parents=True,exist_ok=True)
     metrics=["Até carregar (ms)","Primeira página (ms)","RAM privada (MiB)",
              "Compromisso privado (MiB)","CPU (%)","Processos","Outros processos (% CPU)","JS e layout (ms)"]
@@ -138,7 +145,7 @@ def export(rows,dest,startup=None):
             (regular(r) for r in rows))
     save_raw(dest/"medicoes.jsonl",rows)
     if speed:
-        initial=first_completed(startup)
+        initial=first_completed(startup, legacy_visibility=legacy_visibility)
         for name,by_kind in speed.items():
             for kind,stats in by_kind.items():
                 series[name]["startup_"+kind]=stats
@@ -173,5 +180,8 @@ if __name__=="__main__":
     p.add_argument("files",type=Path,nargs="+")
     p.add_argument("--startup-files",type=Path,nargs="+")
     p.add_argument("--out",type=Path,default=Path("resultados-locais"))
+    p.add_argument("--legacy-0-1",action="store_true",
+                   help="Reproduzir somente a série 0.1.0, anterior ao controle de visibilidade.")
     args=p.parse_args()
-    export(read_sources(args.files),args.out,read_sources(args.startup_files) if args.startup_files else None)
+    export(read_sources(args.files),args.out,read_sources(args.startup_files) if args.startup_files else None,
+           legacy_visibility=args.legacy_0_1)

@@ -6,6 +6,10 @@ Use o [formulário privado de segurança do repositório](https://github.com/Hev
 
 Não anexe o perfil, o ambiente completo da máquina, chaves, cookies, senhas, dumps, históricos, URLs autenticadas ou capturas com dados pessoais. Revise qualquer log antes de compartilhá-lo. O canal usa os [relatos privados do GitHub](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configure-for-a-repository).
 
+## Correção de dependência na 0.2.4
+
+A 0.2.4 substitui a cópia do SQLite usada pelo Servo nas versões de desenvolvimento anteriores. O [aviso RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459.html) trata da abertura local de um banco e de seu arquivo de transações modificados por terceiros. Prefira a compilação atual. O [procedimento de verificação](docs/DESENVOLVIMENTO.md#verificar-dependências) e os [resultados](VALIDACAO.md) estão disponíveis para revisão.
+
 ## Escopo desta alpha
 
 O Walden é um navegador em desenvolvimento para Windows x64. As correções são preparadas no ramo `main`. A versão de desenvolvimento não é apropriada para banco, e-mail pessoal, senhas ou outros dados sensíveis. Não há auditoria independente publicada nem promessa de suporte para versões antigas.
@@ -15,6 +19,6 @@ O Walden é um navegador em desenvolvimento para Windows x64. As correções sã
 - **Credenciais.** Não há cofre nem preenchimento automático de senhas. Não armazene segredos nas notas. Pedidos de permissão de páginas são negados nesta versão.
 - **Agente.** O cliente nativo consulta `127.0.0.1:11434/api/tags` e `/api/chat` ao enviar uma pergunta. Exige um modelo instalado sem indicação de hospedagem remota. Não segue redirecionamentos nem usa proxy. A pergunta pode ter até 12.000 caracteres e a seleção autorizada, até 6.000. Mudar de contexto revoga a autorização. Fechar o painel não desfaz o envio anterior. O Ollama é um processo independente que precisa ser confiável.
 - **Rede.** A filtragem de sub-recursos inclui destinos locais literais conhecidos e uma lista parcial de anúncios. As exceções do escudo não desativam a proteção dos destinos locais. Essa verificação não examina a resolução DNS e não cobre todo o tráfego do motor.
-- **Distribuição.** O [atualizador](ATUALIZACOES.md) verifica assinaturas e o conteúdo dos arquivos antes de promover uma versão. Uma cópia local do iniciador substituída por outro programa poderia ignorar essas verificações. Guarde o portátil em uma pasta com acesso de escrita restrito à sua conta.
+- **Distribuição.** O [iniciador](ATUALIZACOES.md) da versão 0.2.4 verifica o inventário assinado e o conteúdo da pasta da versão em toda abertura. O programa usa a instalação que estava íntegra no momento da verificação. A troca do próprio iniciador, a abertura direta do executável interno ou uma alteração posterior à conferência podem contornar essa proteção. Guarde o portátil em uma pasta com acesso de escrita restrito à sua conta e use o **Walden.exe** da raiz.
 
 A chave em [updater/chave-publica.hex](updater/chave-publica.hex) serve apenas para verificação. A chave privada de publicação não pertence ao repositório. Alterações de chave pública, do iniciador, da origem dos downloads ou das decisões de permissão merecem revisão específica.

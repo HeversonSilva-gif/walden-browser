@@ -42,9 +42,14 @@ class Gpu:
         if not self.status:
             self.status = add_counter(self.query, r"\GPU Engine(*)\Utilization Percentage", 0,
                                       c.byref(self.counter))
+        self.begin_interval()
+        return self
+
+    def begin_interval(self):
+        """Drop earlier activity and start a fresh PDH rate calculation."""
+        self.frames.clear()
         if not self.status:
             self.status = collect(self.query)
-        return self
 
     def sample(self, pids):
         if self.status or collect(self.query):

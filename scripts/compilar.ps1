@@ -33,11 +33,14 @@ try {
         if ($LASTEXITCODE) { throw 'Os testes do atualizador falharam.' }
         & cargo test @options
         if ($LASTEXITCODE) { throw 'Os testes de Rust falharam.' }
-        $check = @('--check')
+        # Inspect the renderer logs too. A successful parent exit alone can
+        # hide a child panic. Each run uses its own desktop and test profile.
+        $output = Join-Path "$Root\.tools" ("nativo-" + [guid]::NewGuid().ToString('N'))
+        $check = @("$Artifacts\$profile\walden.exe", $output, '--timeout', '240')
         if ($Rede) { $check += '--network' }
         if ($Carga) { $check += '--stress' }
-        $run = Start-Process -FilePath "$Artifacts\$profile\walden.exe" -ArgumentList $check -WindowStyle Hidden -Wait -PassThru
-        if ($run.ExitCode -ne 0) { throw 'O teste integrado falhou.' }
+        & python -B "$Root\bench\check_native.py" @check
+        if ($LASTEXITCODE) { throw "O teste integrado falhou. Consulte $output." }
     }
     Write-Host "Executavel criado em $Artifacts\$profile\walden.exe"
 } finally { Pop-Location }

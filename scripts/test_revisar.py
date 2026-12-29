@@ -33,10 +33,26 @@ class ReviewTests(TestCase):
         self.assertIsNone(revisar.inspect("Walden.exe", [b"sample"], markers))
 
     def test_secret_alerts_do_not_echo_contents(self):
-        material = (b"-----BEGIN " + b"PRIVATE KEY-----", b"gh" + b"p_" + b"x"*36)
+        material = (b"-----BEGIN " + b"PRIVATE KEY-----", b"gh" + b"p_" + b"x"*36,
+                    b"Bearer sk-" + b"x"*32, b"adjacent" + b"sk-proj-" + b"z"*64)
         for blob in material:
             result = revisar.inspect("doc.txt", [blob[:10], blob[10:]], set())
             self.assertEqual(result, "possível segredo")
+
+    def test_css_and_language_tables_are_not_api_credentials(self):
+        for table in (b"mask-imagemask-repeatmask-positionmask-clip",
+                      b"pt-BRro-ROsk-SKsl-SIsr-Cyrl-RSsv-SEen-GB"):
+            self.assertIsNone(revisar.inspect("WaldenApp.exe", [table], set()))
+
+    def test_gio_filename_or_a_changed_binary_cannot_bypass_the_review(self):
+        test_data = b"-----BEGIN " + b"PRIVATE KEY-----\0"
+        name = "gio-2.0-0.dll"
+        self.assertEqual(revisar.inspect(name, [test_data], set()), "possível segredo")
+        with patch.object(revisar, "GIO_12810", revisar.sha256(test_data).hexdigest()):
+            self.assertIsNone(revisar.inspect(name, [test_data[:17], test_data[17:]], set()))
+            self.assertEqual(revisar.inspect(name, [test_data, b"x"], set()), "possível segredo")
+            self.assertIsNotNone(revisar.inspect(name, [test_data], set(), source=True))
+            self.assertIsNotNone(revisar.inspect(name, [test_data], {b"begin"}))
 
     def test_reads_staged_content_even_when_worktree_is_cleaned(self):
         with tempfile.TemporaryDirectory() as tmp:

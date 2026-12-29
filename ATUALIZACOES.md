@@ -31,7 +31,9 @@ Um canal válido sem release compatível mostra **Sem pacote disponível**. O ve
 5. Na próxima abertura, o iniciador confere novamente o conteúdo da candidata e executa `WaldenApp.exe --check-install`. A troca exige saída com sucesso e o marcador da versão exata em até 50 segundos. O teste inicializa o motor, renderiza a página local e confere o bloqueio de um recurso sintético.
 6. Se a candidata falhar, a versão que funcionava continua ativa. A mesma versão com falha não é tentada de novo automaticamente. Se o executável ativo sumir, o iniciador verifica a versão anterior antes de tentar recuperá-la.
 
-Depois de ativada uma versão, as aberturas comuns verificam a assinatura do inventário e os tamanhos do executável e da DLL Blood. Não há varredura completa de todas as DLLs em cada abertura. A expiração da assinatura para atualização não desativa uma instalação existente. O mecanismo preserva as pastas antigas e pode consumir espaço em disco.
+O iniciador 0.2.4 verifica a assinatura, os caminhos, os tamanhos e o SHA-256 dos arquivos da versão a cada abertura. Lê os arquivos em blocos de até 64 KiB. Isso acrescenta leitura de disco e tempo de CPU à inicialização. Um arquivo alterado, ausente ou extra impede usar aquela cópia. Se houver uma versão anterior, ela precisa passar pela mesma verificação. Se nenhuma estiver íntegra, extraia um novo portátil de uma fonte confiável em uma pasta vazia.
+
+A expiração para atualização não desativa uma instalação existente. O mecanismo preserva as pastas antigas e pode consumir espaço em disco. Uma atualização de conteúdo não substitui o iniciador antigo. Para usar a verificação em toda abertura, extraia o portátil completo com o novo **Walden.exe**.
 
 A assinatura cobre o pacote do programa. A primeira distribuição do iniciador, sua substituição e a troca da chave pública ainda exigem um novo portátil obtido por um canal confiável. Não há certificado Authenticode, rotação automática de chaves ou implementação integral de [TUF](https://theupdateframework.github.io/specification/latest/). A recuperação cobre a inicialização e a validação dos componentes, sem garantia de detectar falhas de uso posteriores.
 
@@ -53,7 +55,7 @@ A configuração assinada também pode ser produzida separadamente. O script rec
 .\scripts\canal.ps1 -Repositorio 'HeversonSilva-gif/walden-browser' -Destino 'dist\canal.json'
 ```
 
-Sem `-Repositorio`, o empacotamento cria um portátil com canal local. Os dois arquivos de atualização saem em uma pasta ao lado do portátil. Os nomes para a versão 0.2.0 são
+Sem `-Repositorio`, o empacotamento cria um portátil com canal local. Os dois arquivos de atualização saem em uma pasta ao lado do portátil. Os nomes para a versão 0.2.4 são
 
 ```text
 dist/
@@ -62,29 +64,42 @@ dist/
     base.json
     canal.json                        (opcional)
     atualizacoes/
-    versoes/0.2.0/
+    versoes/0.2.4/
       WaldenApp.exe
       walden_core.dll
       walden-windows-x64.json
       …                               (bibliotecas e avisos)
-  github-releases/v0.2.0-alpha/
-    Walden-0.2.0-windows-x64.tar.gz
+  github-releases/v0.2.4-alpha/
+    Walden-0.2.4-windows-x64.tar.gz
     walden-windows-x64.json
 ```
 
 O estado `instalacao.json` é criado quando uma versão é preparada. Não o edite nem misture duas cópias do portátil. Um arquivo ZIP do portátil inteiro serve para instalação inicial, não como pacote de atualização.
+
+### Criar o ZIP da primeira instalação
+
+Depois da verificação nativa em `empacotar.ps1`, use a pasta recém-criada. Não empacote uma instalação de uso diário.
+
+```powershell
+python -B scripts\portatil.py dist\Walden
+Get-FileHash -Algorithm SHA256 -LiteralPath dist\Walden-0.2.4-alpha-windows-x64.zip
+```
+
+O script confere a lista de arquivos, compara tamanhos e hashes com o inventário, procura identificadores locais e recusa arquivos extras. O ZIP usa a pasta `Walden` na raiz e datas fixas. Depois da compactação, o script lê os arquivos de volta e confere cada hash. Grava a soma SHA-256 do ZIP em um arquivo `.sha256` ao lado dele. Recusa sobrescrever uma saída existente.
+
+O iniciador nativo é responsável por verificar a assinatura. A soma do ZIP permite detectar diferenças entre cópias. Para confirmar a procedência do primeiro download, ainda é preciso obter o portátil de uma fonte confiável.
 
 ### Ensaio completo antes de distribuir
 
 Na mesma sessão de distribuição, defina o diretório local de um pacote já assinado. O teste confere a assinatura oficial, cria uma chave descartável só na memória, ativa o programa real numa pasta temporária e verifica a recuperação com uma versão divergente. Não precisa da chave privada do canal.
 
 ```powershell
-$env:WALDEN_RELEASE_DIR = (Resolve-Path 'dist\github-releases\v0.2.0-alpha').Path
+$env:WALDEN_RELEASE_DIR = (Resolve-Path 'dist\github-releases\v0.2.4-alpha').Path
 cargo test --release --locked --manifest-path updater\Cargo.toml --target-dir "$env:CARGO_TARGET_DIR\atualizador" --bin walden-launcher -- --ignored
 Remove-Item Env:WALDEN_RELEASE_DIR
 ```
 
-Antes de uma futura publicação, confira os números de versão, os dois arquivos de atualização, o teste nativo e as licenças. A tag segue o padrão `v0.2.0-alpha`. Não reutilize uma versão para um pacote diferente. Se o pacote expirar antes da publicação, prepare uma versão nova.
+Antes de uma futura publicação, confira os números de versão, os dois arquivos de atualização, o teste nativo e as licenças. A tag segue o padrão `v0.2.4-alpha`. Não reutilize uma versão para um pacote diferente. Se o pacote expirar antes da publicação, prepare uma versão nova.
 
 ### Distribuições independentes
 

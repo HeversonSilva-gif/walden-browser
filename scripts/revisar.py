@@ -1,5 +1,6 @@
 """Check staged blobs or distribution files locally. Never print matched contents."""
 import argparse
+from hashlib import sha256
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -17,10 +18,18 @@ LOCAL = {".git", ".tools", "target", "dist", "walden-qa", ".vscode", ".idea",
          "__pycache__", "node_modules"}
 SIGNATURES = [
     rb"-----BEGIN (?:RSA |OPENSSH |EC |DSA |ENCRYPTED )?PRIVATE KEY-----",
-    rb"(?:github_pat_|gh[pousr]_|xox[baprs]-|sk-(?:proj-)?)[A-Za-z0-9_-]{24,}",
+    rb"(?:github_pat_|gh[pousr]_|xox[baprs]-|sk-(?:proj|svcacct|admin|ant|or-v1)-)[A-Za-z0-9_-]{24,}",
+    # Packed CSS properties (mask-image) and locale tables (sk-SK) also
+    # contain "sk-". A generic token must start at a word boundary. Known
+    # provider prefixes above remain detectable even in concatenated strings.
+    rb"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{24,}",
     rb"AKIA[A-Z0-9]{16}",
 ]
 TOKENS = re.compile(b"|".join(SIGNATURES))
+# GIO's TLS parser contains a NUL-terminated PEM header constant. The only
+# reviewed binary is the byte-for-byte DLL extracted from the pinned 1.28.10
+# MSVC installer. A file name alone never exempts a different build.
+GIO_12810 = "c36c06991c920c5a1a2a9ac439c6960af9215032fb0dedc1c4df9750f9fd0d71"
 
 
 def indicators():
@@ -44,14 +53,23 @@ def inspect(name, chunks, markers, source=False):
         return "identificação local no nome"
     overlap = max(1024, max(map(len, markers), default=0))
     tail = b""
+    gio = sha256() if not source and path.name == "gio-2.0-0.dll" else None
+    parser_header = False
     for chunk in chunks:
+        if gio is not None:
+            gio.update(chunk)
         block = tail + chunk
-        if TOKENS.search(block):
-            return "possível segredo"
+        match = TOKENS.search(block)
+        if match:
+            if gio is None or not match[0].startswith(b"-----BEGIN "):
+                return "possível segredo"
+            parser_header = True
         lower = block.lower()
         if any(token in lower for token in markers):
             return "caminho ou identificação local"
         tail = block[-overlap:]
+    if parser_header and gio.hexdigest() != GIO_12810:
+        return "possível segredo"
     return None
 
 

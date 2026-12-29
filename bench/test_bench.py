@@ -9,15 +9,148 @@ from unittest import TestCase, main
 from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
-from config import BROWSERS
+from config import BROWSERS, check_visibility, one_visible_page
+from check_native import enough_memory, player_result, sample_playback, steady_window
 from fixtures import Lab
 from gpu import grouped
-from diagnostics import prepare, video_logs
+from diagnostics import prepare, resources, video_logs
 from report import aggregate, export, first_completed, read_sources, validate
-from run import SCENARIOS, schedule, startup_sample
+from run import SCENARIOS, baseline, schedule, startup_sample
+from uso import summarize
+from winjob import Job, SessionDisplay, reserves_mib, session_display
 
 
 class ProtocolTests(TestCase):
+    def test_memory_diagnostics_never_change_comparison_fields(self):
+        import os
+        probe = Mock()
+        probe.ids.return_value = {os.getpid()}
+        standard = Job.memory(probe)
+        detailed = Job.memory(probe, details=True)
+        self.assertEqual(set(standard), {"private_ws", "private_commit", "ws_sum", "processes"})
+        self.assertEqual(standard["processes"], 1)
+        self.assertGreaterEqual(detailed["shared_commit_sum"], 0)
+        self.assertGreater(detailed["handles"], 0)
+        free, remaining, limit = reserves_mib()
+        self.assertGreater(free, 0)
+        self.assertTrue(0 <= remaining <= limit)
+
+    def test_video_check_requires_moving_and_repainted_players(self):
+        line = "advancing players 4/4, min repaints 83"
+        flags = ["--check", "--stress=4"]
+        self.assertTrue(player_result(flags, line)["ok"])
+        self.assertFalse(player_result(["--stress"], line)["ok"])
+        self.assertFalse(player_result(flags, line.replace("83", "0"))["ok"])
+        self.assertFalse(player_result(flags, line.replace("4/4", "3/4"))["ok"])
+        self.assertFalse(player_result(flags, "stage 12 ok")["ok"])
+        self.assertIsNone(player_result([], line))
+
+    def test_video_check_excludes_ramp_up_and_shutdown(self):
+        rows = [dict(seconds=t, cpu_time=2*t, private_ws=10*t, private_commit=20*t)
+                for t in range(14)]
+        self.assertEqual(steady_window(rows, 5, 9, 8),
+                         dict(seconds=4, cpu_pct=25, private_ws_mib=70, private_commit_mib=140))
+        self.assertIsNone(steady_window(rows, None, 9, 8))
+        self.assertIsNone(steady_window(rows, 13, 9, 8))
+        self.assertIsNone(steady_window(rows, 5, 9, 0))
+
+    def test_video_stress_preserves_both_memory_reserves(self):
+        self.assertFalse(enough_memory(True, 1049, 5000))
+        self.assertFalse(enough_memory(True, 5000, 1549))
+        self.assertTrue(enough_memory(True, 1050, 1550))
+        self.assertFalse(enough_memory(False, 499, 999))
+        self.assertFalse(enough_memory(False, 900, 599))
+        self.assertTrue(enough_memory(False, 500, 600))
+
+    def test_playback_gpu_starts_after_opening_and_ends_before_capture(self):
+        job, gpu = Mock(), Mock()
+        job.ids.return_value = {4, 12}
+        previous = None
+        for t in (-1, 0, .13, .5, .75, 1.1, 1.95, 2, 3):
+            previous = sample_playback(gpu, job, t, 6, previous)
+        gpu.begin_interval.assert_called_once()
+        self.assertEqual(gpu.sample.call_count, 3)
+        self.assertTrue(all(call.args == ({4, 12},) for call in gpu.sample.call_args_list))
+        self.assertEqual(previous, 1.95)
+
+    def test_playback_deltas_ignore_spikes_and_missing_or_changed_groups(self):
+        rows = [dict(seconds=t/4, cpu_time=t/4, private_ws=35, private_commit=68,
+                     processes=3, shared_commit_sum=100 if t < 12 else 103, handles=250-t)
+                for t in range(21)]
+        rows[4]["shared_commit_sum"] = 999
+        stats = steady_window(rows, 1, 8, 8)
+        self.assertEqual(stats["shared_sum_delta_mib"], 3)
+        self.assertEqual(stats["handle_delta"], -12)
+        del rows[5]["handles"]
+        self.assertNotIn("handle_delta", steady_window(rows, 1, 8, 8))
+        rows[10]["processes"] = 2
+        self.assertNotIn("shared_sum_delta_mib", steady_window(rows, 1, 8, 8))
+
+    def test_baseline_requires_two_quiet_seconds_with_both_memory_reserves(self):
+        with (patch("run.CLOCK", side_effect=range(8)),
+              patch("run.system_cpu", return_value=1),
+              patch("run.time.sleep") as pause,
+              patch("run.free_mib", return_value=3500),
+              patch("run.commit_headroom_mib", side_effect=[2500, 1000, 2000, 2000])):
+            self.assertEqual(baseline(), 0)
+            self.assertEqual(pause.call_count, 4)
+
+    def test_display_is_optional_and_never_guesses_the_initial_state(self):
+        with session_display(False) as screen:
+            self.assertIsNone(screen)
+        screen = SessionDisplay()
+        with patch.object(screen.ready, "wait", return_value=False):
+            with self.assertRaises(RuntimeError):
+                screen.wait_until_on()
+        for state in (2, 0):
+            screen.update(state)
+            self.assertFalse(screen.on.is_set())
+        screen.update(1)
+        self.assertEqual(screen.wait_until_on(), 2)
+
+    def test_baseline_restarts_after_display_change(self):
+        screen = SessionDisplay()
+        screen.update(1)
+        def on_second(_):
+            if pause.call_count == 2:
+                screen.update(0)
+                screen.update(1)
+        with (patch("run.CLOCK", side_effect=range(8)),
+              patch("run.system_cpu", return_value=1),
+              patch("run.time.sleep", side_effect=on_second) as pause,
+              patch("run.free_mib", return_value=3500),
+              patch("run.commit_headroom_mib", return_value=2500)):
+            self.assertEqual(baseline(screen), 0)
+            self.assertEqual(pause.call_count, 4)
+
+    def test_live_totals_require_same_process_and_creation_time(self):
+        mib = 1024**2
+        samples = [
+            (100, 20, 1024, {"Zen": {(2, 8): (5, mib)}, "Walden": None}),
+            (200, 90, 512, {"Zen": {(2, 8): (10, 2*mib)}, "Walden": {(8, 9): (2, mib)}}),
+            (300, 180, 768, {"Zen": {(2, 12): (14, 3*mib)}}),
+        ]
+        cpu, free, rows = summarize(samples)
+        self.assertEqual((cpu, free), (20, 768))
+        self.assertEqual(rows, [("Walden", 1, None, 0), ("Zen", 2, 5, 1)])
+
+    def test_unknown_samples_are_never_counted_as_idle(self):
+        self.assertEqual(summarize([(10, 0, 123, {}), (20, 10, 123, {"Zen": None})]),
+                         (0, 123, [("Zen", None, None, 0)]))
+        with self.assertRaises(ValueError):
+            summarize([(20, 10, 123, {}), (20, 10, 123, {})])
+
+    @patch("diagnostics.os.cpu_count", return_value=8)
+    def test_diagnostics_report_machine_cpu_and_distinguish_commit(self, _):
+        samples = [dict(private_ws=ws, private_commit=commit)
+                   for ws, commit in [(10, 40), (18, 52), (12, 45)]]
+        self.assertEqual(resources(5, 2, samples),
+                         dict(seconds=5, cpu_pct=5, private_mib=12, commit_mib=45,
+                              first_mib=10, last_mib=12))
+        for values in ((0, 1, samples), (5, -1, samples), (5, 1, [])):
+            with self.assertRaises(ValueError):
+                resources(*values)
+
     def test_gpu_counters_keep_only_the_job_and_dont_add_parallel_engines(self):
         values=[("pid_13_luid_0_phys_0_eng_0_engtype_3D",12.25),
                 ("pid_15_luid_0_phys_0_eng_0_engtype_3D",7.75),
@@ -78,11 +211,51 @@ class ProtocolTests(TestCase):
                  baseline_cpu=1,other_cpu=1,min_free=1800,private_ws=1,
                  private_commit=2,cpu=1,processes=1,sample_s=5,windows=[[1240,800]],
                  samples_mib=[1]*11,load_ms=i,first_ms=i,
-                 docs=[dict(layout=5664,scale=1)]*(5 if kind=="five" else 1),
+                 docs=[dict(layout=5664,scale=1,visible="visible" if j==0 else "hidden")
+                       for j in range(5 if kind=="five" else 1)],
                  task=dict(signature=4838,height=128320,items=192,ms=i),
                  video=dict(width=800,height=450,delta=5,elapsed=5))
             for i,kind,name in schedule(BROWSERS,SCENARIOS,5,1)
         ]
+
+    def test_visibility_requires_one_foreground_tab_and_a_known_state_for_the_rest(self):
+        row = next(r for r in self.examples() if r["scenario"] == "five")
+        row["docs"].reverse()
+        self.assertTrue(one_visible_page(row))
+        self.assertIs(check_visibility(row), row)
+        for state in ("prerender", None, "visible"):
+            row["docs"][0]["visible"] = state
+            self.assertFalse(check_visibility(row)["accepted"])
+        row["docs"][0]["visible"] = "hidden"
+        row["docs"][-1]["visible"] = "hidden"
+        rejected = check_visibility(row)
+        self.assertTrue(rejected["visibility_rejected"])
+        self.assertFalse(rejected["accepted"])
+        self.assertTrue(row["accepted"])
+        self.assertEqual(rejected["docs"], row["docs"])
+        self.assertEqual(check_visibility(rejected), rejected)
+        self.assertEqual(check_visibility({"ok": False, "error": "timeout"}),
+                         {"ok": False, "error": "timeout"})
+
+    def test_interrupted_screen_invalidates_even_an_initially_visible_page(self):
+        rows = [dict(r, date="2026-12-28T12:00:00") for r in self.speed_examples()]
+        trial = dict(rows[0], date="2026-12-28T11:00:00", load_ms=0.5, first_ms=0.5,
+                     display_interrupted=True)
+        self.assertFalse(one_visible_page(trial))
+        self.assertFalse(check_visibility(trial)["accepted"])
+        with self.assertRaises(ValueError):
+            validate([trial, *rows[1:]], startup=True)
+        self.assertEqual(first_completed([trial, *rows])["Walden"]["single"]["load_ms"][0], 1)
+
+    def test_hidden_loads_cannot_win_the_first_attempt_or_replace_valid_trials(self):
+        rows = [dict(r, date="2026-12-28T12:00:00") for r in self.speed_examples()]
+        bad = dict(rows[0],date="2026-12-28T11:00:00",load_ms=0.5,first_ms=0.5,
+                   docs=[dict(layout=5664,scale=1,visible="hidden")])
+        with self.assertRaises(ValueError):
+            validate([bad, *rows[1:]], startup=True)
+        self.assertEqual(len(validate([bad, *rows[1:]], startup=True, legacy_visibility=True)), 50)
+        self.assertEqual(len(validate([check_visibility(bad), *rows], startup=True)), 50)
+        self.assertEqual(first_completed([bad, *rows])["Walden"]["single"]["load_ms"][0], 1)
 
     def test_retries_do_not_bias_result(self):
         rows=self.examples()

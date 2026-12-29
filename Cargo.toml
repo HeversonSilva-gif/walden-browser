@@ -1,6 +1,6 @@
 [package]
 name = "walden"
-version = "0.2.0"
+version = "0.2.4"
 edition = "2024"
 publish = false
 license = "MPL-2.0"
@@ -31,6 +31,10 @@ http = "1"
 bindgen = "0.72"
 resvg = {version = "=0.50.0", default-features = false }
 
+[dev-dependencies]
+ipc-channel = "=0.23.2"
+rusqlite = { version = "=0.43.0", features = ["bundled"] }
+
 [profile.dev]
 debug = 0
 incremental = false
@@ -42,6 +46,17 @@ opt-level = 2
 [profile.release.package.servo-layout]
 opt-level = 3
 
+[profile.release.package.servo-script]
+# Smaller LLVM units for the large DOM crate on memory-constrained builders.
+# Keep the release optimization level and control parallelism with Cargo jobs.
+codegen-units = 128
+
 [patch.crates-io]
 # Prepared and pinned by scripts/motor.py, without modifying Cargo's registry.
 servo-script = { path = ".tools/motor/servo-script-0.9.0" }
+ipc-channel = { path = ".tools/motor/ipc-channel-0.23.2" }
+servo-paint-api = { path = ".tools/motor/servo-paint-api-0.9.0" }
+servo-paint = { path = ".tools/motor/servo-paint-0.9.0" }
+servo-net = { path = ".tools/motor/servo-net-0.9.0" }
+servo-storage = { path = ".tools/motor/servo-storage-0.9.0" }
+sea-query-rusqlite = { path = ".tools/motor/sea-query-rusqlite-0.8.0" }

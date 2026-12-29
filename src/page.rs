@@ -65,7 +65,8 @@ impl WebViewDelegate for Delegate {
     }
     fn notify_load_status_changed(&self, _: WebView, status: LoadStatus) {
         if matches!(status, LoadStatus::Started) {
-            self.blocked.set(0);
+            // This notification can arrive after the document's first
+            // subresources. It must not erase blocks already counted.
             self.generation.set(self.generation.get().wrapping_add(1));
             let _ = self.events.send_event(Wake::Navigation(self.id));
         }
@@ -85,12 +86,18 @@ impl WebViewDelegate for Delegate {
         }
     }
     fn load_web_resource(&self, view: WebView, load: WebResourceLoad) {
-        // On reload Servo can set Started synchronously, without notifying
-        // the delegate. Count requests from the incoming document only.
+        // The main request is the boundary for this document, including
+        // reloads where Servo may omit the Started notification altogether.
         if load.request().is_for_main_frame {
             self.blocked.set(0);
         }
-        self.shield.respond(view.url(), load, &self.blocked)
+        let before = self.blocked.get();
+        self.shield.respond(view.url(), load, &self.blocked);
+        if self.blocked.get() != before {
+            // A later script or image need not produce another lifecycle
+            // notification. Coalesce with any pending UI update.
+            self.changed();
+        }
     }
 }
 
@@ -182,7 +189,6 @@ impl Page {
     }
     pub fn reload(&mut self) {
         self.ready = false;
-        self.delegate.blocked.set(0);
         self.delegate
             .generation
             .set(self.generation().wrapping_add(1));

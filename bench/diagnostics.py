@@ -10,7 +10,7 @@ import time
 
 from fixtures import Lab, PAGE
 from gpu import Gpu
-from winjob import (api, Desktop, free_mib, Job, post, user, w)
+from winjob import (api, commit_headroom_mib, Desktop, free_mib, Job, post, user, w)
 
 iconic = api(user, "IsIconic", w.BOOL, w.HWND)
 CLOCK = time.perf_counter
@@ -95,7 +95,7 @@ def until(job, condition, timeout=45):
             return
         if not job.ids():
             raise RuntimeError("O navegador encerrou antes da resposta")
-        if free_mib() < 600:
+        if free_mib() < 600 or commit_headroom_mib() < 600:
             raise RuntimeError("Pouca memória para executar o teste")
         time.sleep(.08)
     raise TimeoutError("O navegador não respondeu ao ensaio")
@@ -107,6 +107,25 @@ def script(job, events):
     if result["height"] != 128320 or result["signature"] != 4838 or not result["color"]:
         raise RuntimeError("O resultado do trabalho foi diferente do esperado")
     return {k:round(v, 3) for k,v in result.items() if k != "color"}
+
+
+def resources(elapsed, cpu_seconds, samples):
+    if elapsed <= 0 or cpu_seconds < 0 or not samples:
+        raise ValueError("Intervalo de coleta inválido.")
+    return {
+        "seconds": round(elapsed, 2),
+        "cpu_pct": round(100 * cpu_seconds / elapsed / os.cpu_count(), 3),
+        "private_mib": round(median(row["private_ws"] for row in samples), 2),
+        "commit_mib": round(median(row["private_commit"] for row in samples), 2),
+        "first_mib": round(samples[0]["private_ws"], 2),
+        "last_mib": round(samples[-1]["private_ws"], 2),
+    }
+
+
+def sample(job):
+    if free_mib() < 600 or commit_headroom_mib() < 600:
+        raise RuntimeError("Pouca memória para continuar o diagnóstico.")
+    return job.memory()
 
 
 def workload(job, events, seconds):
@@ -132,17 +151,14 @@ def workload(job, events, seconds):
         start, cpu = CLOCK(), job.cpu()
         samples = []
         while CLOCK()-start < duration:
-            if free_mib() < 600:
-                raise RuntimeError("Pouca memória livre")
-            samples.append(round(job.memory()["private_ws"], 2))
+            samples.append(sample(job))
             time.sleep(1)
-        cpu_s = job.cpu()-cpu
+        usage = resources(CLOCK()-start, job.cpu()-cpu, samples)
         after = latest()
         results[phase] = {
-            "seconds":round(CLOCK()-start, 2), "states":states(),
+            **usage, "states":states(),
             "frames_reported":[after[i]["frames"]-before[i]["frames"] for i in range(1,6)],
-            "cpu_pct":round(100*cpu_s/(CLOCK()-start)/os.cpu_count(), 3),
-            "private_mib":median(samples), "first_mib":samples[0], "last_mib":samples[-1],
+            "ticks_reported":[after[i]["ticks"]-before[i]["ticks"] for i in range(1,6)],
         }
     results["changes"] = sum(e[3].get("reason")=="change" for e in events)
     return results
@@ -169,15 +185,19 @@ def video(job, events):
     job.resize()
     start = clocks()[-1]
     with Gpu() as gpu:
+        samples = []
+        begin, cpu = CLOCK(), job.cpu()
         for _ in range(12):
             time.sleep(.5)
             gpu.sample(job.ids())
+            samples.append(sample(job))
+        usage = resources(CLOCK()-begin, job.cpu()-cpu, samples)
     last = clocks()[-1]
     delta = (last["seconds"] - start["seconds"]) % 12
     elapsed = (last["ts"] - start["ts"])/1000
     if delta < 4.5 or abs(elapsed-delta)>1.25 or last["paused"]:
         raise RuntimeError("O relógio do vídeo não acompanhou a coleta")
-    return {"clock_s":round(delta, 3), "elapsed_s":round(elapsed, 3), "gpu":gpu.stats()}
+    return {**usage, "clock_s":round(delta, 3), "elapsed_s":round(elapsed, 3), "gpu":gpu.stats()}
 
 
 def run(lab, desktop, exe, home, case, seconds):

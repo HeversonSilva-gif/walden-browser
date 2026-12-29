@@ -93,11 +93,16 @@ pub(super) fn inventory(files: &[Entry]) -> Result<()> {
     Ok(())
 }
 
-fn collect(root: &Path, dir: &Path, files: &mut Vec<Entry>, installed: bool) -> Result<()> {
+fn collect(
+    root: &Path,
+    dir: &Path,
+    files: &mut Vec<Entry>,
+    expected: Option<&[Entry]>,
+) -> Result<()> {
     plain(dir, true)?;
     for item in fs::read_dir(dir)? {
         let item = item?;
-        if installed && root == dir && item.file_name() == INDEX {
+        if expected.is_some() && root == dir && item.file_name() == INDEX {
             // The installer verified this signed inventory before this pass.
             continue;
         }
@@ -114,7 +119,7 @@ fn collect(root: &Path, dir: &Path, files: &mut Vec<Entry>, installed: bool) -> 
                 (name == "licencas" || name.starts_with("licencas/")) && name.len() < 175,
                 "Pasta não permitida no pacote.",
             )?;
-            collect(root, &path, files, installed)?;
+            collect(root, &path, files, expected)?;
             continue;
         }
         plain(&path, false)?;
@@ -123,6 +128,16 @@ fn collect(root: &Path, dir: &Path, files: &mut Vec<Entry>, installed: bool) -> 
             files.len() < MAX_FILES && size <= MAX_EXPANDED && safe_name(&name),
             "Arquivo não permitido no pacote.",
         )?;
+        if let Some(entries) = expected {
+            // Reject unlisted or resized files before reading them. The signed
+            // inventory is sorted by path at packaging time.
+            ensure(
+                entries
+                    .binary_search_by(|e| e.name.cmp(&name))
+                    .is_ok_and(|i| entries[i].size == size),
+                "Arquivo fora do inventário assinado.",
+            )?;
+        }
         files.push(Entry {
             name,
             size,
@@ -143,7 +158,7 @@ pub fn pack(
 ) -> Result<()> {
     check_version(&v)?;
     let mut files = Vec::new();
-    collect(source, source, &mut files, false)?;
+    collect(source, source, &mut files, None)?;
     files.sort_by(|a, b| a.name.cmp(&b.name));
     inventory(&files)?;
     fs::create_dir_all(output)?;
@@ -221,31 +236,15 @@ pub(super) fn unpack(input: &mut File, dir: &Path, manifest: &Manifest) -> Resul
     )
 }
 
-pub(super) fn validate_install(dir: &Path, manifest: &Manifest, full: bool) -> Result<PathBuf> {
-    plain(dir, true)?;
-    if full {
-        // Walk the actual tree to reject extra files and reparse points even
-        // inside nested license directories before starting the candidate.
-        let mut actual = Vec::new();
-        collect(dir, dir, &mut actual, true)?;
-        actual.sort_by(|a, b| a.name.cmp(&b.name));
-        ensure(
-            actual == manifest.files,
-            "A pasta difere do inventário assinado.",
-        )?;
-        return Ok(dir.join(MAIN));
-    }
-    for entry in manifest
-        .files
-        .iter()
-        .filter(|f| matches!(f.name.as_str(), MAIN | LIB))
-    {
-        let path = dir.join(&entry.name);
-        plain(&path, false)?;
-        ensure(
-            fs::metadata(&path)?.len() == entry.size,
-            "Componente instalado incompleto.",
-        )?;
-    }
+pub(super) fn validate_install(dir: &Path, manifest: &Manifest) -> Result<PathBuf> {
+    // Normal launches, candidate probes and recovery share one integrity check.
+    // Hash in bounded chunks. The entire application never needs to be in RAM.
+    let mut actual = Vec::with_capacity(manifest.files.len());
+    collect(dir, dir, &mut actual, Some(&manifest.files))?;
+    actual.sort_by(|a, b| a.name.cmp(&b.name));
+    ensure(
+        actual == manifest.files,
+        "A pasta difere do inventário assinado.",
+    )?;
     Ok(dir.join(MAIN))
 }

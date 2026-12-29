@@ -107,7 +107,7 @@ impl Install {
     fn dir(&self, v: &Version) -> PathBuf {
         self.root.join("versoes").join(v.to_string())
     }
-    fn installed(&self, v: &Version, full: bool, pending: bool) -> Result<PathBuf> {
+    fn installed(&self, v: &Version, pending: bool) -> Result<PathBuf> {
         let dir = self.dir(v);
         plain(&dir, true)?;
         let manifest: Manifest = verify(&read_small(&dir.join(INDEX))?, &self.key)?;
@@ -116,7 +116,7 @@ impl Install {
         if pending {
             manifest.fresh(now())?;
         }
-        archive::validate_install(&dir, &manifest, full)
+        archive::validate_install(&dir, &manifest)
     }
 
     pub fn check(&self) -> Result<Status> {
@@ -204,7 +204,7 @@ impl Install {
                 read_small(&destination.join(INDEX))? == data,
                 "Já existe outra pasta para esta versão.",
             )?;
-            archive::validate_install(&destination, &manifest, true)?;
+            archive::validate_install(&destination, &manifest)?;
         }
         state.pending = Some(candidate.clone());
         self.store(&state)?;
@@ -228,10 +228,7 @@ impl Install {
         {
             state = self.state()?;
             if let Some(v) = state.pending.take() {
-                if self
-                    .installed(&v, true, true)
-                    .is_ok_and(|exe| probe(&exe, &v))
-                {
+                if self.installed(&v, true).is_ok_and(|exe| probe(&exe, &v)) {
                     state.previous = Some(std::mem::replace(&mut state.active, v));
                     state.failed = None;
                 } else {
@@ -241,16 +238,20 @@ impl Install {
                 self.store(&state)?;
             }
         }
-        if let Ok(exe) = self.installed(&state.active, false, false) {
+        if let Ok(exe) = self.installed(&state.active, false) {
             return Ok((exe, problem));
         }
         let _guard = self.lock()?;
         let mut fresh = self.state()?;
         if fresh.active != state.active {
-            return Ok((self.installed(&fresh.active, false, false)?, None));
+            return Ok((self.installed(&fresh.active, false)?, None));
         }
         let fallback = fresh.previous.take().unwrap_or_else(|| self.base.clone());
-        let previous = self.installed(&fallback, true, false)?;
+        ensure(
+            fallback != fresh.active,
+            "Instalação inválida e sem versão anterior.",
+        )?;
+        let previous = self.installed(&fallback, false)?;
         let bad = std::mem::replace(&mut fresh.active, fallback);
         fresh.failed = Some(fresh.failed.unwrap_or_else(|| bad.clone()).max(bad.clone()));
         self.store(&fresh)?;

@@ -11,20 +11,84 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-use winit::{dpi::PhysicalPosition, event_loop::ActiveEventLoop};
+use winit::{
+    dpi::PhysicalPosition,
+    event_loop::ActiveEventLoop,
+    keyboard::{Key, ModifiersState, NamedKey},
+};
 
 pub struct Smoke {
     pub folder: PathBuf,
     pub stage: u8,
     pub since: Instant,
     pub network: bool,
-    pub stress: bool,
+    players: usize,
+    hold: u64,
     pub install: bool,
     pub samples: std::collections::HashMap<u32, f64>,
     baseline: std::collections::HashMap<u32, f64>,
     painted: std::collections::HashMap<u32, u64>,
+    paused_seek: u8,
+    seek_pending: bool,
+    late_probe: bool,
     launched: bool,
     resumed: bool,
+}
+
+fn stress_options(flags: &[String]) -> Result<(usize, u64)> {
+    let mut players = 0;
+    let mut hold = 6;
+    for arg in flags {
+        if arg == "--stress" {
+            players = 25;
+        } else if let Some(count) = arg.strip_prefix("--stress=") {
+            players = count
+                .parse()
+                .ok()
+                .filter(|n| (1..=25).contains(n))
+                .ok_or("O teste aceita de 1 a 25 vídeos")?;
+        } else if let Some(seconds) = arg.strip_prefix("--hold=") {
+            hold = seconds
+                .parse()
+                .ok()
+                .filter(|n| (6..=180).contains(n))
+                .ok_or("O teste aceita de 6 a 180 segundos")?;
+        }
+    }
+    Ok((players, hold))
+}
+
+// The two bundled VP9 clips both loop every twelve seconds. Compare the
+// final two seconds of playback even if the full run spans whole loops.
+fn playback_step(before: f64, after: f64) -> f64 {
+    (after - before).rem_euclid(12.)
+}
+
+#[test]
+fn video_check_compares_a_short_window_across_the_loop_boundary() {
+    assert_eq!(playback_step(0., 2.), 2.);
+    assert_eq!(playback_step(11.25, 1.25), 2.);
+    assert_eq!(playback_step(8., 8.), 0.);
+    assert_eq!(playback_step(9., 8.), 11.);
+}
+
+#[test]
+fn video_check_never_exceeds_the_capacity_or_shortens_the_observation() {
+    assert_eq!(stress_options(&[]).unwrap(), (0, 6));
+    assert_eq!(stress_options(&["--stress".into()]).unwrap(), (25, 6));
+    assert_eq!(
+        stress_options(&["--stress=4".into(), "--hold=20".into()]).unwrap(),
+        (4, 20)
+    );
+    for bad in [
+        "--stress=0",
+        "--stress=26",
+        "--stress=x",
+        "--hold=5",
+        "--hold=181",
+    ] {
+        assert!(stress_options(&[bad.into()]).is_err());
+    }
 }
 
 impl Smoke {
@@ -51,17 +115,21 @@ impl Smoke {
         }
         let flags = args.collect::<Vec<_>>();
         let network = flags.iter().any(|a| a == "--network");
-        let stress = flags.iter().any(|a| a == "--stress");
+        let (players, hold) = stress_options(&flags)?;
         Ok(Some(Self {
             folder,
             stage: 0,
             since: Instant::now(),
             network,
-            stress,
+            players,
+            hold,
             install,
             samples: Default::default(),
             baseline: Default::default(),
             painted: Default::default(),
+            paused_seek: 0,
+            seek_pending: false,
+            late_probe: false,
             launched: false,
             resumed: false,
         }))
@@ -70,6 +138,55 @@ impl Smoke {
         println!("hit-test video {index:?}");
         index.map(|_| Menu::Pip)
     }
+    // Both frames come from Walden's own hidden PiP render target. Clock
+    // progress alone cannot distinguish playback from a frozen image.
+    fn verify_paused_seek(&mut self, browser: &Browser) -> Result<bool> {
+        let video = browser.views.get(&1).ok_or("Vídeo de teste ausente")?;
+        if self.paused_seek > 0 && self.since.elapsed() < Duration::from_millis(900) {
+            return Ok(false);
+        }
+        if self.paused_seek > 0 {
+            let Some(t) = self.samples.remove(&1) else {
+                if !self.seek_pending {
+                    self.seek_pending = true;
+                    browser.capture(1, crate::page::Capture::Sample, None);
+                }
+                return Ok(false);
+            };
+            self.seek_pending = false;
+            let target = if self.paused_seek == 1 { 1.0 } else { 8.0 };
+            if (t - target).abs() > 0.45 {
+                return Err(format!(
+                    "Busca com o vídeo pausado em {t:.2}s, esperado {target:.2}s"
+                ));
+            }
+            let file = self.folder.join(format!("paused-{}.png", self.paused_seek));
+            video.paint(Some(&file));
+            if self.paused_seek == 2 {
+                let pixels = |file: PathBuf| -> Result<image::RgbImage> {
+                    let image = image::open(file).map_err(|e| e.to_string())?;
+                    let (w, h) = (image.width(), image.height());
+                    Ok(image.crop_imm(w / 4, h / 4, w / 2, h / 2).into_rgb8())
+                };
+                let first = pixels(self.folder.join("paused-1.png"))?;
+                let last = pixels(file)?;
+                if first.dimensions() != last.dimensions() || first == last {
+                    return Err("A imagem do vídeo não mudou após a busca".into());
+                }
+                println!("paused seek 1s to 8s: clock and center pixels changed");
+                return Ok(true);
+            }
+        }
+        video.script(if self.paused_seek == 0 {
+            "(() => { const v=document.querySelector('video'); v.controls=false; v.pause(); v.currentTime=1; })()"
+        } else {
+            "document.querySelector('video').currentTime=8"
+        });
+        self.since = Instant::now();
+        self.paused_seek += 1;
+        Ok(false)
+    }
+
     fn next(&mut self) {
         let memory = crate::resources::measure();
         println!(
@@ -118,6 +235,71 @@ impl Smoke {
 }
 
 impl Browser {
+    // Only the normal --check path reaches this point. Use the same Blood
+    // actions as the resources panel, with five local pages and no real forms.
+    fn check_suspension(&mut self, check: &mut Smoke, e: &ActiveEventLoop) {
+        if matches!(check.stage, 14 | 15 | 17) && check.since.elapsed() < Duration::from_secs(3) {
+            return;
+        }
+        let tabs: Vec<_> = self
+            .ui
+            .model
+            .current()
+            .rev()
+            .take(5)
+            .map(|t| t.id)
+            .collect();
+        let [last, _, _, _, first] = tabs[..] else {
+            panic!("As cinco abas do teste precisam continuar na barra");
+        };
+        for (i, tab) in tabs.iter().enumerate() {
+            assert_eq!(
+                self.ui.pages[tab].url,
+                format!("{}?aba-{}", network::PROBE, 5 - i)
+            );
+        }
+        let loaded = |id: &u32| {
+            self.views.get(id).is_some_and(|p| p.ready) && self.ui.pages[id].label() == "carregado"
+        };
+        let record = |phase: &str| {
+            let reading = crate::resources::measure();
+            assert!(!reading.partial && reading.processes > 1);
+            println!(
+                "suspension {phase}: {} MiB, {} processes",
+                reading.mib, reading.processes
+            );
+        };
+        match check.stage {
+            13 if tabs.iter().all(loaded) => assert_eq!(self.ui.model.active(), last),
+            14 => {
+                record("loaded");
+                for &tab in &tabs[1..] {
+                    self.act(e, Action::Sleep(tab));
+                    assert!(!self.views.contains_key(&tab));
+                }
+                assert_eq!(self.ui.model.active(), last);
+                assert!(self.views.contains_key(&last));
+            }
+            15 => {
+                assert_eq!(self.views.len(), 1);
+                record("sleeping");
+                self.act(e, Action::Select(first));
+                assert_eq!(self.ui.model.active(), first);
+            }
+            16 if loaded(&first) && self.views[&first].frames() > 0 => {
+                assert_eq!(self.views.len(), 2);
+                assert!(loaded(&last));
+            }
+            17 => {
+                assert_eq!(self.views.len(), 2);
+                record("restored");
+                e.exit();
+            }
+            _ => return,
+        }
+        check.next();
+    }
+
     pub fn tick_check(&mut self, e: &ActiveEventLoop) {
         let mut check = self.test.take().unwrap();
         let time = check.since.elapsed();
@@ -151,7 +333,7 @@ impl Browser {
             e.exit();
             return;
         }
-        if time > Duration::from_secs(27) {
+        if time > Duration::from_secs(27 + if check.stage == 14 { check.hold } else { 0 }) {
             if let Some(p) = page {
                 p.paint(Some(&snap("timeout")));
             }
@@ -164,15 +346,45 @@ impl Browser {
             e.exit();
             return;
         }
+        if check.players == 0 && check.stage >= 13 {
+            self.check_suspension(&mut check, e);
+            self.test = Some(check);
+            return;
+        }
         match check.stage {
             0 => {
                 self.shell.paint(&mut self.ui, Some(&snap("nevoa")));
                 self.act(e, Action::Panel(Panel::Updates));
                 self.shell.paint(&mut self.ui, Some(&snap("atualizacoes")));
-                self.act(e, Action::Panel(Panel::None));
-                self.act(e, Action::Expand(true));
+                for repeat in [false, true] {
+                    assert!(self.shortcut(
+                        e,
+                        Key::Named(NamedKey::Escape),
+                        ModifiersState::SHIFT,
+                        repeat
+                    ));
+                    assert!(self.ui.model.show(Panel::Resources));
+                }
+                self.shell.paint(&mut self.ui, None);
             }
-            1 => {
+            1 if time.as_millis() > 1100 => {
+                let reading = crate::resources::recent();
+                assert!(reading.cpu.is_some_and(|pct| (0.0..=100.0).contains(&pct)));
+                assert!(reading.available_mib.is_some());
+                assert!(
+                    reading
+                        .system_cpu
+                        .is_some_and(|pct| (0.0..=100.0).contains(&pct))
+                );
+                self.shell.paint(&mut self.ui, Some(&snap("recursos")));
+                assert!(self.shortcut(
+                    e,
+                    Key::Named(NamedKey::Escape),
+                    ModifiersState::empty(),
+                    false
+                ));
+                assert!(self.ui.model.show(Panel::None));
+                self.act(e, Action::Expand(true));
                 self.shell.paint(&mut self.ui, Some(&snap("expanded")));
                 self.act(e, Action::Expand(false));
                 self.perform(e, Command::Go(network::ORBIT.into()));
@@ -254,7 +466,9 @@ impl Browser {
                     self.test = Some(check);
                     return;
                 }
-                if let Some(seconds) = check.samples.get(&id) {
+                if check.paused_seek == 0
+                    && let Some(seconds) = check.samples.get(&id)
+                {
                     let target = self.ui.storage.profile.notes[0]
                         .page
                         .as_ref()
@@ -267,9 +481,21 @@ impl Browser {
                         e.exit();
                         return;
                     }
-                } else {
+                } else if check.paused_seek == 0 {
                     self.test = Some(check);
                     return;
+                }
+                match check.verify_paused_seek(self) {
+                    Ok(false) => {
+                        self.test = Some(check);
+                        return;
+                    }
+                    Err(reason) => {
+                        self.failure = Some(reason);
+                        e.exit();
+                        return;
+                    }
+                    Ok(true) => {}
                 }
                 check.samples.clear();
                 assert_eq!(self.ui.storage.profile.notes.len(), 1);
@@ -309,6 +535,14 @@ impl Browser {
                 assert_eq!(self.ui.selection, "Os anéis de Saturno");
                 self.act(e, Action::Present);
                 assert!(self.ui.selection.is_empty());
+                assert!(self.shortcut(
+                    e,
+                    Key::Named(NamedKey::Escape),
+                    ModifiersState::SHIFT,
+                    false
+                ));
+                assert!(self.ui.model.show(Panel::None));
+                assert_eq!(self.ui.model.session.presentation, 1);
                 self.act(e, Action::Panel(Panel::Notes));
                 assert!(self.ui.model.show(Panel::None));
                 self.act(e, Action::Present);
@@ -333,18 +567,35 @@ impl Browser {
                 self.perform(e, Command::Go(network::PROBE.into()));
             }
             11 if ready && time.as_millis() > 450 => {
-                let blocked = page.unwrap().blocked();
-                println!(
-                    "synthetic ad: {} blocked, page {:?}",
-                    blocked,
-                    self.ui.active().label()
-                );
-                if blocked == 0 || self.ui.active().label() != "protegido" {
-                    self.failure = Some("Falha ao bloquear o recurso local".into());
+                let page = page.unwrap();
+                let blocked = page.blocked();
+                let visible = self.ui.active().blocked;
+                let expected = if check.late_probe { 2 } else { 1 };
+                if blocked != expected
+                    || visible != expected
+                    || self.ui.active().label() != "protegido"
+                {
+                    if time.as_secs() < 5 && blocked <= expected && visible <= expected {
+                        self.test = Some(check);
+                        return;
+                    }
+                    self.failure = Some(format!(
+                        "Falha na proteção local. Esperado {expected}, motor {blocked}, painel {visible}"
+                    ));
                     e.exit();
                     return;
                 }
-                self.perform(e, Command::Shield);
+                println!("synthetic ad: {blocked} blocked, panel {visible}");
+                if check.late_probe {
+                    self.perform(e, Command::Shield);
+                } else {
+                    // The second request is made after load, without a title
+                    // change or navigation to wake up the shield's counter.
+                    page.script("(() => {const s=document.createElement('script'); s.src='https://ads.walden.invalid/tarde.js'; document.head.appendChild(s)})()");
+                    check.late_probe = true;
+                    check.since = Instant::now();
+                    advance = false;
+                }
             }
             12 if ready && time.as_millis() > 450 => {
                 let blocked = page.unwrap().blocked();
@@ -353,20 +604,20 @@ impl Browser {
                     blocked,
                     self.ui.active().label()
                 );
-                if blocked != 0 || self.ui.active().label() != "carregado" {
+                if blocked != 0
+                    || self.ui.active().blocked != 0
+                    || self.ui.active().label() != "carregado"
+                {
                     self.failure = Some("Falha na exceção local".into());
                     e.exit();
                     return;
                 }
-                if check.stress {
+                if check.players > 0 {
                     self.act(e, Action::New);
                     self.act(e, Action::Close(id));
                 } else {
                     let before = self.ui.model.tabs.len();
-                    self.open_arguments(
-                        e,
-                        (1..=5).map(|n| format!("https://midia.walden.invalid/aba-{n}")),
-                    );
+                    self.open_arguments(e, (1..=5).map(|n| format!("{}?aba-{n}", network::PROBE)));
                     let urls = self
                         .ui
                         .model
@@ -379,29 +630,28 @@ impl Browser {
                     assert!(
                         urls.iter()
                             .enumerate()
-                            .all(|(i, s)| s.ends_with(&format!("/aba-{}", 5 - i)))
+                            .all(|(i, s)| s.ends_with(&format!("?aba-{}", 5 - i)))
                     );
                     println!("opened five ordered arguments");
-                    e.exit();
                 }
             }
             13 => {
                 advance = false;
                 let count = self.views.values().filter(|p| p.pip.is_some()).count();
-                if count == 25 {
-                    page.unwrap().paint(Some(&snap("pip25")));
-                    assert_eq!(self.ui.model.slots(), 0);
+                if count == check.players {
+                    page.unwrap().paint(Some(&snap(&format!("pip{count}"))));
+                    assert_eq!(self.ui.model.slots() as usize, 25 - count);
                     assert_eq!(
                         self.views
                             .values()
                             .filter_map(|p| p.pip.as_ref().map(|w| w.id()))
                             .collect::<std::collections::HashSet<_>>()
                             .len(),
-                        25
+                        count
                     );
+                    check.samples.clear();
                     for (id, p) in &self.views {
                         check.painted.insert(*id, p.draws.get());
-                        self.capture(*id, crate::page::Capture::Sample, None)
                     }
                     advance = true;
                 } else if page.is_none() || page.is_some_and(|p| p.pip.is_some()) {
@@ -432,7 +682,7 @@ impl Browser {
                     ));
                 }
             }
-            14 if check.samples.len() == 25 && time.as_secs() >= 3 && time.as_secs() < 6 => {
+            14 if time.as_secs() >= 3 => {
                 let marker = check.folder.join("memory.txt");
                 if !marker.exists() {
                     let reading = crate::resources::measure();
@@ -440,31 +690,46 @@ impl Browser {
                     std::fs::write(marker, format!("{} {}", reading.processes, reading.mib))
                         .unwrap();
                 }
-                advance = false;
+                advance = time.as_secs() >= check.hold - 2;
+                if advance {
+                    for id in self.views.keys() {
+                        self.capture(*id, crate::page::Capture::Sample, None)
+                    }
+                }
             }
-            14 if check.samples.len() == 25 && time.as_secs() >= 6 => {
+            15 if check.samples.len() == check.players && time.as_secs() >= 2 => {
                 check.baseline = std::mem::take(&mut check.samples);
                 for id in self.views.keys() {
                     self.capture(*id, crate::page::Capture::Sample, None)
                 }
             }
-            15 if check.samples.len() == 25 => {
-                let moving = check
+            16 if check.samples.len() == check.players => {
+                let steps = check
                     .samples
                     .iter()
-                    .filter(|(id, t)| (**t - check.baseline[*id]).abs() > 0.05)
+                    .map(|(id, t)| playback_step(check.baseline[id], *t))
+                    .collect::<Vec<_>>();
+                let moving = steps
+                    .iter()
+                    .copied()
+                    .filter(|t| (1.0..=3.0).contains(t))
                     .count();
+                let min = steps.iter().copied().fold(f64::INFINITY, f64::min);
+                let max = steps.iter().copied().fold(0., f64::max);
+                println!("last 2s of playback: min {min:.3}s, max {max:.3}s");
                 let min_draws = self
                     .views
                     .iter()
                     .map(|(id, p)| p.draws.get() - check.painted[id])
                     .min()
                     .unwrap_or(0);
-                println!("advancing players {moving}/25, min repaints {min_draws}");
-                page.unwrap().paint(Some(&snap("pip25-late")));
-                if moving != 25 || min_draws == 0 {
+                let target = check.players;
+                println!("advancing players {moving}/{target}, min repaints {min_draws}");
+                page.unwrap()
+                    .paint(Some(&snap(&format!("pip{target}-late"))));
+                if moving != target || min_draws == 0 {
                     self.failure = Some(format!(
-                        "{moving}/25 avançaram, mínimo de {min_draws} quadros"
+                        "{moving}/{target} avançaram, mínimo de {min_draws} quadros"
                     ))
                 }
                 e.exit();

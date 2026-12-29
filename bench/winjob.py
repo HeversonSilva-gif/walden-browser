@@ -1,11 +1,14 @@
 """Measure and close only processes launched by this benchmark on Windows."""
 import ctypes as c
 from ctypes import wintypes as w
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import secrets
 import subprocess
+from threading import Event
 import time
+import uuid
 
 if os.name != "nt" or c.sizeof(c.c_void_p) != 8:
     raise RuntimeError("Requer Windows e Python de 64 bits.")
@@ -93,9 +96,69 @@ stop = api(k32, "TerminateProcess", w.BOOL, HANDLE, w.UINT)
 close = api(k32, "CloseHandle", w.BOOL, HANDLE)
 open_process = api(k32, "OpenProcess", HANDLE, DWORD, w.BOOL, DWORD)
 memory = api(k32, "K32GetProcessMemoryInfo", w.BOOL, HANDLE, PTR, DWORD)
+handle_count = api(k32, "GetProcessHandleCount", w.BOOL, HANDLE, c.POINTER(DWORD))
 memory_status = api(k32, "GlobalMemoryStatusEx", w.BOOL, PTR)
 system_times = api(k32, "GetSystemTimes", w.BOOL, PTR, PTR, PTR)
 wait = api(k32, "WaitForSingleObject", DWORD, HANDLE, DWORD)
+
+
+class SessionDisplay:
+    """Observe display transitions without forcing the monitor or PC awake."""
+
+    def __init__(self):
+        self.ready = Event()
+        self.on = Event()
+        self.interruptions = 0
+
+    def update(self, state):
+        if state == 1:  # PowerMonitorOn
+            self.on.set()
+        else:
+            self.on.clear()
+            self.interruptions += 1
+        self.ready.set()
+
+    def wait_until_on(self):
+        if not self.ready.wait(timeout=10):
+            raise RuntimeError("O Windows não informou o estado da tela.")
+        if not self.on.is_set():
+            print("Aguardando a tela da sessão ligar.", flush=True)
+            while not self.on.wait(timeout=5):
+                pass  # Allow Ctrl+C during long pauses on Windows.
+        return self.interruptions
+
+
+@contextmanager
+def session_display(enabled):
+    if not enabled:
+        yield None
+        return
+    power = c.WinDLL("powrprof")
+    register = api(power, "PowerSettingRegisterNotification", DWORD, PTR, DWORD, PTR, c.POINTER(HANDLE))
+    unregister = api(power, "PowerSettingUnregisterNotification", DWORD, HANDLE)
+    # GUID_SESSION_DISPLAY_STATUS. POWERBROADCAST_SETTING starts with a GUID,
+    # a DWORD byte count, then the setting's value (a DWORD for this event).
+    guid = uuid.UUID("2B84C20E-AD23-4DDF-93DB-05FFBD7EFCA5").bytes_le
+    display = SessionDisplay()
+
+    @c.WINFUNCTYPE(DWORD, PTR, DWORD, PTR)
+    def receive(context, event, setting):
+        if (event == 0x8013 and setting and c.string_at(setting, 16) == guid
+                and DWORD.from_address(setting + 16).value == 4):
+            display.update(DWORD.from_address(setting + 20).value)
+        return 0
+
+    params = (PTR * 2)(c.cast(receive, PTR), None)
+    handle = HANDLE()
+    error = register(guid, 2, params, c.byref(handle))  # DEVICE_NOTIFY_CALLBACK
+    if error:
+        raise c.WinError(error)
+    try:
+        yield display
+    finally:
+        error = unregister(handle)
+        if error:
+            raise c.WinError(error)
 
 
 def free_mib():
@@ -105,9 +168,15 @@ def free_mib():
 
 
 def commit_headroom_mib():
+    return reserves_mib()[1]
+
+
+def reserves_mib():
     x = Memory(length=c.sizeof(Memory))
     checked(memory_status(c.byref(x)))
-    return x.other[1] // 1048576  # ullAvailPageFile
+    # Available physical memory, available commit and current commit limit.
+    # A system-managed paging file may change the limit during a test.
+    return x.free // 1048576, x.other[1] // 1048576, x.other[0] // 1048576
 
 
 def system_cpu():
@@ -184,8 +253,10 @@ class Job:
         x = self.query(1, Accounting())
         return (x.user + x.kernel) * 1e-7
 
-    def memory(self):
+    def memory(self, *, details=False):
         ws = priv = private_ws = count = 0
+        shared = handles = 0
+        all_handles = True
         failed = set()
         for pid in self.ids():
             handle = open_process(0x1000, False, pid)  # query limited information
@@ -201,14 +272,28 @@ class Job:
                 ws += info.ws
                 priv += info.private
                 private_ws += info.private_ws
+                if details:
+                    shared += info.shared_commit
+                    n = DWORD()
+                    if handle_count(handle, c.byref(n)):
+                        handles += n.value
+                    else:
+                        all_handles = False
             finally:
                 close(handle)
         if failed.intersection(self.ids()):
             raise RuntimeError(f"Falha de leitura de memória em {len(failed)} processos")
         if not count or not 0 < private_ws <= ws:
             raise RuntimeError("Sem medida válida da memória residente privada")
-        return {"private_ws":private_ws / 1048576, "private_commit":priv / 1048576,
-                "ws_sum":ws / 1048576, "processes":count}
+        values = {"private_ws": private_ws / 1048576, "private_commit": priv / 1048576,
+                  "ws_sum": ws / 1048576, "processes": count}
+        if details:
+            # Shared pages can be counted by several processes. Keep this
+            # diagnostic separate from private RAM and from public scores.
+            values["shared_commit_sum"] = shared / 1048576
+            if all_handles:
+                values["handles"] = handles
+        return values
 
     def windows(self):
         pids = self.ids()
@@ -232,8 +317,12 @@ class Job:
             if width>=850 and height>=480 and (width,height)!=(1240,800):
                 position(hwnd, None, 0, 0, 1240, 800, 0x14)
 
-    def finish(self):
+    def finish(self, *, emergency=False):
         try:
+            # A decoder flood can exhaust system commit during the normal
+            # grace period. Only this job was created with KILL_ON_JOB_CLOSE.
+            if emergency:
+                return False
             for hwnd, *_ in self.windows():
                 post(hwnd, 0x10, 0, 0)  # WM_CLOSE to this job's top-level windows
             end = time.perf_counter()+7

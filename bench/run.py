@@ -8,9 +8,9 @@ from statistics import median
 import sys
 import time
 
-from config import BROWSERS, settings, workdir
+from config import BROWSERS, check_visibility, settings, workdir
 from fixtures import Lab
-from winjob import Desktop, Job, free_mib, system_cpu
+from winjob import Desktop, Job, commit_headroom_mib, free_mib, session_display, system_cpu
 
 CLOCK=time.perf_counter
 NCPU=os.cpu_count() or 1
@@ -101,7 +101,7 @@ def fetch_metrics(lab, job, kind, timeout, origin=None):
         time.sleep(max(0,t0+.5*n-CLOCK()))
         readings.append(job.memory())
         free.append(free_mib())
-        if free[-1]<450:
+        if free[-1] < 450 or commit_headroom_mib() < 600:
             raise RuntimeError("pouca memória livre")
     t1,job1,system1=CLOCK(),job.cpu(),system_cpu()
     consume()
@@ -134,8 +134,10 @@ def run(lab,desktop,folder,browser,kind,trial,timeout,startup=False):
         row["startup"]=True
     urls=lab.prepare(kind)
     argv,env=settings(browser,folder,urls)
-    if free_mib()<1250:
-        raise RuntimeError("Aguarde mais memória livre antes de iniciar outra rodada.")
+    if free_mib() < 1250 or commit_headroom_mib() < 1500:
+        # Staging a new profile may take a while. Never launch a fresh process
+        # tree under memory pressure just because the earlier check passed.
+        baseline()
     origin=(CLOCK(),system_cpu()) if startup else None
     job=Job(desktop,argv,env)
     try:
@@ -159,20 +161,29 @@ def schedule(browsers,kinds,rounds,first):
             yield from ((i,kind,b) for b in browsers[start:]+browsers[:start])
 
 
-def baseline():
+def baseline(display=None):
     # Use the same gate for all browsers. No decision depends on a browser's time or RAM.
     quiet=[]
+    interrupted=None
     for _ in range(900):
+        if display is not None:
+            epoch = display.wait_until_on()
+            if interrupted != epoch:
+                quiet.clear()
+            interrupted = epoch
         before,t=system_cpu(),CLOCK()
         time.sleep(1)
         load=100*(system_cpu()-before)/((CLOCK()-t)*NCPU)
-        if load<=25 and free_mib()>=1500:
+        if display is not None and (not display.on.is_set() or interrupted != display.interruptions):
+            quiet.clear()
+            continue
+        if load <= 25 and free_mib() >= 1500 and commit_headroom_mib() >= 2000:
             quiet.append(load)
             if len(quiet)==2:
                 return round(max(quiet),2)
         else:
             quiet.clear()
-    raise RuntimeError("Carga de fundo alta por 15 min. Use --resume com as rodadas gravadas.")
+    raise RuntimeError("Carga de fundo ou pressão de memória por 15 min. Use --resume com as rodadas gravadas.")
 
 
 def main():
@@ -185,6 +196,8 @@ def main():
     p.add_argument("--rounds",type=int,default=1)
     p.add_argument("--start",type=int,default=1)
     p.add_argument("--timeout",type=int,default=32)
+    p.add_argument("--wait-display", action="store_true",
+                   help="Aguarda a tela ligada e descarta tentativas interrompidas pela tela.")
     p.add_argument("--resume",type=Path,nargs="*",default=[])
     args=p.parse_args()
     if not args.scenarios:
@@ -197,24 +210,32 @@ def main():
             row=json.loads(line)
             if bool(row.get("startup"))!=args.startup:
                 p.error("O arquivo informado em --resume pertence a outro tipo de ensaio.")
-            if row["accepted"]:
+            if check_visibility(row)["accepted"]:
                 accepted.add((row["round"],row["scenario"],row["browser"]))
     folder=workdir(args.session)
     args.out.parent.mkdir(exist_ok=True,parents=True)
     errors=0
-    with Desktop() as desktop, Lab() as lab, args.out.open("x",encoding="utf-8") as log:
+    with (session_display(args.wait_display) as display, Desktop() as desktop,
+          Lab() as lab, args.out.open("x",encoding="utf-8") as log):
         for i,kind,browser in schedule(args.browsers,args.scenarios,args.rounds,args.start):
             if (i,kind,browser) in accepted:
                 continue
             for attempt in range(1,4):
-                idle=baseline()
+                idle=baseline(display)
+                if display is not None:
+                    before = display.interruptions
                 print(f"{i}.{attempt} {kind} {browser}",end=" ",flush=True)
                 row=run(lab,desktop,folder,browser,kind,i,args.timeout,args.startup)
+                if display is not None:
+                    row["display_interrupted"] = before != display.interruptions or not display.on.is_set()
                 row.update(attempt=attempt,baseline_cpu=idle)
                 row["accepted"]=row["ok"] and row["other_cpu"]<=(25 if args.startup else 35) and row["min_free"]>=1000
+                row=check_visibility(row)
                 log.write(json.dumps(row,ensure_ascii=False)+"\n")
                 log.flush()
-                if row["ok"] and args.startup:
+                if row.get("visibility_rejected"):
+                    print(row["error"],flush=True)
+                elif row["ok"] and args.startup:
                     print(f'{row["load_ms"]:.0f} ms, outras tarefas até carga {row["at_load"]["other"]:.1f}%, até fim {row["at_end"]["other"]:.1f}%, aceita {row["accepted"]}',flush=True)
                 elif row["ok"]:
                     print(f'{row["load_ms"]:.0f} ms, {row["private_ws"]:.0f} MiB, CPU {row["cpu"]:.2f}%, outras tarefas {row["other_cpu"]:.1f}%, aceita {row["accepted"]}',flush=True)

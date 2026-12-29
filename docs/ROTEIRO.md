@@ -21,7 +21,7 @@ Essas condições precisam de testes em máquinas limpas e revisão independente
 
 ## 2. Usar menos recursos sem perder trabalho
 
-O Walden já carrega o motor na primeira página web, restaura as outras abas sob demanda e permite suspender uma aba manualmente. O [painel de recursos](GUIA.md#quando-o-computador-ficar-lento) mede o conjunto de processos do aplicativo.
+O Walden já carrega o motor na primeira página web, restaura as outras abas sob demanda e permite suspender uma aba manualmente. O [painel de recursos](GUIA.md#quando-o-computador-ficar-lento) mede o conjunto de processos do aplicativo. A validação da alpha já inclui [suspensão de abas](../VALIDACAO.md#suspensão-de-abas) e [vídeo simultâneo](../VALIDACAO.md#reprodução-simultânea). A prioridade de memória é conter o [crescimento observado ao atualizar texto em abas ocultas](../VALIDACAO.md#abas-em-segundo-plano).
 
 | Próxima melhoria | O que comprovar |
 | --- | --- |

@@ -2,6 +2,18 @@
 
 Este ensaio usa o código do aplicativo que fica em `dist\Walden`. Ele não ativa um modo especial de desempenho. Os outros quatro navegadores não participam da execução nem da compilação do Walden.
 
+## O que está consumindo meu computador agora?
+
+Se você só quer conferir os programas abertos, use o PowerShell na raiz do projeto com Python de 64 bits.
+
+```powershell
+python -B bench\uso.py --segundos 15
+```
+
+O [diagnóstico local](uso.py) lê os contadores do Windows para os processos da sessão com nomes de executável de Walden, Zen, Firefox, Brave, Chrome e Edge. Mostra a mediana da RAM privada residente e a parcela da CPU total da máquina. Exclui intervalos de CPU com processos inacessíveis, troca de identificadores ou de horário de criação. O último campo indica quantos intervalos entraram no cálculo. Repita se houver poucos intervalos válidos.
+
+O comando não abre nem fecha aplicativos, não lê perfis ou títulos de janelas e não salva o resultado. Outros programas com o mesmo nome de executável podem entrar na soma. Como cada navegador terá tarefas e extensões diferentes, use essa leitura para diagnosticar a sua máquina. Para comparar produtos, use o ensaio controlado a seguir.
+
 ## Antes de executar
 
 Use Windows x64, Python 3.13 de 64 bits, tela com escala de 100% e os navegadores instalados em seus caminhos padrão. O código usa apenas a biblioteca padrão do Python e as APIs do Windows. O processo precisa conseguir criar uma área de trabalho de teste na sessão interativa. Execute com um usuário comum.
@@ -16,36 +28,47 @@ Na raiz do projeto, depois de compilar e empacotar o aplicativo, use uma sessão
 
 ```powershell
 $sessao = 'WaldenBenchmark-' + [guid]::NewGuid().ToString('N').Substring(0,10)
-python -B bench\run.py --session $sessao --out .tools\aquecimento.jsonl --scenarios single
-python -B bench\run.py --session $sessao --out .tools\ensaio1.jsonl --rounds 5 --timeout 36
-python -B bench\run.py --session $sessao --startup --out .tools\velocidade1.jsonl --rounds 5 --timeout 36
+python -B bench\run.py --wait-display --session $sessao --out .tools\aquecimento.jsonl --scenarios single
+python -B bench\run.py --wait-display --session $sessao --out .tools\ensaio1.jsonl --rounds 5 --timeout 45
+python -B bench\run.py --wait-display --session $sessao --startup --out .tools\velocidade1.jsonl --rounds 5 --timeout 45
 python -B bench\report.py .tools\ensaio1.jsonl --startup-files .tools\velocidade1.jsonl --out resultados-locais
 ```
 
 Se algum conjunto precisar de novas tentativas, mantenha a mesma sessão e passe todos os arquivos de medição anteriores em `--resume`. O aquecimento fica de fora.
 
 ```powershell
-python -B bench\run.py --session $sessao --out .tools\ensaio2.jsonl --rounds 5 --timeout 36 --resume .tools\ensaio1.jsonl
-python -B bench\run.py --session $sessao --startup --out .tools\velocidade2.jsonl --rounds 5 --timeout 36 --resume .tools\velocidade1.jsonl
+python -B bench\run.py --wait-display --session $sessao --out .tools\ensaio2.jsonl --rounds 5 --timeout 45 --resume .tools\ensaio1.jsonl
+python -B bench\run.py --wait-display --session $sessao --startup --out .tools\velocidade2.jsonl --rounds 5 --timeout 45 --resume .tools\velocidade1.jsonl
 python -B bench\report.py .tools\ensaio1.jsonl .tools\ensaio2.jsonl --startup-files .tools\velocidade1.jsonl .tools\velocidade2.jsonl --out resultados-locais
 ```
 
 Para reconstruir apenas o relatório registrado, sem abrir navegadores, use
 
 ```powershell
-python -B bench\report.py resultados\medicoes.jsonl --startup-files resultados\abertura.jsonl --out resultados-locais
+python -B bench\report.py resultados\0.2.4\medicoes.jsonl --startup-files resultados\0.2.4\abertura.jsonl --out resultados-locais
+.\bench\grafico.ps1 -Pasta resultados-locais -Versao 0.2.4
 python -B bench\test_bench.py
+```
+
+O comando opcional `grafico.ps1` lê os resumos das duas baterias e cria a imagem `resumo.png` do comparativo. As barras começam em zero e usam a maior mediana de cada coluna como limite. O gráfico usa a mediana de uma página por navegador.
+
+Somente para reconstruir o [arquivo 0.1.0](../COMPARATIVO-0.1.0.md), anterior ao critério de visibilidade, execute o comando abaixo. Mantenha essa saída separada das séries atuais.
+
+```powershell
+python -B bench\report.py resultados\medicoes.jsonl --startup-files resultados\abertura.jsonl --out resultados-historicos --legacy-0-1
 ```
 
 Depois de encerrar o ensaio, a pasta temporária dessa sessão pode ser removida. Ela contém somente os perfis e as cópias criadas para as medições.
 
 ## Desenho do ensaio
 
+- **Tela.** A opção `--wait-display` usa as [notificações de energia da sessão](https://learn.microsoft.com/en-us/windows/win32/api/powersetting/nf-powersetting-powersettingregisternotification) para aguardar a tela ligada antes de cada tentativa. Se a tela apagar ou escurecer durante o ensaio, a tentativa recebe `display_interrupted` e fica fora do resultado. A espera pode ser interrompida com `Ctrl+C`. O ensaio não altera o plano de energia nem simula atividade.
+- **Visibilidade.** No carregamento deve haver exatamente uma página com `document.visibilityState === "visible"`. Todas as demais devem informar `hidden`. O teste aceita qualquer posição da aba visível. Com a tela desligada, alguns navegadores podem ocultar todas as páginas ou suspender o vídeo. O coletor guarda as medições que perderam a visibilidade com `visibility_rejected` e exclui essas tentativas das medianas e da análise da primeira execução. O mesmo critério é aplicado ao retomar e ao reconstruir o relatório. Uma leitura no carregamento não comprova o estado da página durante o intervalo inteiro.
 - Cada processo inicia pela interface gráfica normal em uma área de trabalho separada, sem alternar a tela do usuário. A janela principal é ajustada para 1.240 × 800 antes da coleta de recursos. O conteúdo tem largura fixa de 920 pixels. A altura do layout e a escala precisam coincidir. A área útil de cada navegador pode variar.
 - Os cinco programas rodam um de cada vez. A ordem dos cenários e dos navegadores gira nas cinco rodadas. Cada navegador ocupa cada posição uma vez por cenário. Os perfis são dedicados e reaproveitados após o aquecimento. Não se força a limpeza dos caches do sistema operacional.
 - Para o Zen, os endereços são definidos como páginas de início apenas no perfil de teste. A passagem dos cinco endereços como links externos abria várias janelas. Os outros navegadores recebem os endereços como argumentos normais. Nos perfis de teste são suprimidos o primeiro uso e o pedido para tornar o programa padrão quando possível. Chrome e Brave recebem `--disable-background-mode` para encerrar processos em segundo plano com a janela.
 - O processo entra em um [Job Object do Windows](https://learn.microsoft.com/windows/win32/procthread/job-objects) antes de criar subprocessos. Ao final é pedido o fechamento das janelas do ensaio. Se restarem processos, o Windows encerra apenas os membros desse grupo. O indicador `graceful` informa se todos terminaram voluntariamente dentro do prazo.
-- O medidor espera dois segundos consecutivos de uso total de CPU de até 25% e pelo menos 1.500 MiB livres antes de iniciar. Uma rodada com mais de 35% da CPU usada por outros processos durante a amostragem, menos de 1.000 MiB disponíveis ou cenário incompleto não entra nas medianas. O relatório exige cinco amostras válidas para cada combinação, sem duplicatas. As tentativas rejeitadas ficam disponíveis para inspeção.
+- Antes de iniciar, o medidor espera dois segundos consecutivos de CPU total em até 25%, pelo menos 1.500 MiB de RAM disponível e 2.000 MiB de margem de memória comprometida no Windows. Essa margem é o limite restante para novas alocações. Durante a coleta de recursos, uma queda abaixo de 450 MiB de RAM livre ou 600 MiB de margem interrompe a tentativa. Uma rodada com mais de 35% da CPU usada por outros processos durante a amostragem, menos de 1.000 MiB disponíveis ou cenário incompleto não entra nas medianas. O relatório exige cinco amostras válidas para cada combinação, sem duplicatas. As tentativas rejeitadas ficam disponíveis para inspeção.
 
 ## Confirmação da velocidade
 
@@ -78,17 +101,25 @@ Estes testes usam janelas nativas em uma área de trabalho própria e perfis des
 
 ```powershell
 python -B bench\check_native.py dist\Walden\Walden.exe .tools\verificacao --network
-python -B bench\check_native.py dist\Walden\Walden.exe .tools\carga --stress --timeout 240
+python -B bench\check_native.py dist\Walden\Walden.exe .tools\quatro --stress 4 --hold 15
+python -B bench\check_native.py dist\Walden\Walden.exe .tools\carga --stress --hold 30 --timeout 270
 python -B bench\check_updates.py dist\Walden
 python -B bench\diagnostics.py dist\Walden\Walden.exe .tools\tarefas.jsonl --cases script --rounds 5
 python -B bench\diagnostics.py dist\Walden\Walden.exe .tools\abas.jsonl --cases active --seconds 60
-python -B bench\diagnostics.py dist\Walden\Walden.exe .tools\video.jsonl --cases video
+python -B bench\diagnostics.py dist\Walden\Walden.exe .tools\video.jsonl --cases video --rounds 3
 ```
 
-- **Integração.** O teste nativo lê as políticas de mitigação efetivas do Windows e a memória do grupo. No teste de carga, compara uma leitura do painel com a do grupo próximo ao mesmo instante. O resultado não é uma prova de sandbox completa.
-- **Atualizações.** O ensaio usa uma cópia do programa sem `canal.json`. Confere a pasta vazia, a resposta à própria versão, a recusa de uma configuração sem assinatura e a temporização em duas aberturas. Só acrescente `--github-empty` se desejar consultar um canal público configurado que ainda não tenha releases compatíveis.
+- **Integração.** O teste nativo lê as políticas de mitigação efetivas do Windows e a memória do grupo. Ele também detecta mensagens de pânico nos registros dos processos filhos, mesmo se o iniciador terminar com sucesso. No teste de carga, compara uma leitura do painel com a do grupo próximo ao mesmo instante. O resultado não é uma prova de sandbox completa.
+- **Suspender e retomar.** Sem `--stress`, o teste de integração abre cinco endereços locais identificados por número. Aguarda o título esperado nas cinco páginas, suspende as quatro abas em segundo plano e seleciona a primeira. Confere a ordem dos endereços, a continuidade da aba ativa, a recarga da escolhida e a permanência das outras três em espera. Cada linha `suspension` de `check.log` registra a RAM privada e a quantidade de processos do painel três segundos depois de cada mudança. Os nomes `loaded`, `sleeping` e `restored` correspondem a cinco, uma e duas páginas carregadas. As leituras não incluem o iniciador. Repita o comando em cinco pastas novas para calcular a mediana. Use dados fictícios. A suspensão normal descarta o estado de formulários não salvos.
+- **Vídeos simultâneos.** Comece com quatro janelas. `--stress N` aceita de 1 a 25, e sem número pede 25. `--hold` mantém todas abertas por 6 a 180 segundos. As janelas alternam dois clipes locais de 12 segundos em repetição. O teste exige entre 1 e 3 segundos de avanço por vídeo nos dois segundos finais, levando em conta a volta ao início do clipe. Também confere o número de janelas e o menor número de redesenhos durante a observação. As janelas ficam ocultas na área de teste. Um redesenho não prova que o monitor apresentou um quadro novo.
+- **Memória durante a carga.** O arquivo `check.json` separa o pico de todo o teste da mediana de RAM durante a reprodução. A amostra `steady` começa após a marca dos três segundos e exclui o segundo final. A CPU usa a variação do tempo do grupo, dividida pela duração e pelo número de processadores lógicos. As séries locais em `memory.jsonl` incluem margens do computador. Evite publicá-las. Abaixo de 1.050 MiB de RAM disponível ou 1.550 MiB de margem de comprometimento, o coletor encerra o grupo de teste sem esperar a saída normal. Não repita uma carga interrompida até ter memória suficiente.
+- **Recursos das janelas de vídeo.** Durante o mesmo intervalo de reprodução, o coletor consulta a GPU a cada meio segundo, filtrando os processos do teste. A seção `gpu` traz o número de amostras, a mediana e o pico por tipo de motor. Se um contador faltar, o campo correspondente fica ausente. Quando há pelo menos dois segundos de leituras e a quantidade de processos é estável, `handle_delta` e `shared_sum_delta_mib` comparam as medianas do primeiro e do último segundo. Esses indicadores ajudam a investigar recursos que continuam se acumulando. Uma região compartilhada pode aparecer em mais de um processo. Nunca some essa métrica à RAM privada.
+- **Atualizações.** O ensaio usa uma cópia do programa sem `canal.json`. Confere a pasta vazia, a resposta à própria versão, a recusa de uma configuração sem assinatura e a temporização em duas aberturas. Com o iniciador 0.2.4, verifica também a recusa de uma cópia com um byte alterado e tamanho idêntico. Só acrescente `--github-empty` se desejar consultar um canal público configurado que ainda não tenha releases compatíveis.
+- **Entre versões.** Com dois portáteis confiáveis da mesma distribuição e o pacote assinado ao lado do mais novo, use `python -B bench\check_updates.py dist\Walden --upgrade-from dist\WaldenAnterior`. O teste cria uma cópia temporária do iniciador e da base antiga, confirma a ativação da candidata, torna um executável indisponível somente nessa cópia e verifica o retorno à versão anterior. Essa opção dispensa a chave de publicação e não consulta o GitHub.
 - **JavaScript e layout.** O diagnóstico mantém os 20 ciclos, 3.600 números e 192 itens do teste original. Separa ordenação, construção em fragmento, inserção na árvore, aplicação de classe seguida de `getComputedStyle` e leitura de `offsetHeight`. O motor pode calcular parte do layout na consulta de estilo. A instrumentação introduz trabalho adicional e os tempos não substituem o teste original.
 - **Atividade.** Cinco páginas reportam o estado nativo de visibilidade ao carregar e a cada mudança. Uma animação conta chamadas de `requestAnimationFrame` e um temporizador altera texto. O teste minimiza e restaura somente a janela do grupo. Cada posição de `states` representa uma aba em ordem de abertura, com `H` para oculta e `V` para visível. A contagem de animações considera os relatos recebidos e não equivale a quadros do monitor.
 - **Vídeo.** O processo de teste ativa diagnósticos do GStreamer em uma pasta temporária. Retém apenas o nome do decodificador e os totais de entrega e descarte da saída `appsink`. Não mede perdas posteriores no compositor nem percepção de fluidez. Os contadores do Windows são filtrados pelos processos do grupo, somados por motor físico e agrupados pelo motor mais ocupado de cada tipo. Os percentuais dos diferentes tipos não devem ser somados. Dados indisponíveis são omitidos. Não compartilhe os logs brutos.
 
-No ensaio principal o coletor usa uma cópia nova do portátil e não copia `canal.json`, a pasta de pacotes locais ou avisos de licença. O iniciador e a verificação do manifesto fazem parte do tempo de abertura. Para evitar consultas ao GitHub no diagnóstico longo, use a cópia do portátil criada em `%TEMP%` pelo ensaio principal.
+O diagnóstico de atividade inclui as chamadas de temporizador relatadas pela página em `ticks_reported`. A página envia o contador a cada cinco chamadas e ao trocar de visibilidade. Os valores são diferenças entre os relatos recebidos em cada intervalo. Em vídeo, a amostra de CPU e memória acompanha a coleta de GPU durante cerca de seis segundos. O registro detalhado do decodificador também tem custo. Use o ensaio principal para comparar navegadores.
+
+No ensaio principal o coletor inclui a árvore completa de arquivos assinados do Walden. Deixa de fora `canal.json`, a pasta de pacotes locais e a trava da instalação. O custo do iniciador e da verificação de integridade faz parte do tempo de abertura. Para evitar consultas ao GitHub no diagnóstico longo, use a cópia do portátil criada em `%TEMP%` pelo ensaio principal.

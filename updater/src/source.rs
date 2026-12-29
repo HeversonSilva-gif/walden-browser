@@ -128,7 +128,7 @@ impl Http for Tls {
             .https_only(true)
             .max_redirects(0)
             .max_redirects_will_error(false)
-            .user_agent("Walden-Nevoa-Updater/1")
+            .user_agent("Walden-Updater/1")
             .timeout_connect(Some(Duration::from_secs(12)))
             .timeout_global(Some(Duration::from_secs(if api { 25 } else { 180 })))
             .build()

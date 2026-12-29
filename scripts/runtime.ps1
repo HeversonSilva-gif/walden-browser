@@ -54,6 +54,11 @@ foreach ($name in $files.Keys) {
 Copy-Item -LiteralPath (Join-Path $Root 'LICENSE') -Destination $dest -Force
 Copy-Item -LiteralPath "$Root\TERCEIROS.md","$Root\LEIA-ME.txt" -Destination $dest -Force
 $licenseDir = Join-Path $dest 'licencas'
+$ipcDir = Join-Path $licenseDir 'ipc-channel'
+$null = New-Item -Path $ipcDir -ItemType Directory -Force
+foreach ($notice in @('LICENSE-MIT','LICENSE-APACHE')) {
+    Copy-Item -LiteralPath "$Root\.tools\motor\ipc-channel-0.23.2\$notice" -Destination $ipcDir
+}
 $bloodDir = Join-Path $licenseDir 'blood'
 $null = New-Item -ItemType Directory -Path $bloodDir -Force
 Copy-Item -LiteralPath "$Tools\LICENSE","$Tools\THIRD-PARTY-NOTICES.md","$Tools\UNICODE-LICENSE.txt" -Destination $bloodDir -Force

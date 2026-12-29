@@ -1,0 +1,56 @@
+namespace walden
+
+test "the meter compares stable groups and restarts on PID reuse, gaps and partial samples" {
+    let history = Vec.filled<MeterPoint>(8, MeterPoint {})
+    let trend = MeterChange {}
+    let old = [ProcessSample { pid: 3, created: 1, ticks: 25, resident: 1048576, committed: 3145728, handles: 30 }]
+    let next = old
+    next[0].ticks = 50
+    let before = Machine { capacity: 1000, idle: 500 }
+    let now = Machine { capacity: 1100, idle: 575 }
+    let initial = measure(old, [], before, Machine {}, 0, 0, mut history, mut trend)
+    assert initial.committed_mib == 3 && initial.handles == 30 && trend.points == 1
+    let second = measure(next, old, now, before, 2000000000, 0, mut history, mut trend)
+    assert second.cpu == 25.0 && trend.average_cpu == 25.0 && trend.points == 2
+    next[0].created = 9
+    assert measure(next, old, now, before, 2000000000, 0, mut history, mut trend).cpu < 0.0
+    assert trend.points == 1 && history[1].used == 0
+    next[0].created = 1
+    assert measure(next, old, now, before, 6000000000, 0, mut history, mut trend).cpu < 0.0
+    assert trend.points == 1
+    let partial = measure(next, old, now, before, 1000000000, 1, mut history, mut trend)
+    assert partial.handles == std.u64.MAX && trend.points == 0
+    next[0].handles = 0
+    let missing = measure(next, old, now, before, 1000000000, 0, mut history, mut trend)
+    assert missing.handles == std.u64.MAX && missing.committed_mib == 3 && missing.cpu == 25.0
+}
+
+test "a bounded rolling minute uses weighted CPU and robust endpoint changes" {
+    let history = Vec.filled<MeterPoint>(61, MeterPoint {})
+    for i in 0..40 {
+        let current = Usage {
+            processes: 1, mib: if i == 39 { 5000 } else { i },
+            committed_mib: 100 - i, handles: i + 25, cpu: 12.5
+        }
+        let n = record_usage(mut history, current, 2000000000)
+        assert n <= 31
+    }
+    let result = summarize_usage(history.view_of()[0..31])
+    assert result.seconds == 60 && result.peak_mib == 5000
+    assert result.average_cpu == 12.5 && result.peak_cpu == 12.5
+    assert result.ram_delta == 28 && result.committed_delta == -28 && result.handle_delta == 28
+    let brief = [MeterPoint { age_ms: 4000 }, MeterPoint { age_ms: 3000, cpu: 80.0 }, MeterPoint { cpu: 0.0 }]
+    assert summarize_usage(brief).average_cpu == 20.0
+}
+
+test "meter history accepts one-shot readings without a history buffer and evicts its oldest sample" {
+    let none = Vec.new<MeterPoint>()
+    let short = Vec.filled<MeterPoint>(2, MeterPoint {})
+    let current = Usage { processes: 1, mib: 12, cpu: 20.0 }
+    assert record_usage(mut none, current, 1000000000) == 0
+    assert record_usage(mut short, current, 1000000000) == 1
+    assert record_usage(mut short, current, 2000000000) == 2
+    assert record_usage(mut short, current, 3000000000) == 2
+    assert short[0].age_ms == 3000 && short[1].age_ms == 0
+    assert add_counter(std.u64.MAX - 1, 42) == std.u64.MAX
+}

@@ -1,0 +1,46 @@
+namespace walden
+
+test "lowercase shortcuts and AltGr are routed independently of player key releases" {
+    let state = Session { active: 24 }
+    let packet = DomainWindow { target: PAGE_WINDOW, event: WINDOW_KEY, key: DomainKey { control: 1 } }
+    let tab = window_input(state, packet, std.bytes.of_str("t"))
+    assert tab.binding.code == 1 && tab.forward == 0 && tab.focus == 0
+    assert window_input(state, packet, std.bytes.of_str("l")).focus == 1
+    packet.key.alt = 1
+    assert window_input(state, packet, std.bytes.of_str("t")).forward == 1
+    assert window_input(state, packet, std.bytes.of_str("PageDown")).forward == 1
+    packet.key.floating = 24
+    packet.key.released = 1
+    assert window_input(state, packet, std.bytes.of_str("Space")).forward == 0
+    assert window_input(state, packet, std.bytes.of_str("Escape")).binding.code == 0
+    assert window_input(state, packet, std.bytes.of_str("Tab")).forward == 1
+    packet.key = DomainKey { synthetic: 1 }
+    let fake = window_input(state, packet, std.bytes.of_str("F11"))
+    assert fake.binding.code == 0 && fake.forward == 0
+}
+
+test "side buttons navigate only their page while shell and player retain native semantics" {
+    let back = DomainWindow { target: PAGE_WINDOW, event: WINDOW_BACK }
+    let empty = Vec.new<u8>()
+    assert window_input(Session {}, back, empty).travel == LEAVE_BACK
+    back.event = WINDOW_FORWARD
+    assert window_input(Session {}, back, empty).travel == LEAVE_FORWARD
+    back.target = MAIN_WINDOW
+    let shell = window_input(Session {}, back, empty)
+    assert shell.focus == 1 && shell.travel == 0 && shell.forward == 1
+    back.target = VIDEO_WINDOW
+    assert window_input(Session {}, back, empty).travel == 0
+}
+
+test "unrecognized keyboard destinations and packet types cannot capture focus or navigate" {
+    for target in [0u32, 4, 4294967295] {
+        let input = DomainWindow { target, event: WINDOW_KEY, key: DomainKey { control: 1 } }
+        let result = window_input(Session {}, input, std.bytes.of_str("L"))
+        assert result.binding.code == 0 && result.focus == 0 && result.forward == 0
+    }
+    for kind in [0u32, WINDOW_KEY + 1, 4294967295] {
+        let input = DomainWindow { target: PAGE_WINDOW, event: kind }
+        let result = window_input(Session {}, input, std.bytes.of_str("F5"))
+        assert result.binding.code == 0 && result.focus == 0 && result.travel == 0 && result.forward == 0
+    }
+}

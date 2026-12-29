@@ -1,0 +1,182 @@
+namespace walden
+
+// Manual review for the current workspace. Only one outstanding page query
+// is allowed. A second, fresh inspection is required for each selected page.
+priv const SCAN_BEGIN: u32 = 60
+priv const SCAN_APPLY: u32 = 61
+priv const SCAN_STOP: u32 = 62
+priv const SCAN_TOGGLE: u32 = 63
+priv const SCAN_REPORT: u32 = 64
+priv const SCAN_TIMEOUT: u32 = 65
+
+priv const SCANNING: u32 = 1
+priv const CHOOSING: u32 = 2
+priv const CONFIRMING: u32 = 3
+priv const FINISHED: u32 = 4
+
+priv const QUEUED: u32 = 1
+priv const BLOCKED: u32 = 2
+priv const INCLUDED: u32 = 3
+priv const OMITTED: u32 = 4
+priv const RELEASED: u32 = 5
+
+@repr(C) @derive(Copy)
+pub struct Sweep {
+    phase: u32 = 0
+    space: u32 = 0
+    owner: u32 = 0
+    series: u64 = 0
+    cursor: u64 = 0
+    ticket: u64 = 0
+    until_ns: u64 = 0
+    limit: u64 = 0
+}
+
+// One initialized slot per tab, in the same order. No URL, form value,
+// media metadata or document reference is retained across inspection.
+@repr(C) @derive(Copy)
+pub struct Candidate {
+    id: u32 = 0
+    choice: u32 = 0
+    away: u32 = 0
+    risk: u32 = 0
+    generation: u64 = 0
+}
+
+priv fn reviewing(state: Session, batch: Sweep) -> bool {
+    batch.phase != 0 && state.presentation == 0 && state.panel == RESOURCES &&
+        state.space == batch.space && state.active == batch.owner
+}
+
+priv fn sweep_timer(mut plan: WakePlan, state: Session, mut batch: Sweep, now: u64) {
+    if batch.phase == 0 { return }
+    if !reviewing(state, batch) {
+        batch = Sweep {}
+        plan.redraw = 1
+    } else if now < batch.until_ns {
+        plan.next_ns = std.num.min(plan.next_ns, batch.until_ns - now)
+    } else if batch.phase == SCANNING || batch.phase == CONFIRMING {
+        plan.sweep = 1
+        plan.next_ns = 0
+    } else {
+        batch = Sweep {}
+        plan.redraw = 1
+    }
+}
+
+priv fn hold_back(mut row: Candidate, risk: u32) {
+    row.choice = BLOCKED
+    row.risk = if risk >= 1 && risk <= 7 { risk } else { UNVERIFIED }
+}
+
+priv fn begin_scan(state: Session, tabs: [Tab], mut batch: Sweep, mut rows: [Candidate], ask: InspectEvent) -> bool {
+    if !review_window(ask.id) || state.presentation != 0 || state.panel != RESOURCES || state.active == 0 ||
+        !library_space(state.space) || ask.next == 0 || tabs.len() != rows.len() { return false }
+    for i in 0..tabs.len() {
+        let tab = tabs[i]
+        if tab.space == state.space && can_suspend(tab, state.active) &&
+            rows[i].id == tab.id && rows[i].away >= ask.id {
+            rows[i].choice = QUEUED
+            if rows[i].generation == 0 { hold_back(mut rows[i], UNVERIFIED) }
+        } else {
+            rows[i] = Candidate {}
+        }
+    }
+    batch = Sweep {
+        phase: SCANNING, space: state.space, owner: state.active, series: ask.next,
+        limit: limit_ns(ask.now_ns, CONSENT_NS)
+    }
+    true
+}
+
+priv fn same_candidate(state: Session, tab: Tab, item: Candidate) -> bool {
+    item.id == tab.id && tab.space == state.space && can_suspend(tab, state.active)
+}
+
+// Cursor advances monotonically inside each pass. Even a renderer that
+// never answers cannot hold the review indefinitely or force a suspension.
+priv fn next_inspection(state: Session, tabs: [Tab], mut batch: Sweep, mut rows: [Candidate], ask: InspectEvent) -> u32 {
+    let scanning = batch.phase == SCANNING
+    let wanted = if scanning { QUEUED } else { INCLUDED }
+    batch.ticket = 0
+    while batch.cursor < rows.len() {
+        let i = batch.cursor
+        if rows[i].choice == wanted {
+            if ask.next != 0 && ask.now_ns < batch.limit && same_candidate(state, tabs[i], rows[i]) {
+                batch.ticket = ask.next
+                batch.until_ns = std.num.min(limit_ns(ask.now_ns, PROBE_NS), batch.limit)
+                return rows[i].id
+            }
+            hold_back(mut rows[i], UNVERIFIED)
+        }
+        batch.cursor = i + 1
+    }
+    batch.phase = if scanning { CHOOSING } else { FINISHED }
+    batch.until_ns = limit_ns(ask.now_ns, CONSENT_NS)
+    0
+}
+
+priv fn examine(state: Session, tab: Tab, mut item: Candidate, batch: Sweep, ask: InspectEvent) -> u32 {
+    if ask.kind != SCAN_REPORT || ask.now_ns >= batch.until_ns ||
+        ask.generation != item.generation || !same_candidate(state, tab, item) {
+        hold_back(mut item, UNVERIFIED)
+    } else if ask.risk != 0 {
+        hold_back(mut item, ask.risk)
+    } else if batch.phase == SCANNING {
+        item.choice = INCLUDED
+    } else {
+        item.choice = RELEASED
+        return item.id
+    }
+    0
+}
+
+priv fn inspect_tabs(state: Session, tabs: [Tab], mut batch: Sweep, mut rows: [Candidate], ask: InspectEvent) -> InspectStep {
+    let result = InspectStep {}
+    // A button belongs to a batch. Each callback belongs to a single
+    // probe within it, including the second pass over the same page.
+    if ask.kind == SCAN_REPORT {
+        if batch.ticket == 0 || ask.ticket != batch.ticket { return result }
+    } else if ask.ticket != batch.series {
+        return result
+    }
+    if ask.kind == SCAN_BEGIN {
+        if batch.phase != 0 || !begin_scan(state, tabs, mut batch, mut rows, ask) { return result }
+    } else if ask.kind == SCAN_STOP || !reviewing(state, batch) || tabs.len() != rows.len() {
+        batch = Sweep {}
+        return result
+    } else if batch.phase == CHOOSING {
+        if ask.now_ns >= batch.until_ns {
+            batch = Sweep {}
+            return result
+        }
+        if ask.kind == SCAN_TOGGLE && ask.id != 0 {
+            for i in 0..rows.len() {
+                if rows[i].id != ask.id { continue }
+                if !same_candidate(state, tabs[i], rows[i]) { hold_back(mut rows[i], UNVERIFIED) }
+                else if rows[i].choice == INCLUDED { rows[i].choice = OMITTED }
+                else if rows[i].choice == OMITTED { rows[i].choice = INCLUDED }
+                break
+            }
+            return result
+        }
+        if ask.kind != SCAN_APPLY { return result }
+        batch.phase = CONFIRMING
+        batch.cursor = 0
+        batch.limit = limit_ns(ask.now_ns, CONSENT_NS)
+    } else if batch.phase == SCANNING || batch.phase == CONFIRMING {
+        let i = batch.cursor
+        if i >= rows.len() { return result }
+        if ask.kind == SCAN_REPORT {
+            if ask.id != rows[i].id { return result }
+        } else if ask.kind != SCAN_TIMEOUT || ask.now_ns < batch.until_ns {
+            return result
+        }
+        result.pause = examine(state, tabs[i], mut rows[i], batch, ask)
+        batch.cursor = i + 1
+    } else {
+        return result
+    }
+    result.probe = next_inspection(state, tabs, mut batch, mut rows, ask)
+    result
+}

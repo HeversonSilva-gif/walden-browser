@@ -1,0 +1,232 @@
+namespace walden
+
+test "recovery is off without a protected file and cannot be enabled by a stale panel" {
+    let state = Session { panel: 5, active: 1 }
+    let out = Vec.filled<JournalGroup>(3, JournalGroup {})
+    let journal = start_journal(JournalEvent { kind: BEGIN_RECOVERY, loaded: 1 })
+    assert journal.mode == JOURNAL_OFF
+    let question = JournalEvent { kind: ENABLE_RECOVERY, now_ns: 15 }
+    let step = journal_event(state, journal, question, [], mut out)
+    assert step.effect == 0 && step.next.question == ENABLE_RECOVERY
+    let reply = JournalEvent { kind: ACCEPT_RECOVERY, answer: ENABLE_RECOVERY, now_ns: 16 }
+    state.space = 2
+    assert journal_event(state, step.next, reply, [], mut out).effect == 0
+    state.space = 1
+    state.presentation = 1
+    assert journal_event(state, step.next, reply, [], mut out).effect == 0
+    state.presentation = 0
+    let yes = journal_event(state, step.next, reply, [], mut out)
+    assert yes.effect == ENABLE_RECOVERY && yes.next.mode == JOURNAL_LIVE && yes.next.since_ns == 16
+    assert journal_event(state, yes.next, reply, [], mut out).effect == 0
+    reply.now_ns = step.next.until_ns
+    assert journal_event(state, step.next, reply, [], mut out).effect == 0
+}
+
+test "a delayed write groups eligible tabs and retains a suppressed selection fallback" {
+    let state = Session { active: 2 }
+    let journal = Journal { mode: JOURNAL_LIVE, since_ns: 29 }
+    let wake = WakePlan {}
+    journal_timer(mut wake, state, mut journal, 30, 0)
+    assert wake.journal == 0 && wake.next_ns == JOURNAL_DELAY - 1
+    state.presentation = 1
+    journal_timer(mut wake, state, mut journal, JOURNAL_DELAY + 30, 0)
+    assert wake.journal == 0
+    state.presentation = 0
+    journal_timer(mut wake, state, mut journal, JOURNAL_DELAY + 30, 0)
+    assert wake.journal == 1
+    let cards = [
+        JournalCard { space: 1, pinned: 1 },
+        JournalCard { space: 2, pinned: 1 },
+        JournalCard { space: 1, selected: 1 },
+        JournalCard { space: 2 }
+    ]
+    let slots = Vec.filled<JournalGroup>(3, JournalGroup {})
+    let ask = JournalEvent { kind: WRITE_RECOVERY, now_ns: JOURNAL_DELAY + 30, omitted: 1 }
+    let step = journal_event(state, journal, ask, cards, mut slots)
+    assert step.effect == WRITE_RECOVERY && step.next.pages == 4 && step.next.groups == 2
+    assert step.next.since_ns == 0 && step.next.omitted == 1
+    assert slots[0].count == 2 && slots[0].selected == 1 && slots[0].pinned == 1
+    assert slots[1].count == 2 && slots[1].selected == 0 && slots[2].count == 0
+    cards[3].pinned = 1
+    cards[3].space = 1
+    let failed = journal_event(state, journal, ask, cards, mut slots)
+    assert failed.effect == 0 && failed.next.mode == JOURNAL_ERROR
+    assert slots[1].count == 2
+    let exit = JournalEvent { kind: END_RECOVERY }
+    assert journal_event(state, step.next, exit, [], mut slots).effect == DISCARD_RECOVERY
+}
+
+test "a pending recovery cannot be overwritten and only accepts the stated decision" {
+    let state = Session { panel: 5, active: 4 }
+    let slots = Vec.filled<JournalGroup>(3, JournalGroup {})
+    let journal = start_journal(JournalEvent { kind: BEGIN_RECOVERY, loaded: 2, pages: 4, groups: 2 })
+    assert journal.mode == JOURNAL_FOUND
+    for kind in [END_RECOVERY, WRITE_RECOVERY, DISABLE_RECOVERY, RETRY_RECOVERY] {
+        let step = journal_event(state, journal, JournalEvent { kind, now_ns: 9000000000 }, [], mut slots)
+        assert step.effect == 0 && step.next.mode == JOURNAL_FOUND && step.next.question == 0
+    }
+    let offered = journal_event(state, journal, JournalEvent { kind: IMPORT_RECOVERY }, [], mut slots)
+    let ask = JournalEvent { kind: ACCEPT_RECOVERY, answer: DISCARD_RECOVERY }
+    assert journal_event(state, offered.next, ask, [], mut slots).effect == 0
+    ask.answer = IMPORT_RECOVERY
+    assert journal_event(state, offered.next, ask, [], mut slots).effect == IMPORT_RECOVERY
+    let broken = start_journal(JournalEvent { kind: BEGIN_RECOVERY, loaded: 2, pages: 2, groups: 3 })
+    assert broken.mode == JOURNAL_UNREADABLE
+    assert journal_event(state, broken, ask, [], mut slots).effect == 0
+    let overflow = Vec.filled<JournalCard>(257, JournalCard { space: 1 })
+    assert collect_groups(overflow, mut slots) == 0
+}
+
+test "only live changes arm the deadline and a failed save can be retried" {
+    let wake = WakePlan {}
+    let state = Session { panel: 5 }
+    let journal = Journal { mode: JOURNAL_LIVE }
+    journal_timer(mut wake, state, mut journal, 123, 1)
+    assert wake.next_ns == JOURNAL_DELAY && journal.since_ns == 123
+    journal_timer(mut wake, state, mut journal, 150, 1)
+    assert journal.since_ns == 123
+    let slots = Vec.filled<JournalGroup>(3, JournalGroup {})
+    let error = JournalEvent { kind: FAILED_RECOVERY }
+    let stopped = journal_event(state, journal, error, [], mut slots).next
+    assert stopped.mode == JOURNAL_ERROR && stopped.since_ns == 0
+    let retry = journal_event(state, stopped, JournalEvent { kind: RETRY_RECOVERY, now_ns: 232 }, [], mut slots)
+    assert retry.next.mode == JOURNAL_LIVE && retry.next.since_ns == 232
+    for mode in [JOURNAL_OFF, JOURNAL_FOUND, JOURNAL_UNREADABLE, JOURNAL_ERROR] {
+        journal = Journal { mode }
+        journal_timer(mut wake, state, mut journal, 432, 1)
+        assert journal.since_ns == 0
+        assert journal_event(state, journal, error, [], mut slots).next.mode == mode
+    }
+}
+
+test "rejected metadata and a failed write report the same pause without publishing the candidate" {
+    let state = Session { panel: 5 }
+    let old = Journal { mode: JOURNAL_LIVE, pages: 4, groups: 2, omitted: 3, since_ns: 7,
+                        space: 1, question: DISABLE_RECOVERY, until_ns: 9000000000 }
+    let ask = JournalEvent { kind: WRITE_RECOVERY, now_ns: 7 + JOURNAL_DELAY, omitted: 8 }
+    let rows = [JournalCard { space: 1, selected: 1 }, JournalCard { space: 1, selected: 1 }]
+    let slots = Vec.filled<JournalGroup>(3, JournalGroup { count: 55 })
+    let output = Vec.filled<u8>(128, 0)
+    let refused = journal_step(state, old, ask, rows, mut slots, mut output)
+    assert refused.effect == 0 && refused.next.mode == JOURNAL_ERROR && refused.next.since_ns == 0
+    assert refused.next.question == 0 && refused.next.space == 0 && refused.next.until_ns == 0
+    assert refused.next.pages == 4 && refused.next.groups == 2 && refused.next.omitted == 3
+    assert slots[0].count == 55 && slots[1].count == 55 && slots[2].count == 55
+    assert std.bytes.to_str(output[0..refused.bytes.to_u64()])? == "Falha ao atualizar a cópia. Confira Sessões."
+    ask.rejected = 1
+    let truncated = journal_step(state, old, ask, rows[0..1], mut slots, mut output)
+    assert truncated.effect == 0 && truncated.next.mode == JOURNAL_ERROR && truncated.bytes == refused.bytes
+    assert slots[0].count == 55
+    ask.rejected = 0
+    let proposed = journal_event(state, old, ask, rows[0..1], mut slots)
+    assert proposed.effect == WRITE_RECOVERY && proposed.next.pages == 1 && proposed.next.omitted == 8
+    let failure = JournalEvent { kind: FAILED_RECOVERY, answer: proposed.effect }
+    let failed = journal_step(state, old, failure, [], mut slots, mut output)
+    assert failed.next.mode == JOURNAL_ERROR && failed.next.pages == 4 && failed.next.omitted == 3
+    assert failed.bytes == refused.bytes && failed.next.question == 0
+    let doc = Document { header: BoardHeader {}, rows: Vec.new<BoardRow>(), text: std.bytes.Bytes.new() }
+    journal_board(mut doc, BoardState { panel: 5, space: 1, journal: refused.next })
+    let retry = false
+    for i in 0..doc.rows.len() {
+        let row = doc.rows[i]
+        assert row.action != ACCEPT_RECOVERY
+        if row.action == RETRY_RECOVERY { retry = true }
+    }
+    assert retry
+    let wake = WakePlan {}
+    let paused = failed.next
+    journal_timer(mut wake, state, mut paused, 9000000000, 1)
+    assert wake.journal == 0 && wake.next_ns == std.u64.MAX
+}
+
+test "a failed confirmed action consumes consent but keeps the previous archive and mode" {
+    let state = Session { panel: 5, space: 2 }
+    let slots = Vec.new<JournalGroup>()
+    for action in [ENABLE_RECOVERY, IMPORT_RECOVERY, DISCARD_RECOVERY, DISABLE_RECOVERY] {
+        let current = match action {
+            ENABLE_RECOVERY => Journal { mode: JOURNAL_OFF },
+            DISABLE_RECOVERY => Journal { mode: JOURNAL_LIVE, pages: 2, groups: 1, since_ns: 4 },
+            _ => Journal { mode: JOURNAL_FOUND, pages: 2, groups: 1 },
+        }
+        let offer = journal_event(state, current, JournalEvent { kind: action, now_ns: 14 }, [], mut slots)
+        let yes = JournalEvent { kind: ACCEPT_RECOVERY, answer: action, now_ns: 15 }
+        let proposed = journal_event(state, offer.next, yes, [], mut slots)
+        assert proposed.effect == action
+        let result = JournalEvent { kind: FAILED_RECOVERY, answer: action, now_ns: offer.next.until_ns }
+        let failed = journal_event(state, offer.next, result, [], mut slots)
+        assert failed.effect == 0 && failed.next.mode == current.mode && failed.next.pages == current.pages
+        assert failed.next.since_ns == current.since_ns && failed.next.question == 0
+        assert failed.next.space == 0 && failed.next.until_ns == 0
+        assert failed.message == "Não consegui concluir a operação. A cópia foi preservada."
+        yes.now_ns = result.now_ns
+        assert journal_event(state, failed.next, yes, [], mut slots).effect == 0
+        let again = JournalEvent { kind: action, now_ns: result.now_ns + 1 }
+        let fresh = journal_event(state, failed.next, again, [], mut slots)
+        assert fresh.next.question == action
+    }
+}
+
+test "expiry before the next wake retires the same prompt as the timer" {
+    let state = Session { panel: 5 }
+    let current = Journal { mode: JOURNAL_FOUND, pages: 1, groups: 1, question: IMPORT_RECOVERY, space: 1, until_ns: 50 }
+    let yes = JournalEvent { kind: ACCEPT_RECOVERY, answer: IMPORT_RECOVERY, now_ns: 50 }
+    let slots = Vec.new<JournalGroup>()
+    let expired = journal_event(state, current, yes, [], mut slots)
+    assert expired.effect == 0 && expired.next.question == 0 && expired.next.until_ns == 0
+    let wake = WakePlan {}
+    let pending = current
+    journal_timer(mut wake, state, mut pending, 49, 0)
+    assert wake.next_ns == 1 && pending.question == IMPORT_RECOVERY
+    journal_timer(mut wake, state, mut pending, 50, 0)
+    assert wake.redraw == 1 && pending.question == 0 && pending.space == 0
+    yes.now_ns = 49
+    state.space = 2
+    let moved = journal_event(state, current, yes, [], mut slots)
+    state.space = 1
+    assert moved.next.question == 0 && journal_event(state, moved.next, yes, [], mut slots).effect == 0
+}
+
+test "bounded notices distinguish a protected read, an unreadable copy and a confirmed import" {
+    let state = Session { panel: 5 }
+    let slots = Vec.new<JournalGroup>()
+    let bytes = Vec.filled<u8>(128, 77)
+    let begin = JournalEvent { kind: BEGIN_RECOVERY, loaded: 2, pages: 2, groups: 1 }
+    let found = journal_step(state, Journal {}, begin, [], mut slots, mut bytes)
+    assert found.effect == BEGIN_RECOVERY && found.next.mode == JOURNAL_FOUND
+    assert std.bytes.to_str(bytes[0..found.bytes.to_u64()])? == "Há abas para recuperar em Sessões."
+    let prompt = journal_event(state, found.next, JournalEvent { kind: IMPORT_RECOVERY }, [], mut slots)
+    let yes = JournalEvent { kind: ACCEPT_RECOVERY, answer: IMPORT_RECOVERY, now_ns: 1 }
+    let short = Vec.filled<u8>(1, 77)
+    let blocked = journal_step(state, prompt.next, yes, [], mut slots, mut short)
+    assert blocked.effect == 0 && blocked.next.mode == JOURNAL_FOUND && blocked.bytes == 0 && short[0] == 77
+    let accepted = journal_step(state, prompt.next, yes, [], mut slots, mut bytes)
+    assert accepted.effect == IMPORT_RECOVERY && accepted.next.mode == JOURNAL_LIVE
+    assert std.bytes.to_str(bytes[0..accepted.bytes.to_u64()])? == "Sessões recuperadas. Revise as abas antes de abrir."
+    begin.loaded = 3
+    let bad = journal_step(state, Journal {}, begin, [], mut slots, mut bytes)
+    assert bad.effect == 0 && bad.next.mode == JOURNAL_UNREADABLE
+    assert std.bytes.to_str(bytes[0..bad.bytes.to_u64()])? == "A cópia de recuperação não pôde ser lida e foi preservada."
+}
+
+test "an empty checkpoint clears old counts once and closing never overwrites a pending recovery" {
+    let state = Session { panel: 5 }
+    let slots = Vec.filled<JournalGroup>(3, JournalGroup {})
+    let begin = JournalEvent { kind: BEGIN_RECOVERY, loaded: 2, omitted: 3 }
+    let live = start_journal(begin)
+    assert live.mode == JOURNAL_LIVE && live.omitted == 3
+    live.since_ns = 1
+    let ask = JournalEvent { kind: WRITE_RECOVERY, now_ns: 1 + JOURNAL_DELAY }
+    let clear = journal_event(state, live, ask, [], mut slots)
+    assert clear.effect == WRITE_RECOVERY && clear.next.omitted == 0 && clear.next.pages == 0
+    let end = JournalEvent { kind: END_RECOVERY }
+    assert journal_event(state, clear.next, end, [], mut slots).effect == 0
+    let stale = Journal { mode: JOURNAL_ERROR, pages: 2, groups: 1 }
+    let closing = journal_event(state, stale, end, [], mut slots)
+    assert closing.effect == DISCARD_RECOVERY && closing.next.pages == 0
+    let failed = journal_event(state, stale, JournalEvent { kind: FAILED_RECOVERY, answer: closing.effect }, [], mut slots)
+    assert failed.next.mode == JOURNAL_ERROR && failed.next.pages == 2 && failed.message.len() != 0
+    for mode in [JOURNAL_FOUND, JOURNAL_UNREADABLE] {
+        let copy = Journal { mode, pages: 2, groups: 1 }
+        assert journal_event(state, copy, end, [], mut slots).effect == 0
+    }
+}

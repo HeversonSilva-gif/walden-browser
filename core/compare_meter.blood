@@ -1,0 +1,159 @@
+namespace walden
+
+// Both budgets describe the *machine*. They are distinct from the private
+// working set and commitment of the browser, and must never be added up.
+priv fn pages_mib(pages: u64, size: u64) -> u64 {
+    if size == 0 || pages > std.u64.MAX / size { return std.u64.MAX }
+    pages * size / 1048576
+}
+
+priv fn machine_budget(mut sample: Usage, now: Machine) {
+    sample.stamp = now.stamp
+    if now.physical != 0 && now.available <= now.physical {
+        let total = pages_mib(now.physical, now.page_size)
+        if total != std.u64.MAX && total != 0 {
+            sample.total_mib = total
+            sample.available_mib = pages_mib(now.available, now.page_size)
+        }
+    }
+    if now.limit == 0 || now.allocated > now.limit { return }
+    let limit = pages_mib(now.limit, now.page_size)
+    if limit == std.u64.MAX || limit == 0 { return }
+    sample.limit_mib = limit
+    sample.headroom_mib = pages_mib(now.limit - now.allocated, now.page_size)
+}
+
+@repr(C) @derive(Copy)
+pub struct SampleBand {
+    low: u64 = 0
+    middle: u64 = 0
+    high: u64 = 0
+    known: u32 = 0
+}
+
+// Compare settled windows, not individual spikes. Three readings cover two
+// complete foreground intervals. An optional missing counter stays missing.
+priv fn sample_band(a: u64, b: u64, c: u64) -> SampleBand {
+    let high = std.num.max(std.num.max(a,b),c)
+    if high > 9223372036854775807 { return SampleBand {} }
+    let low = std.num.min(std.num.min(a,b),c)
+    SampleBand { low, middle: median_three(a,b,c), high, known: 1 }
+}
+
+@repr(C)
+pub struct Measurement {
+    start: u64 = 0
+    end: u64 = 0
+    group: u64 = 0
+    processes: u32 = 0
+    ram: SampleBand = SampleBand {}
+    commit: SampleBand = SampleBand {}
+    handles: SampleBand = SampleBand {}
+    cpu: f64 = -1.0
+}
+
+priv fn measurement(points: [MeterPoint], sample: Usage) -> Measurement {
+    let n = points.len()
+    if n < 3 || sample.processes == 0 || sample.partial != 0 { return Measurement {} }
+    let a = points[n-3]
+    let b = points[n-2]
+    let c = points[n-1]
+    if a.age_ms <= b.age_ms || b.age_ms == 0 || c.age_ms != 0 ||
+        sample.stamp <= a.age_ms.to_u64() || c.group == 0 { return Measurement {} }
+    if a.group != c.group || b.group != c.group { return Measurement {} }
+    let first = (a.age_ms - b.age_ms).to_f64()
+    let last = b.age_ms.to_f64()
+    let cpu = (first * b.cpu + last * c.cpu) / (first + last)
+    if !(cpu >= 0.0 && cpu <= 100.0) { return Measurement {} }
+    Measurement {
+        start: sample.stamp - a.age_ms.to_u64(), end: sample.stamp,
+        group: c.group, processes: sample.processes, cpu,
+        ram: sample_band(a.ram,b.ram,c.ram),
+        commit: sample_band(a.committed,b.committed,c.committed),
+        handles: sample_band(a.handles,b.handles,c.handles)
+    }
+}
+
+priv const MARK_METER: u32 = 150
+priv const CLEAR_METER: u32 = 151
+
+priv fn elapsed_label(ms: u64) -> str {
+    if ms < 1000 { return "< 1 s" }
+    let seconds = ms / 1000
+    if seconds < 60 { return "$seconds s" }
+    let minutes = seconds / 60
+    let rest = seconds % 60
+    if minutes < 60 { return "$minutes min $rest s" }
+    let hours = minutes / 60
+    let remainder = minutes % 60
+    "$hours h $remainder min"
+}
+
+priv fn cpu_delta(a: f64, b: f64) -> str {
+    if !(a >= 0.0 && b >= 0.0 && a <= 100.0 && b <= 100.0) { return "—" }
+    let delta = if a < b { b - a } else { a - b }
+    let rounded = decimal_value(delta)
+    if rounded == "0,00" { return "0,00 p.p." }
+    if b > a { "+$rounded p.p." } else { "−$rounded p.p." }
+}
+
+priv fn compare_band(mut doc: Document, name: str, unit: str, a: SampleBand, b: SampleBand) {
+    if a.known == 0 || b.known == 0 { return }
+    let diff = difference(b.middle.to_i64() - a.middle.to_i64(), unit)
+    meter_pair(mut doc, 3, 22.0, name, diff)
+    if a.low == a.high && b.low == b.high { return }
+    let before_lo = a.low
+    let before_hi = a.high
+    let after_lo = b.low
+    let after_hi = b.high
+    caption(mut doc, "$before_lo–$before_hi → $after_lo–$after_hi$unit")
+}
+
+priv fn compare_measurements(mut doc: Document, before: Measurement, current: Measurement) {
+    let elapsed = elapsed_label(current.end - before.end)
+    let count = current.processes
+    let old_count = before.processes
+    caption(mut doc, "Desde a marca  ·  $elapsed")
+    if before.group != current.group {
+        if old_count == count {
+            paragraph(mut doc, "A série recomeçou entre as leituras. O grupo de processos pode ter mudado.")
+        } else {
+            paragraph(mut doc, "O Walden passou de $old_count para $count processos. As diferenças incluem essa mudança.")
+        }
+    }
+    compare_band(mut doc, "RAM privada", " MiB", before.ram, current.ram)
+    compare_band(mut doc, "Comprometida", " MiB", before.commit, current.commit)
+    compare_band(mut doc, "Identificadores", "", before.handles, current.handles)
+    meter_pair(mut doc, 3, 22.0, "CPU média", cpu_delta(before.cpu,current.cpu))
+    let left = elapsed_label(before.end - before.start)
+    let right = elapsed_label(current.end - current.start)
+    caption(mut doc, "Duração das leituras  ·  $left → $right")
+    paragraph(mut doc, "Valores do Walden inteiro. As faixas mostram o mínimo e o máximo. A CPU varia em pontos percentuais.")
+}
+
+priv fn compare_meter(mut doc: Document, state: BoardState) {
+    if state.usage.stamp == 0 { return }
+    let before = state.baseline
+    let current = state.trend.latest
+    let row = doc.rows.len()
+    let label = store_label(mut doc, "Comparar consumo")
+    doc.rows.push(BoardRow { widget: 14, label })
+    if before.end != 0 {
+        if current.start > before.end {
+            compare_measurements(mut doc, before, current)
+        } else if state.usage.partial != 0 {
+            paragraph(mut doc, "Leitura incompleta. A marca continua disponível.")
+        } else {
+            paragraph(mut doc, "Aguardando três leituras novas com o mesmo grupo de processos.")
+        }
+        button(mut doc, CLEAR_METER, "Descartar marca")
+    } else {
+        paragraph(mut doc, "Marque o consumo antes de abrir, suspender ou retomar abas. A comparação usa a mediana de três leituras e a média da CPU em cada período.")
+        if current.end == 0 {
+            caption(mut doc, "Aguardando três leituras completas.")
+        } else {
+            button(mut doc, MARK_METER, "Marcar consumo atual")
+        }
+    }
+    doc.rows[row].action = (doc.rows.len() - row - 1).to_u32()
+}

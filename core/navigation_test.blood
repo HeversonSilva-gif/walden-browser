@@ -1,0 +1,89 @@
+namespace walden
+
+priv fn address_target(plan: AddressDecision, out: [u8]) -> str {
+    std.bytes.to_str(out[0..plan.target.to_u64()]) ?? ""
+}
+
+priv fn address_reason(plan: AddressDecision, out: [u8]) -> str {
+    std.bytes.to_str(out[plan.target.to_u64()..plan.bytes.to_u64()]) ?? ""
+}
+
+test "the port stops before the path, query or fragment" {
+    let out = Vec.filled<u8>(256, 0)
+    let web = address_plan(std.bytes.of_str("café.example:65535?q=a:b@c#d"), mut out)
+    assert web.kind == 2
+    assert address_target(web, out) == "https://café.example:65535?q=a:b@c#d"
+    let local = address_plan(std.bytes.of_str("localhost:1#um:dois"), mut out)
+    assert local.kind == 4
+    assert address_target(local, out) == "http://localhost:1#um:dois"
+    let full = address_plan(std.bytes.of_str("HTTP://host:80/pasta e ação"), mut out)
+    assert full.kind == 1
+    assert address_target(full, out) == "HTTP://host:80/pasta e ação"
+    for entry in ["host:0", "host:65536#x", "host:?x", "host:4 5", "host :8080",
+        "host:+80", "https://host:80a/", "[::1]:", "[::1]:999999999999?x"] {
+        assert intent(std.bytes.of_str(entry)).kind == 0
+    }
+}
+
+test "IPv6 brackets enclose only the literal and preserve the suffix" {
+    let out = Vec.filled<u8>(256, 0)
+    let raw = address_plan(std.bytes.of_str("2001:db8::2/p#fim"), mut out)
+    assert address_target(raw, out) == "https://[2001:db8::2]/p#fim"
+    let loopback = address_plan(std.bytes.of_str("::1?texto=a:b"), mut out)
+    assert address_target(loopback, out) == "http://[::1]?texto=a:b"
+    let port = address_plan(std.bytes.of_str("[::1]:8080?q=1#fim"), mut out)
+    assert address_target(port, out) == "http://[::1]:8080?q=1#fim"
+    for entry in ["[::1", "[::1]x", "[host]:123", "http://::1/", "fe80::g"] {
+        assert intent(std.bytes.of_str(entry)).kind == 0
+    }
+}
+
+test "local and numeric addresses never become searches" {
+    for entry in ["localhost?x", "LOCALHOST#x", "127.0.0.1:3000?x"] {
+        assert intent(std.bytes.of_str(entry)).kind == 4
+    }
+    for entry in ["intranet", "server/path with space", "server?task=1", "printer.local/a b",
+        "node.lan/a b", "192.0.2.1/a b", "sub.localhost/um dois", "site。example"] {
+        assert intent(std.bytes.of_str(entry)).kind == 2
+    }
+}
+
+test "blocked input only yields a diagnostic, never a target or a search" {
+    let out = Vec.filled<u8>(256, 0)
+    for entry in ["C:\\pasta\\arquivo.txt", "C:/texto", "\\\\server\\pasta", "/tmp/a",
+        "./arquivo", "../pasta", "~/.config", ".env", "file:///a", "data:text/plain,a",
+        "javascript:1", "FTP://host", "walden:1", "https:///caminho", "https://@host",
+        "nome:senha@host", "nome%40host", "user@example.test", "a\tb",
+        "ver https://nome:senha@host", "ver https://nome%40host"] {
+        let plan = address_plan(std.bytes.of_str(entry), mut out)
+        assert plan.kind == 0 && plan.target == 0
+        assert !address_reason(plan, out).is_empty()
+    }
+    let port = address_plan(std.bytes.of_str("host:65536"), mut out)
+    assert address_reason(port, out).contains("65535")
+}
+
+test "Portuguese prose is sent to the native query encoder without a URL" {
+    let out = Vec.filled<u8>(128, 0)
+    for entry in ["café", "que horas são?", "C# para iniciantes", "pão & café + açúcar",
+        "como usar https://exemplo.test", "aula de hoje: história", "3.14 é pi", "x.org/with space"] {
+        let query = address_plan(std.bytes.of_str(entry), mut out)
+        assert query.kind == 3 && query.target == 0
+        assert !address_reason(query, out).is_empty()
+    }
+}
+
+test "UTF-8 and output bounds are checked before writing" {
+    let out = Vec.filled<u8>(8320, 0)
+    let input = Vec.filled<u8>(8192, 97)
+    input[1] = 46
+    let max = address_plan(input, mut out)
+    assert max.kind == 2 && max.target == 8200
+    assert max.bytes > max.target && max.bytes <= 8320
+    assert intent(Vec.filled<u8>(1, 255)).kind == 0
+    assert intent(std.bytes.of_str("   ")).kind == 0
+    let short = Vec.filled<u8>(8, 42)
+    let failed = address_plan(std.bytes.of_str("example.test"), mut short)
+    assert failed.kind == 0 && failed.bytes == 0 && failed.target == 0
+    for c in short { assert c == 42 }
+}

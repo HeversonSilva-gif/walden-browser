@@ -1,0 +1,225 @@
+namespace walden
+
+// Include home tabs in totals. A tab without a loaded address has no
+// suspension button. Windows process and memory queries stay in the host.
+@repr(C) @derive(Copy)
+pub struct BoardTask {
+    tab: Tab
+    site: u32 = 0 // 1 web address, 2 lost its renderer, 0 no web page
+    risk: u32 = 0
+    choice: u32 = 0
+    away: u32 = 0
+}
+
+// Only a live sweep can supply choices. Its rows share the order of
+// the original tabs, but identities must still match at the time of paint.
+priv fn resource_tasks(phase: u32, mut tasks: [BoardTask], reviews: [SleepReview], candidates: [Candidate]) -> bool {
+    if !ordered_reviews(reviews) { return false }
+    for i in 0..tasks.len() {
+        let id = tasks[i].tab.id
+        tasks[i].choice = 0
+        tasks[i].risk = 0
+        if phase != 0 {
+            if i < candidates.len() && candidates[i].id == id && id != 0 {
+                tasks[i].choice = candidates[i].choice
+                tasks[i].risk = candidates[i].risk
+            }
+        } else {
+            let index = review_at(reviews, id)
+            if index < reviews.len() { tasks[i].risk = reviews[index].risk }
+        }
+    }
+    true
+}
+
+priv fn pair_digits(n: u64) -> str {
+    if n < 10 { "0$n" } else { "$n" }
+}
+
+// The host provides fractions in percent and binary MiB. Preserve two digits
+// in Portuguese, including ties to even at exact hundredth boundaries.
+priv fn decimal_value(value: f64) -> str {
+    let scaled = value * 100.0
+    let n = scaled.to_u64()
+    let tail = scaled - n.to_f64()
+    if tail > 0.5 || (tail == 0.5 && n % 2 != 0) { n = n + 1 }
+    let whole = n / 100
+    let part = pair_digits(n % 100)
+    "$whole,$part"
+}
+
+priv fn cpu_label(cpu: f64, incomplete: bool) -> str {
+    if cpu >= 0.0 && cpu <= 100.0 {
+        let value = decimal_value(cpu)
+        return "$value%"
+    }
+    if incomplete { "—" } else { "Medindo…" }
+}
+
+priv fn memory_label(mib: u64, system: bool) -> str {
+    if mib == std.u64.MAX { return "—" }
+    if mib == 0 { return "< 1 MiB" }
+    if !system || mib < 1024 { return "$mib MiB" }
+    let gib = decimal_value(mib.to_f64() / 1024.0)
+    "$gib GiB"
+}
+
+priv fn meter_pair(mut doc: Document, style: u32, height: f32, left: str, right: str) {
+    let label = store_label(mut doc, left)
+    let other = store_label(mut doc, right)
+    doc.rows.push(BoardRow { widget: 13, label, other, style, height })
+}
+
+priv fn computer_meter(mut doc: Document, state: BoardState) {
+    let start = doc.rows.len()
+    let label = store_label(mut doc, "Uso do computador")
+    doc.rows.push(BoardRow { widget: 14, label })
+    let reading = state.usage
+    meter_pair(mut doc, 3, 22.0, "RAM disponível", memory_label(reading.available_mib, true))
+    if reading.total_mib != std.u64.MAX {
+        meter_pair(mut doc, 3, 22.0, "RAM total", memory_label(reading.total_mib, true))
+    }
+    if reading.headroom_mib != std.u64.MAX {
+        meter_pair(mut doc, 3, 22.0, "Margem de compromisso", memory_label(reading.headroom_mib, true))
+        meter_pair(mut doc, 3, 22.0, "Limite de compromisso", memory_label(reading.limit_mib, true))
+        paragraph(mut doc, "A margem indica quanto o Windows ainda pode comprometer. Ela é diferente da RAM disponível.")
+    }
+    meter_pair(mut doc, 3, 22.0, "CPU total", cpu_label(state.usage.system, false))
+    caption(mut doc, "Inclui o Walden e os demais programas.")
+    doc.rows[start].action = (doc.rows.len() - start - 1).to_u32()
+}
+
+priv fn running_tabs(mut doc: Document, tasks: [BoardTask], state: BoardState) {
+    let processes = state.usage.processes
+    let tabs = tasks.len()
+    let eligible = false
+    let candidates: u64 = 0
+    let individual = false
+    let floating: u64 = 0
+    let local: u64 = 0
+    let featured = false
+    for item in tasks {
+        if item.tab.floating != 0 {
+            floating = floating + 1
+            if item.tab.space == state.space {
+                local = local + 1
+                if item.tab.selected != 0 { featured = true }
+            }
+        }
+        if item.risk != 0 && item.tab.suspendable != 0 { individual = true }
+        if item.site == 1 && item.tab.suspendable != 0 {
+            eligible = true
+            if item.tab.space == state.space { candidates = candidates + 1 }
+        }
+    }
+    let proc_word = if processes == 1 { "processo" } else { "processos" }
+    let tab_word = if tabs == 1 { "aba" } else { "abas" }
+    caption(mut doc, "$processes $proc_word  ·  $tabs $tab_word  ·  PiP $floating/25")
+    if state.sweep != 0 {
+        sweep_status(mut doc, tasks, state.sweep)
+        return
+    }
+    pressure_notice(mut doc, state.trend.pressure)
+    if candidates > 0 && !individual && state.presentation == 0 {
+        idle_filters(mut doc, tasks, state)
+    }
+    if local != 0 && state.presentation == 0 {
+        tile_controls(mut doc, state.space, local, featured)
+    }
+    if candidates >= 2 && !individual && state.presentation == 0 {
+        button(mut doc, SCAN_BEGIN, "Revisar abas deste espaço")
+    }
+    computer_meter(mut doc, state)
+    recent_meter(mut doc, state.usage, state.trend)
+    compare_meter(mut doc, state)
+    rule(mut doc)
+    if eligible {
+        paragraph(mut doc, "Suspender fecha o conteúdo da aba. Formulários não enviados serão perdidos. A página recarrega quando você voltar.")
+    } else {
+        caption(mut doc, "Nenhuma aba disponível para suspender.")
+    }
+    let height = panel_columns(RESOURCES).height
+    let sleep = store_label(mut doc, "Suspender")
+    let unavailable = store_label(mut doc, "Com falha")
+    let asleep = store_label(mut doc, "Suspensa")
+    let pip = store_label(mut doc, "PiP")
+    let pinned = store_label(mut doc, "Fixada")
+    let active = store_label(mut doc, "Ativa")
+    let waiting = store_label(mut doc, "Verificando…")
+    let held = store_label(mut doc, "Em espera")
+    let consent = store_label(mut doc, "Suspender mesmo assim")
+    let keep = store_label(mut doc, "Manter aberta")
+    for item in tasks {
+        if item.site == 0 { continue }
+        let tab = item.tab
+        if item.site != 1 {
+            doc.rows.push(BoardRow { widget: 15, action: tab.id, label: unavailable, height })
+            continue
+        }
+        if tab.suspendable != 0 && item.risk != 0 {
+            let title = if item.risk == PROBING { waiting } else { held }
+            doc.rows.push(BoardRow { widget: 15, action: tab.id, label: title, height })
+            if item.risk != PROBING {
+                paragraph(mut doc, sleep_warning(item.risk))
+                doc.rows.push(BoardRow { widget: 19, action: tab.id, label: keep })
+                doc.rows.push(BoardRow { widget: 19, action: tab.id, label: consent, style: 1 })
+            }
+            continue
+        }
+        let label = if tab.suspendable != 0 { sleep }
+            else if tab.sleeping != 0 { asleep }
+            else if tab.floating != 0 { pip }
+            else if tab.pinned != 0 { pinned }
+            else { active }
+        doc.rows.push(BoardRow { widget: 15, action: tab.id, label, style: tab.suspendable, height })
+    }
+}
+
+priv fn resources_board(mut doc: Document, state: BoardState, tasks: [BoardTask]) {
+    heading(mut doc, "Recursos", "meter")
+    let usage = state.usage
+    let memory = if usage.processes == 0 { "Indisponível" } else { memory_label(usage.mib, false) }
+    let cpu = cpu_label(usage.cpu, usage.partial != 0)
+    let style: u32 = if usage.cpu >= 0.0 && usage.cpu <= 100.0 { 1 } else { 2 }
+    meter_pair(mut doc, 0, 20.0, "RAM privada", "CPU do Walden")
+    meter_pair(mut doc, style, 37.0, memory, cpu)
+    if usage.partial != 0 { caption(mut doc, "Leitura parcial dos processos do Walden") }
+    running_tabs(mut doc, tasks, state)
+}
+
+priv fn difference(value: i64, unit: str) -> str {
+    if value > 0 { "+$value$unit" } else { "$value$unit" }
+}
+
+priv fn recent_meter(mut doc: Document, usage: Usage, trend: MeterChange) {
+    if usage.partial != 0 || usage.processes == 0 { return }
+    let start = doc.rows.len()
+    let label = store_label(mut doc, "Atividade recente do Walden")
+    doc.rows.push(BoardRow { widget: 14, label })
+    let handles = usage.handles
+    let count = if handles == std.u64.MAX { "—" } else { "$handles" }
+    meter_pair(mut doc, 3, 22.0, "Memória comprometida", memory_label(usage.committed_mib, false))
+    meter_pair(mut doc, 3, 22.0, "Identificadores", count)
+    if trend.points < 2 {
+        paragraph(mut doc, "Mantenha este painel aberto para acompanhar o consumo.")
+    } else {
+        let elapsed = trend.seconds
+        let samples = trend.points
+        caption(mut doc, "$samples leituras em $elapsed s")
+        meter_pair(mut doc, 3, 22.0, "CPU média", cpu_label(trend.average_cpu, false))
+        meter_pair(mut doc, 3, 22.0, "Pico de CPU", cpu_label(trend.peak_cpu, false))
+        meter_pair(mut doc, 3, 22.0, "Pico de RAM", memory_label(trend.peak_mib, false))
+        if trend.points >= 6 {
+            caption(mut doc, "Variação entre o início e o fim")
+            meter_pair(mut doc, 3, 22.0, "RAM privada", difference(trend.ram_delta, " MiB"))
+            if trend.has_commit != 0 {
+                meter_pair(mut doc, 3, 22.0, "Comprometida", difference(trend.committed_delta, " MiB"))
+            }
+            if trend.has_handles != 0 {
+                meter_pair(mut doc, 3, 22.0, "Identificadores", difference(trend.handle_delta, ""))
+            }
+        }
+        paragraph(mut doc, "A comparação usa até um minuto de leituras e recomeça quando o grupo de processos muda.")
+    }
+    doc.rows[start].action = (doc.rows.len() - start - 1).to_u32()
+}

@@ -1,0 +1,91 @@
+namespace walden
+
+// One decision per event, including the next deadline. The host owns the
+// monotonic timer, the launcher process and proof of which request replied.
+priv const UPDATE_OPEN: u32 = 1
+priv const UPDATE_PREFERENCE: u32 = 2
+priv const UPDATE_CHECK: u32 = 3
+priv const UPDATE_FINISH: u32 = 4
+priv const UPDATE_RESTART: u32 = 5
+
+@repr(C) @derive(Copy)
+pub struct UpdateInput {
+    event: u32
+    installed: u32 = 0
+    automatic: u32 = 0
+    busy: u32 = 0
+    ready: u32 = 0
+    confirmed: u32 = 0
+    manual: u32 = 0
+    due: u32 = 0
+    current: u32 = 0
+    // Native comparison with the running release: absent, same, newer, invalid.
+    version: u32 = 0
+    now: u64 = 0
+    last: u64 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct UpdateDecision {
+    accepted: u32 = 0
+    record_check: u32 = 0
+    notify: u32 = 0
+    prepared: u32 = 0
+    recovered: u32 = 0
+    invalid: u32 = 0
+    delay_seconds: u64 = 0
+}
+
+priv fn update_report_valid(report: str, version: u32) -> bool {
+    match report {
+        "ready" | "recovered" => version == 2,
+        "current" => version == 1,
+        "empty" | "error" => version == 0,
+        _ => false,
+    }
+}
+
+priv fn finish_update(state: Session, input: UpdateInput, report: str) -> UpdateDecision {
+    if input.busy != 1 || input.current != 1 || input.ready != 0 { return UpdateDecision {} }
+    let valid = update_report_valid(report, input.version)
+    let prepared = domain_flag(valid && report == "ready")
+    let error = domain_flag(!valid || report == "error")
+    let delivery = domain_update(state, input.manual, prepared, error)
+    // A failure starts a new interval in this run only. On the next login
+    // the persisted timestamp still identifies the last successful check.
+    let delay: u64 = if input.automatic == 1 && prepared == 0 { UPDATE_INTERVAL } else { 0 }
+    UpdateDecision {
+        accepted: 1, prepared, invalid: domain_flag(!valid),
+        record_check: delivery.record_check, notify: delivery.notify,
+        delay_seconds: delay
+    }
+}
+
+// Only the bounded status name crosses the boundary. The human-readable
+// description, channel and version stay paired with the native receipt.
+@export("walden_update_v2")
+pub fn update_transition(state: Session, input: UpdateInput, status: [u8]) -> UpdateDecision {
+    if input.installed != 1 { return UpdateDecision {} }
+    if input.event == UPDATE_FINISH {
+        let report = if status.len() <= 9 { std.bytes.to_str(status) ?? "" } else { "" }
+        return finish_update(state, input, report)
+    }
+    if input.event == UPDATE_RESTART {
+        if input.busy != 0 { return UpdateDecision {} }
+        return UpdateDecision { accepted: domain_restart(state, input.ready, input.confirmed) }
+    }
+    let plan = update_plan(input.automatic, input.installed, input.busy, input.ready, input.now, input.last)
+    if input.event == UPDATE_CHECK {
+        let allowed = if input.manual == 1 { update_panel_open(state) }
+            else { input.manual == 0 && input.automatic == 1 && input.due == 1 }
+        return UpdateDecision { accepted: domain_flag(allowed && plan.can_check != 0) }
+    }
+    if input.event == UPDATE_OPEN {
+        let recovered = input.version == 2 && state.presentation == 0
+        return UpdateDecision { accepted: 1, recovered: domain_flag(recovered), delay_seconds: plan.delay_seconds }
+    }
+    if input.event == UPDATE_PREFERENCE && update_panel_open(state) {
+        return UpdateDecision { accepted: 1, delay_seconds: plan.delay_seconds }
+    }
+    UpdateDecision {}
+}

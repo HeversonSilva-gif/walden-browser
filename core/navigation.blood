@@ -1,28 +1,259 @@
 namespace walden
 
-// An intent is a UI decision, never a URL validator. The host parses the
-// candidate again and only allows http(s) with no embedded credentials.
-@export("walden_intent")
-pub fn intent(bytes: [u8]) -> u32 {
-    if bytes.len() == 0 || bytes.len() > 8192 { return 0 }
-    let text = std.bytes.to_str(bytes) ?? ""
-    if text.is_empty() || text.contains("\\") { return 0 }
-    for b in bytes {
-        if b < 32 || b == 127 { return 0 }
+// The policy only sees a borrowed UTF-8 entry. URL parsing, IDNA and
+// final HTTP(S), host and credential checks stay in the native browser.
+priv const ADDRESS_LIMIT: u64 = 8192
+
+// 0 reject, 1 explicit HTTP(S), 2 implicit HTTPS, 3 search, 4 local HTTP.
+// For a bare IPv6 literal, bracket only the host, before any path or query.
+priv struct AddressIntent {
+    kind: u32 = 0
+    brackets: u64 = 0
+    message: str
+}
+
+priv fn address_login_error() -> AddressIntent {
+    AddressIntent { message: "Remova o usuário e a senha do endereço antes de abrir." }
+}
+
+priv fn address_search(text: str) -> AddressIntent {
+    // A pasted URL with a login can occur after words or a delimiter.
+    if text.contains("@") || text.contains("%40") { return address_login_error() }
+    AddressIntent { kind: 3, message: "Não foi possível preparar a busca." }
+}
+
+priv fn address_host_error() -> AddressIntent {
+    AddressIntent { message: "Confira o nome do site ou o endereço IP." }
+}
+
+priv fn address_port_error() -> AddressIntent {
+    AddressIntent { message: "Use uma porta numérica de 1 a 65535 após o nome do site." }
+}
+
+priv fn address_scheme_error() -> AddressIntent {
+    AddressIntent { message: "Use um endereço que comece com http:// ou https://." }
+}
+
+priv fn address_file_error() -> AddressIntent {
+    AddressIntent { message: "O Walden não abre caminhos de arquivos pela barra de endereço." }
+}
+
+priv fn starts_ascii(bytes: [u8], lower: str) -> bool {
+    if lower.len() > bytes.len() { return false }
+    for i in 0..lower.len() {
+        let c = bytes[i]
+        if c >= 65 && c <= 90 { c = c + 32 }
+        if lower.byte(i) != c { return false }
     }
-    if text.starts_with("https://") || text.starts_with("http://") { return 1 }
-    let host = text.split("/")[0]
-    if host.contains("@") { return 0 }
-    if host.contains(":") {
-        let parts = host.split(":")
-        if parts.len() != 2 || parts[1].is_empty() || parts[0].is_empty() { return 0 }
-        for b in std.bytes.of_str(parts[1]) {
-            if b < 48 || b > 57 { return 0 }
+    true
+}
+
+priv fn address_is(bytes: [u8], name: str) -> bool {
+    bytes.len() == name.len() && starts_ascii(bytes, name)
+}
+
+priv fn address_suffix(bytes: [u8], suffix: str) -> bool {
+    if bytes.len() < suffix.len() { return false }
+    starts_ascii(bytes[bytes.len() - suffix.len()..bytes.len()], suffix)
+}
+
+priv fn address_port(bytes: [u8]) -> bool {
+    let port: u32 = 0
+    for c in bytes {
+        if c < 48 || c > 57 { return false }
+        port = port * 10 + (c - 48).to_u32()
+        if port > 65535 { return false }
+    }
+    port != 0
+}
+
+// Even an all-digit payload must not turn a reserved scheme into host:port.
+priv fn reserved_scheme(host: [u8]) -> bool {
+    for name in ["http", "https", "file", "javascript", "data", "vbscript", "blob", "about",
+        "chrome", "edge", "walden", "mailto", "tel", "sms", "ftp", "ws", "wss", "view-source"] {
+        if address_is(host, name) { return true }
+    }
+    false
+}
+
+priv fn address_ipv6(host: [u8], explicit: bool) -> AddressIntent {
+    let invalid = AddressIntent { message: "Confira o IPv6. Para indicar a porta, use [endereço]:porta." }
+    let bracketed = host[0] == 91
+    let end = host.len()
+    if bracketed {
+        for i in 1..host.len() {
+            if host[i] == 93 {
+                end = i
+                break
+            }
         }
-        return 2
+        if end == host.len() { return invalid }
+        if end + 1 < host.len() {
+            if host[end + 1] != 58 { return invalid }
+            if !address_port(host[end + 2..host.len()]) { return address_port_error() }
+        }
+    } else if explicit {
+        return invalid
     }
-    if !text.contains(" ") && host.contains(".") { return 2 }
-    3
+    let start: u64 = if bracketed { 1 } else { 0 }
+    let colons: u64 = 0
+    for i in start..end {
+        let c = host[i]
+        if c == 58 { colons = colons + 1 }
+        else if c != 46 && (c < 48 || c > 57) && (c < 65 || c > 70) && (c < 97 || c > 102) {
+            return invalid
+        }
+    }
+    if colons < 2 { return invalid }
+    let local = address_is(host[start..end], "::1")
+    AddressIntent {
+        kind: if explicit { 1 } else if local { 4 } else { 2 },
+        brackets: if bracketed { 0 } else { end },
+        message: "Confira o endereço IPv6 e os colchetes."
+    }
+}
+
+priv fn address_internal(name: [u8]) -> bool {
+    let size = name.len()
+    if size > 0 && name[size - 1] == 46 { size = size - 1 }
+    let host = name[0..size]
+    if address_is(host, "localhost") || address_is(host, "intranet") { return true }
+    for suffix in [".localhost", ".local", ".lan", ".internal", ".home.arpa"] {
+        if address_suffix(host, suffix) { return true }
+    }
+    false
+}
+
+priv fn address_numeric(name: [u8], prose: bool) -> bool {
+    let dots: u64 = 0
+    for c in name {
+        if c == 46 { dots = dots + 1 }
+        else if c < 48 || c > 57 { return false }
+    }
+    // A decimal followed by words is common in queries.
+    dots >= 2 || (dots == 1 && (!prose || starts_ascii(name, "127.")))
+}
+
+priv fn address_dot(name: [u8]) -> bool {
+    // IDNA recognizes these three separators in addition to ASCII '.'.
+    let text = std.bytes.to_str(name) ?? ""
+    text.contains(".") || text.contains("。") || text.contains("．") || text.contains("｡")
+}
+
+// Only /, ? and # terminate the authority. A colon or @ after one of
+// them belongs to the path, query or fragment and is never a port or login.
+priv fn intent(bytes: [u8]) -> AddressIntent {
+    if bytes.len() > ADDRESS_LIMIT { return AddressIntent { message: "O endereço ou a busca ultrapassa 8192 bytes." } }
+    let text = std.bytes.to_str(bytes) ?? ""
+    if text.len() != bytes.len() { return AddressIntent { message: "O texto do endereço não está em UTF-8." } }
+    if bytes.len() == 0 || text.trim().is_empty() { return AddressIntent { message: "Digite um endereço ou algo para buscar." } }
+    let offset: u64 = if starts_ascii(bytes, "https://") { 8 } else if starts_ascii(bytes, "http://") { 7 } else { 0 }
+    let explicit = offset != 0
+    if !explicit && (bytes[0] == 47 || bytes[0] == 46 || starts_ascii(bytes, "~/") ||
+        starts_ascii(bytes, "file:") || (bytes.len() >= 3 && bytes[1] == 58 && bytes[2] == 47)) {
+        return address_file_error()
+    }
+
+    let end = bytes.len()
+    let space = bytes.len()
+    let colon = bytes.len()
+    let colons: u64 = 0
+    let marked = false
+    for i in offset..bytes.len() {
+        let c = bytes[i]
+        if c < 32 || c == 127 { return AddressIntent { message: "Remova as quebras de linha e os caracteres de controle." } }
+        if c == 92 { return address_file_error() }
+        if c == 32 && space == bytes.len() { space = i }
+        if c == 63 || c == 35 || c == 64 { marked = true }
+        if i >= end { continue }
+        if c == 47 || c == 63 || c == 35 {
+            end = i
+        } else if c == 64 || (c == 37 && i + 2 < bytes.len() && bytes[i + 1] == 52 && bytes[i + 2] == 48) {
+            return address_login_error()
+        } else if c == 58 {
+            if colons == 0 { colon = i }
+            colons = colons + 1
+        }
+    }
+    if end == offset { return address_host_error() }
+    let host = bytes[offset..end]
+    if host[0] == 91 || (colons >= 2 && colon < space) {
+        return address_ipv6(host, explicit)
+    }
+    let name_end = std.num.min(end, std.num.min(colon, space))
+    let name = bytes[offset..name_end]
+    if name.len() == 0 { return address_host_error() }
+    let internal = address_internal(name)
+    let ip = address_numeric(name, space < end)
+    if space < end && space < colon {
+        if explicit || internal || ip { return address_host_error() }
+        if colon < end {
+            let between = std.bytes.to_str(bytes[space..colon]) ?? ""
+            if between.trim().is_empty() { return AddressIntent { message: "Remova os espaços antes dos dois-pontos." } }
+        }
+        return address_search(text)
+    }
+    if colons != 0 {
+        if !explicit && (reserved_scheme(name) || starts_ascii(bytes[colon + 1..bytes.len()], "//")) {
+            return address_scheme_error()
+        }
+        if !address_port(bytes[colon + 1..end]) { return address_port_error() }
+    }
+    if explicit { return AddressIntent { kind: 1, message: "Confira o nome do site ou o endereço IP." } }
+    if address_is(name, "localhost") || address_is(name, "localhost.") ||
+        (address_is(name, "127.0.0.1") && colons != 0) {
+        return AddressIntent { kind: 4, message: "Confira o endereço do servidor local." }
+    }
+    // Preserve a prose search containing a public domain and a space.
+    // Explicit URLs, IPs, intranet names, query strings and ports are unambiguous.
+    let dotted = address_dot(name)
+    if internal || ip || colons != 0 || (dotted && (space == bytes.len() || marked)) {
+        return AddressIntent { kind: 2, message: "Confira o nome do site ou o endereço IP." }
+    }
+    if !dotted && end < bytes.len() && (bytes[end] == 47 ||
+        (end + 1 < bytes.len() && bytes[end + 1] != 32)) {
+        return AddressIntent { kind: 2, message: "Confira o endereço interno ou inclua o protocolo." }
+    }
+    address_search(text)
+}
+
+// One call writes the normalized URL (empty for a search or rejection)
+// followed by a localized diagnostic, also used if the native parser fails.
+// A short output never publishes a partial URL or a partial UTF-8 message.
+@repr(C) @derive(Copy)
+pub struct AddressDecision {
+    kind: u32 = 0
+    target: u32 = 0
+    bytes: u32 = 0
+}
+
+@export("walden_intent_v2")
+pub fn address_plan(bytes: [u8], mut out: [u8]) -> AddressDecision {
+    let plan = intent(bytes)
+    let prefix = if plan.kind == 2 { "https://" } else if plan.kind == 4 { "http://" } else { "" }
+    let navigate = plan.kind == 1 || plan.kind == 2 || plan.kind == 4
+    let extra: u64 = if plan.brackets == 0 { 0 } else { 2 }
+    let target: u64 = if navigate { prefix.len() + bytes.len() + extra } else { 0 }
+    let size = target + plan.message.len()
+    if out.len() < size { return AddressDecision {} }
+    for i in 0..prefix.len() { out[i] = prefix.byte(i) }
+    if navigate {
+        let pos = prefix.len()
+        if plan.brackets != 0 {
+            out[pos] = 91
+            pos = pos + 1
+        }
+        for i in 0..bytes.len() {
+            out[pos] = bytes[i]
+            pos = pos + 1
+            if i + 1 == plan.brackets {
+                out[pos] = 93
+                pos = pos + 1
+            }
+        }
+    }
+    for i in 0..plan.message.len() { out[target + i] = plan.message.byte(i) }
+    AddressDecision { kind: plan.kind, target: target.to_u32(), bytes: size.to_u32() }
 }
 
 // Compute in logical points. The host converts to physical pixels once.
@@ -34,8 +265,7 @@ pub struct Layout {
     inset: u32
 }
 
-@export("walden_layout")
-pub fn layout(state: Session, width: u32) -> Layout {
+priv fn layout(state: Session, width: u32) -> Layout {
     if state.focus != 0 { return Layout { rail: 0, bar: 0, panel: 0, inset: 0 } }
     let panel: u32 = if state.panel == 0 { 0 } else if width < 860 { 278 } else { 328 }
     let narrow = width < panel + 754
@@ -44,14 +274,14 @@ pub fn layout(state: Session, width: u32) -> Layout {
 }
 
 test "address field distinguishes address, host, search, unsafe scheme" {
-    assert intent(std.bytes.of_str("https://exemplo.org/")) == 1
-    assert intent(std.bytes.of_str("localhost:8080")) == 2
-    assert intent(std.bytes.of_str("walden.com.br")) == 2
-    assert intent(std.bytes.of_str("nevoa na floresta")) == 3
-    assert intent(std.bytes.of_str("file:///c:/private")) == 0
-    assert intent(std.bytes.of_str("javascript:alert(1)")) == 0
-    assert intent(std.bytes.of_str("user:secret@host")) == 0
-    assert intent(std.bytes.of_str("a\nb")) == 0
+    assert intent(std.bytes.of_str("https://exemplo.org/")).kind == 1
+    assert intent(std.bytes.of_str("localhost:8080")).kind == 4
+    assert intent(std.bytes.of_str("walden.com.br")).kind == 2
+    assert intent(std.bytes.of_str("nevoa na floresta")).kind == 3
+    assert intent(std.bytes.of_str("file:///c:/private")).kind == 0
+    assert intent(std.bytes.of_str("javascript:alert(1)")).kind == 0
+    assert intent(std.bytes.of_str("user:secret@host")).kind == 0
+    assert intent(std.bytes.of_str("a\nb")).kind == 0
 }
 
 test "narrow panels collapse the rail, focus frees the entire page" {
@@ -62,4 +292,19 @@ test "narrow panels collapse the rail, focus frees the entire page" {
     state.focus = 1
     assert layout(state, 1000).panel == 0
     assert layout(state, 1000).bar == 0
+}
+
+test "local ports, case and delimiters belong to the address bar" {
+    assert intent(std.bytes.of_str("HTTP://EXAMPLE.ORG/")).kind == 1
+    assert intent(std.bytes.of_str("LocALhost")).kind == 4
+    assert intent(std.bytes.of_str("localhost/path:with@symbol")).kind == 4
+    assert intent(std.bytes.of_str("localhost.evil.test")).kind == 2
+    assert intent(std.bytes.of_str("127.0.0.1:9999")).kind == 4
+    assert intent(std.bytes.of_str("127.0.0.1")).kind == 2
+    assert intent(std.bytes.of_str("localhost:")).kind == 0
+    assert intent(std.bytes.of_str("host:443:80")).kind == 0
+    assert intent(std.bytes.of_str("x:33/with space")).kind == 2
+    assert intent(std.bytes.of_str("x.org/with space")).kind == 3
+    assert intent(std.bytes.of_str("https://host\\foo")).kind == 0
+    assert intent(Vec.filled<u8>(8193, 97)).kind == 0
 }

@@ -1,0 +1,102 @@
+namespace walden
+
+test "a late single reply cannot empty a newer slot or authorize a navigated page" {
+    let state = Session { active: 1, panel: RESOURCES }
+    let tabs = [Tab { id: 1, space: 1 }, Tab { id: 2, space: 1 }]
+    let holds = [SleepReview {}]
+    let rows = Vec.new<Candidate>()
+    let batch = Sweep {}
+    let pending = Leave {}
+    let start = InspectEvent { kind: SLEEP_REQUEST, id: 2, current: 12, next: 123 }
+    let first = inspect(mut state, tabs, [], mut holds, mut batch, mut rows, mut pending, [], [], start)
+    assert first.probe == 2 && first.ticket == 123
+    let reply = InspectEvent { kind: SLEEP_REPORT, ticket: 122, id: 2, generation: 12, current: 12 }
+    assert inspect(mut state, tabs, [], mut holds, mut batch, mut rows, mut pending, [], [], reply).pause == 0
+    assert holds[0].ticket == 123
+    reply.ticket = 123
+    reply.current = 13
+    let stale = inspect(mut state, tabs, [], mut holds, mut batch, mut rows, mut pending, [], [], reply)
+    assert stale.pause == 0 && stale.remember == 0 && holds[0].id == 0
+    start.next = 130
+    start.current = 13
+    assert inspect(mut state, tabs, [], mut holds, mut batch, mut rows, mut pending, [], [], start).ticket == 130
+    reply.ticket = 130
+    reply.generation = 13
+    let valid = inspect(mut state, tabs, [], mut holds, mut batch, mut rows, mut pending, [], [], reply)
+    assert valid.pause == 2 && valid.remember == 1
+    assert inspect(mut state, tabs, [], mut holds, mut batch, mut rows, mut pending, [], [], reply).pause == 0
+}
+
+test "bulk, single and player requests cannot consume one another's replies" {
+    let state = Session { active: 1, panel: RESOURCES }
+    let tabs = [Tab { id: 1, space: 1 }, Tab { id: 2, space: 1 }, Tab { id: 3, space: 1 }, Tab { id: 4, space: 1 }]
+    let holds = [SleepReview { id: 2, ticket: 8, generation: 1, owner: 1, risk: PROBING, until_ns: 200 }]
+    let players = [PendingPlayer { id: 3, ticket: 9 }]
+    let rows = Vec.filled<Candidate>(4, Candidate {})
+    for i in 0..4 { rows[i] = Candidate { id: tabs[i].id, generation: 1 } }
+    let batch = Sweep {}
+    let pending = Leave {}
+    let start = InspectEvent { kind: SCAN_BEGIN, next: 15 }
+    let scan = inspect(mut state, tabs, players, mut holds, mut batch, mut rows, mut pending, [], [], start)
+    assert scan.probe == 4 && scan.ticket == 15
+    assert rows[1].choice == BLOCKED && rows[2].choice == BLOCKED
+    let report = InspectEvent { kind: SCAN_REPORT, id: 4, generation: 1, current: 1, ticket: 15 }
+    assert inspect(mut state, tabs, players, mut holds, mut batch, mut rows, mut pending, [], [], report).pause == 0
+    assert batch.phase == SCANNING
+    report.kind = SLEEP_REPORT
+    report.current = 2
+    let moved = inspect(mut state, tabs, players, mut holds, mut batch, mut rows, mut pending, [], [], report)
+    assert moved.pause == 0 && rows[3].choice == BLOCKED && batch.phase == CHOOSING
+    assert holds[0].ticket == 8
+}
+
+test "an outstanding leave owns its reply and preempts any release decision" {
+    let state = Session { active: 1, panel: RESOURCES }
+    let tabs = [Tab { id: 1, space: 1 }, Tab { id: 2, space: 1 }]
+    let holds = [SleepReview { id: 2, ticket: 8, generation: 1, owner: 1, risk: PROBING, until_ns: 50 }]
+    let rows = Vec.new<Candidate>()
+    let batch = Sweep { phase: CHOOSING, space: 1, owner: 1, series: 12 }
+    let pending = Leave {}
+    let page = [LeavePage { id: 1, generation: 5, ready: 1 }]
+    let start = InspectEvent { kind: LEAVE_CLOSE, id: 1, next: 21 }
+    let probe = inspect(mut state, tabs, [], mut holds, mut batch, mut rows, mut pending, page, page, start)
+    assert probe.probe == 1 && probe.ticket == 21 && holds[0].id == 0 && batch.phase == 0
+    let reply = InspectEvent { kind: SLEEP_REPORT, id: 2, ticket: 8, generation: 1, current: 1 }
+    assert inspect(mut state, tabs, [], mut holds, mut batch, mut rows, mut pending, page, page, reply).pause == 0
+    assert pending.ticket == 21
+    reply.id = 1
+    reply.ticket = 21
+    reply.generation = 5
+    reply.current = 5
+    reply.risk = 1
+    let held = inspect(mut state, tabs, [], mut holds, mut batch, mut rows, mut pending, page, page, reply)
+    assert held.review == 1 && held.run == 0 && pending.edits == 1
+    let expired = InspectEvent { kind: LEAVE_ACCEPT, ticket: pending.series, now_ns: pending.until_ns }
+    let stop = inspect(mut state, tabs, [], mut holds, mut batch, mut rows, mut pending, page, page, expired)
+    assert stop.cancelled == 1 && stop.run == 0 && pending.verb == 0
+}
+
+test "the resources buttons keep the ticket and cannot suspend a different tab or a new player" {
+    let state = Session { active: 1, panel: RESOURCES }
+    let tabs = [Tab { id: 1, space: 1 }, Tab { id: 2, space: 1 }]
+    let prompt = SleepReview { id: 2, ticket: 70, generation: 18, owner: 1, risk: 1, until_ns: 80, panel: RESOURCES }
+    let holds = [prompt]
+    let rows = Vec.new<Candidate>()
+    let batch = Sweep {}
+    let pending = Leave {}
+    let accept = InspectEvent { kind: ACCEPT_SLEEP, id: 2, current: 18, ticket: 69 }
+    assert inspect(mut state, tabs, [], mut holds, mut batch, mut rows, mut pending, [], [], accept).pause == 0
+    assert holds[0].id == 2
+    accept.ticket = 70
+    let opening = [PendingPlayer { id: 2, ticket: 71 }]
+    assert inspect(mut state, tabs, opening, mut holds, mut batch, mut rows, mut pending, [], [], accept).pause == 0
+    assert holds[0].id == 0
+    holds[0] = prompt
+    accept.kind = KEEP_AWAKE
+    assert inspect(mut state, tabs, [], mut holds, mut batch, mut rows, mut pending, [], [], accept).pause == 0
+    assert holds[0].id == 0
+    holds[0] = prompt
+    accept.kind = ACCEPT_SLEEP
+    assert inspect(mut state, tabs, [], mut holds, mut batch, mut rows, mut pending, [], [], accept).pause == 2
+    assert holds[0].id == 0
+}

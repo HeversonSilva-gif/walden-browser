@@ -1,0 +1,106 @@
+namespace walden
+
+priv fn pip_event(id: u32, ticket: u64) -> PlayerEvent {
+    PlayerEvent {
+        kind: PLAYER_CHOICE, now_ns: 50, ticket,
+        reply: DomainReply { id, live: 1, visible: 1, generation: 73, current_generation: 73 },
+        menu: DomainContext { id, chosen: MENU_PIP, video: 1 }
+    }
+}
+
+test "an old hit-test cannot open a menu on the wrong page or after a timeout" {
+    let state = Session { active: 1, last_id: 2 }
+    let tabs = [Tab { id: 1, space: 1 }, Tab { id: 2, space: 1 }]
+    let pending = [PendingPlayer {}]
+    let event = pip_event(1, 9)
+    event.kind = PLAYER_QUERY
+    assert player_event(mut state, mut tabs, mut pending, event).menu == 1
+    event.elapsed_ns = HIT_WINDOW_NS
+    assert player_event(mut state, mut tabs, mut pending, event).menu == 0
+    event.elapsed_ns = 1
+    state.active = 2
+    assert player_event(mut state, mut tabs, mut pending, event).menu == 0
+    event.reply.player = 1
+    assert player_event(mut state, mut tabs, mut pending, event).menu == 1
+    event.reply.current_generation = 74
+    assert player_event(mut state, mut tabs, mut pending, event).menu == 0
+}
+
+test "a player slot is reserved exactly once and the window opens only for its own receipt" {
+    let state = Session { active: 2, last_id: 2 }
+    let tabs = [Tab { id: 1, space: 1 }, Tab { id: 2, space: 1 }]
+    let held = [PendingPlayer {}, PendingPlayer {}]
+    let event = pip_event(2, 93)
+    assert player_event(mut state, mut tabs, mut held, event).choice.begin_pip == 1
+    assert player_event(mut state, mut tabs, mut held, event).occupied == 1
+    event.kind = PLAYER_ATTACH
+    event.compatible = 1
+    event.ticket = 88
+    assert player_event(mut state, mut tabs, mut held, event).player.open == 0
+    assert tabs[1].floating == 0 && pip_slots(tabs) == 25
+    state.presentation = 1
+    event.ticket = 93
+    let accept = player_event(mut state, mut tabs, mut held, event)
+    assert accept.player.open == 1 && accept.player.offset == 0 && accept.player.mask_title == 1
+    assert tabs[1].floating == 1 && tabs[1].suspendable == 0 && pip_slots(tabs) == 24
+    let twice = player_event(mut state, mut tabs, mut held, event)
+    assert twice.player.open == 0 && twice.player.revert == 0
+}
+
+test "the budget includes reserved slots in other workspaces" {
+    let state = Session { active: 25, last_id: 26 }
+    let tabs = slots(26)
+    for i in 0..24 {
+        tabs[i] = Tab { id: i.to_u32() + 1, space: 1, floating: 1 }
+    }
+    tabs[24] = Tab { id: 25, space: 1 }
+    tabs[25] = Tab { id: 26, space: 2 }
+    let held = [PendingPlayer {}, PendingPlayer {}]
+    let last = pip_event(25, 93)
+    assert player_event(mut state, mut tabs, mut held, last).choice.begin_pip == 1
+    state.active = 26
+    state.space = 2
+    let another = pip_event(26, 94)
+    assert player_event(mut state, mut tabs, mut held, another).choice.pip_full == 1
+    last.kind = PLAYER_ATTACH
+    assert player_event(mut state, mut tabs, mut held, last).player.missing == 1
+    assert player_event(mut state, mut tabs, mut held, another).choice.begin_pip == 1
+    another.kind = PLAYER_ATTACH
+    another.compatible = 1
+    let decision = player_event(mut state, mut tabs, mut held, another)
+    assert decision.player.offset == 24 && decision.player.open == 1
+    assert pip_slots(tabs) == 0 && tabs[25].floating == 1
+}
+
+test "a hidden renderer cannot silently convert a new document into a player" {
+    let state = Session { active: 1, last_id: 1 }
+    let tabs = [Tab { id: 1, space: 1 }]
+    let held = [PendingPlayer {}]
+    let event = pip_event(1, 5)
+    assert player_event(mut state, mut tabs, mut held, event).choice.begin_pip == 1
+    event.kind = PLAYER_ATTACH
+    event.compatible = 1
+    event.reply.current_generation = 81
+    let plan = player_event(mut state, mut tabs, mut held, event)
+    assert plan.player.revert == 1 && plan.player.open == 0
+    assert held[0].id == 0 && tabs[0].floating == 0
+}
+
+test "one wake retires a hung player and late success never detaches the view" {
+    let state = Session { active: 1, last_id: 1 }
+    let tabs = [Tab { id: 1, space: 1 }]
+    let held = [PendingPlayer {}]
+    let event = pip_event(1, 17)
+    assert player_event(mut state, mut tabs, mut held, event).choice.begin_pip == 1
+    let wake = WakePlan {}
+    player_deadlines(mut wake, state, tabs, mut held, 51)
+    assert wake.next_ns == DETACH_WINDOW_NS - 1 && wake.retire_players == 0
+    event.now_ns = held[0].until_ns
+    player_deadlines(mut wake, state, tabs, mut held, event.now_ns)
+    assert wake.retire_players == 1 && wake.player_notice == 1
+    assert held[0].expired == 1 && held[0].ticket == 17
+    event.kind = PLAYER_ATTACH
+    event.compatible = 1
+    let late = player_event(mut state, mut tabs, mut held, event)
+    assert late.player.revert == 1 && late.player.open == 0
+}

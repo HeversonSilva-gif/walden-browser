@@ -1,0 +1,197 @@
+namespace walden
+
+// Stable tab IDs, never global vector indices, are sent to the native menu.
+// PageUp and PageDown move inside a workspace, even with interleaved slots.
+priv const TAB_FIRST: u32 = 51
+priv const TAB_EARLIER: u32 = 52
+priv const TAB_LATER: u32 = 53
+priv const TAB_LAST: u32 = 54
+priv const TO_PERSONAL: u32 = 55
+priv const TO_WORK: u32 = 56
+priv const TO_STUDY: u32 = 57
+priv const TAB_NUMBER: u32 = 58
+
+@derive(Copy)
+priv struct TabPlace {
+    found: bool = false
+    first: u64 = 0
+    left: u64 = 0
+    index: u64 = 0
+    right: u64 = 0
+    last: u64 = 0
+    ordinal: u64 = 0
+    count: u64 = 0
+}
+
+priv fn tab_place(tabs: [Tab], space: u32, id: u32) -> TabPlace {
+    let place = TabPlace {}
+    for i in 0..tabs.len() {
+        let tab = tabs[i]
+        if tab.space != space || tab.id == 0 { continue }
+        if place.count == 0 { place.first = i }
+        if tab.id == id {
+            place.found = true
+            place.index = i
+            place.ordinal = place.count
+        } else if !place.found {
+            place.left = i
+        } else if place.count == place.ordinal + 1 {
+            place.right = i
+        }
+        place.last = i
+        place.count = place.count + 1
+    }
+    place
+}
+
+priv fn tab_by_number(tabs: [Tab], space: u32, number: u32) -> u32 {
+    if number == 0 || number > 9 { return 0 }
+    let seen: u64 = 0
+    let last: u32 = 0
+    for tab in tabs {
+        if tab.space != space || tab.id == 0 { continue }
+        seen = seen + 1
+        if number < 9 && seen == number.to_u64() { return tab.id }
+        last = tab.id
+    }
+    if number == 9 { last } else { 0 }
+}
+
+priv fn tab_destination(place: TabPlace, command: u32) -> u64 {
+    match command {
+        TAB_FIRST => place.first,
+        TAB_EARLIER if place.ordinal > 0 => place.left,
+        TAB_LATER if place.ordinal + 1 < place.count => place.right,
+        TAB_LAST => place.last,
+        _ => place.index,
+    }
+}
+
+// Rotate only the rows of the current workspace. The relative positions of
+// all foreign tabs and the selected/floating/sleeping flags stay untouched.
+priv fn move_within(mut tabs: [Tab], place: TabPlace, target: u64) -> u32 {
+    if target == place.index { return 0 }
+    let current = tabs[place.index]
+    let slot = place.index
+    if target < slot {
+        for offset in 1..(place.index - target + 1) {
+            let next = place.index - offset
+            if tabs[next].space != current.space { continue }
+            tabs[slot] = tabs[next]
+            slot = next
+        }
+    } else {
+        for next in (place.index + 1)..(target + 1) {
+            if tabs[next].space != current.space { continue }
+            tabs[slot] = tabs[next]
+            slot = next
+        }
+    }
+    tabs[slot] = current
+    1
+}
+
+priv fn move_to_space(mut state: Session, mut tabs: [Tab], place: TabPlace, space: u32) -> u32 {
+    if state.presentation != 0 || !library_space(space) || space == state.space { return 0 }
+    let tab = tabs[place.index]
+    let follow = tab.id == state.active
+    let selected = false
+    for item in mut tabs {
+        if item.space == space && item.selected != 0 {
+            selected = true
+            if follow { item.selected = 0 }
+        }
+    }
+    if follow && place.count > 1 {
+        let next = if place.ordinal + 1 < place.count { place.right } else { place.left }
+        tabs[next].selected = 1
+    }
+    // Moving a background tab leaves the destination's previous active page
+    // intact. An empty workspace can remember a suspended page without loading it.
+    tabs[place.index].space = space
+    tabs[place.index].selected = domain_flag(follow || !selected)
+    let moved = tab_place(tabs, space, tab.id)
+    fit_group(mut tabs, moved)
+    if follow {
+        state.space = space
+        state.grant = 0
+        state.panel = 0
+    }
+    capabilities(mut tabs, state.active)
+    1
+}
+
+priv fn arrange(mut state: Session, mut tabs: [Tab], action: DomainAction) -> DomainEffects {
+    let place = tab_place(tabs, state.space, action.arg)
+    if !place.found { return DomainEffects {} }
+    let before = state
+    if action.command >= TO_PERSONAL {
+        let destination = action.command - TO_PERSONAL + 1
+        let ok = move_to_space(mut state, mut tabs, place, destination)
+        return domain_effects(before, state, action, ok)
+    }
+    let group = order_group(tabs, place)
+    let ok = move_within(mut tabs, place, tab_destination(group, action.command))
+    let plan = domain_effects(before, state, action, ok)
+    if ok != 0 && action.arg == state.active {
+        reveal_tab(mut plan, action, tab_place(tabs, state.space, state.active).ordinal)
+    }
+    plan
+}
+
+priv fn order_menu(mut doc: Document, place: TabPlace, state: Session) {
+    if place.ordinal > 0 {
+        button(mut doc, TAB_EARLIER, "Mover para cima")
+        if place.ordinal > 1 { button(mut doc, TAB_FIRST, "Mover para o início") }
+    }
+    if place.ordinal + 1 < place.count {
+        button(mut doc, TAB_LATER, "Mover para baixo")
+        if place.ordinal + 2 < place.count { button(mut doc, TAB_LAST, "Mover para o fim") }
+    }
+    if state.presentation != 0 { return }
+    if state.space != 1 { button(mut doc, TO_PERSONAL, "Mover para Pessoal") }
+    if state.space != 2 { button(mut doc, TO_WORK, "Mover para Trabalho") }
+    if state.space != 3 { button(mut doc, TO_STUDY, "Mover para Estudos") }
+}
+
+priv fn tab_route(code: u32) -> u32 {
+    match code {
+        MENU_CLOSE => 2,
+        MENU_SLEEP => 12,
+        MENU_REOPEN => KEY_REOPEN,
+        MENU_RETURN => KEY_RETURN,
+        _ => 0,
+    }
+}
+
+// A native menu is modal. Build the choices and validate their destination
+// again in dispatch. The host only receives the literal labels and routes.
+@export("walden_menu_v5")
+pub fn browser_menu(state: Session, tabs: [Tab], recent: [ClosedTab], facts: DomainMenu,
+                    mut rows: [BoardRow], mut bytes: [u8]) -> BoardHeader {
+    let id = facts.tab_menu
+    if id == 0 { return menu_document(facts, mut rows, mut bytes) }
+    let place = tab_place(tabs, state.space, id)
+    if !place.found { return BoardHeader {} }
+    let tab = tabs[place.index]
+    let input = DomainMenu {
+        tab_menu: 1, live: facts.live, floating: tab.floating, suspendable: tab.suspendable,
+        can_reopen: domain_flag(recent_index(state, recent, 0) < recent.len())
+    }
+    let ids = [0u32, 0u32, 0u32]
+    let count = domain_menu(input, mut ids)
+    let doc = Document {
+        header: BoardHeader {},
+        rows: Vec.with_capacity<BoardRow>(10),
+        text: std.bytes.Bytes.with_capacity(256)
+    }
+    for i in 0..count {
+        if tab.pinned != 0 && (ids[i] == MENU_CLOSE || ids[i] == MENU_SLEEP) { continue }
+        button(mut doc, tab_route(ids[i]), menu_label(ids[i], false))
+    }
+    order_menu(mut doc, order_group(tabs, place), state)
+    if (tab.sleeping == 0 || tab.pinned != 0) && state.presentation == 0 && state.panel != LEAVE_PANEL {
+        button(mut doc, TAB_PIN, if tab.pinned != 0 { "Desafixar aba" } else { "Fixar aba" })
+    }
+    publish_doc(mut doc, mut rows, mut bytes)
+}

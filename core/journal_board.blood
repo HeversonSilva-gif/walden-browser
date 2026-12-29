@@ -1,0 +1,81 @@
+namespace walden
+
+priv fn journal_prompt(mut doc: Document, question: u32) {
+    let text = match question {
+        ENABLE_RECOVERY => "Ativar para todos os espaços? Os endereços podem conter dados pessoais no caminho. Guarde dados sensíveis fora desta alpha.",
+        IMPORT_RECOVERY => "Adicionar as abas de todos os espaços como sessões protegidas no perfil? Nenhuma página será aberta agora.",
+        DISCARD_RECOVERY => "Excluir a cópia da janela interrompida em todos os espaços? As sessões salvas serão mantidas.",
+        DISABLE_RECOVERY => "Parar a recuperação em todos os espaços e apagar a cópia em uso?",
+        _ => return,
+    }
+    let yes = match question {
+        ENABLE_RECOVERY => "Ativar recuperação",
+        IMPORT_RECOVERY => "Guardar as sessões",
+        DISCARD_RECOVERY => "Excluir a cópia",
+        _ => "Desativar e excluir",
+    }
+    paragraph(mut doc, text)
+    button(mut doc, CANCEL_RECOVERY, "Cancelar")
+    let label = store_label(mut doc, yes)
+    doc.rows.push(BoardRow { widget: 10, action: ACCEPT_RECOVERY, argument: question, label })
+}
+
+priv fn journal_totals(mut doc: Document, data: Journal) {
+    let count = data.pages
+    let spaces = data.groups
+    let omitted = data.omitted
+    let pages = if count == 1 { "1 aba" } else { "$count abas" }
+    let groups = if spaces == 1 { "1 espaço" } else { "$spaces espaços" }
+    caption(mut doc, "$pages · $groups")
+    if omitted != 0 {
+        paragraph(mut doc, "Endereços fora da cópia · $omitted")
+    }
+}
+
+priv fn journal_options(mut doc: Document, data: Journal) {
+    match data.mode {
+        JOURNAL_OFF => {
+            paragraph(mut doc, "Recuperação desativada. Ao ativar, o Walden guarda uma cópia local protegida das abas, a ordem e as fixadas. Ao sair normalmente, limpa essa cópia.")
+            paragraph(mut doc, "A cópia inclui até 256 endereços HTTP e HTTPS sem consulta ou fragmento. Não inclui formulários, vídeos nem rascunhos. Alterações dos últimos segundos podem se perder.")
+            button(mut doc, ENABLE_RECOVERY, "Configurar recuperação")
+        },
+        JOURNAL_LIVE => {
+            paragraph(mut doc, "A recuperação está ativa em todos os espaços. A cópia local protegida é atualizada quando as abas mudam.")
+            journal_totals(mut doc, data)
+            button(mut doc, DISABLE_RECOVERY, "Desativar recuperação")
+        },
+        JOURNAL_FOUND => {
+            paragraph(mut doc, "Há uma cópia de uma janela anterior. A gravação está pausada até você decidir o que fazer.")
+            journal_totals(mut doc, data)
+            button(mut doc, IMPORT_RECOVERY, "Importar como sessões")
+            button(mut doc, DISCARD_RECOVERY, "Descartar cópia anterior")
+        },
+        JOURNAL_ERROR => {
+            paragraph(mut doc, "A cópia não foi atualizada. Confira a pasta de dados ou reduza o número de abas antes de tentar novamente.")
+            button(mut doc, RETRY_RECOVERY, "Tentar novamente")
+            button(mut doc, DISABLE_RECOVERY, "Desativar recuperação")
+        },
+        JOURNAL_UNREADABLE => paragraph(mut doc, "A cópia anterior não pôde ser lida. O arquivo original foi preservado e a recuperação está pausada."),
+        _ => (),
+    }
+}
+
+priv fn journal_board(mut doc: Document, state: BoardState) {
+    let data = state.journal
+    if data.mode == 0 || state.presentation != 0 { return }
+    let start = doc.rows.len()
+    let urgent = data.mode >= JOURNAL_FOUND
+    if urgent {
+        caption(mut doc, "Recuperação após falhas")
+    } else {
+        let label = store_label(mut doc, "Recuperação após falhas")
+        doc.rows.push(BoardRow { widget: 14, label })
+    }
+    if data.question != 0 && data.space == state.space {
+        journal_prompt(mut doc, data.question)
+    } else {
+        journal_options(mut doc, data)
+    }
+    if !urgent { doc.rows[start].action = (doc.rows.len() - start - 1).to_u32() }
+    rule(mut doc)
+}

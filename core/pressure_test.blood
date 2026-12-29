@@ -1,0 +1,75 @@
+namespace walden
+
+test "a single operating system reading cannot start or sustain a pressure notice" {
+    let history = Vec.filled<MeterPoint>(5, MeterPoint {})
+    let sample = Usage { processes: 3, cpu: 1.0, total_mib: 10000, available_mib: 1000,
+        limit_mib: 20000, headroom_mib: 1100, stamp: 1 }
+    assert low_budgets(Usage {}) == 0
+    assert low_budgets(sample) == LOW_PHYSICAL
+    let n = record_usage(mut history, sample, 0)
+    assert sustained_pressure(history[0..n]) == 0
+    sample.headroom_mib = 900
+    n = record_usage(mut history, sample, 1000000000)
+    n = record_usage(mut history, sample, 1000000000)
+    assert summarize_usage(history[0..n]).pressure == LOW_PHYSICAL
+    n = record_usage(mut history, sample, 1000000000)
+    assert summarize_usage(history[0..n]).pressure == 3
+    sample.available_mib = 2000
+    n = record_usage(mut history, sample, 1000000000)
+    assert summarize_usage(history[0..n]).pressure == LOW_COMMIT
+    sample.cpu = -1.0
+    n = record_usage(mut history, sample, 1000000000)
+    assert n == 1 && summarize_usage(history[0..n]).pressure == 0
+    sample.partial = 1
+    assert record_usage(mut history, sample, 1000000000) == 0
+}
+
+test "the shorter idle review appears only under pressure and distinct selections stay distinct" {
+    let state = BoardState { space: 1, panel: RESOURCES }
+    let tasks = [
+        BoardTask { tab: Tab { id: 1, space: 1, suspendable: 1 }, site: 1, away: 76 },
+        BoardTask { tab: Tab { id: 2, space: 1, suspendable: 1 }, site: 1, away: 12 },
+        BoardTask { tab: Tab { id: 3, space: 2, suspendable: 1 }, site: 1, away: 15 },
+        BoardTask { tab: Tab { id: 4, space: 1, pinned: 1 }, site: 1, away: 46 }
+    ]
+    let rows = Vec.filled<BoardRow>(96, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(8192, 0)
+    for pressure in [0u32, 1u32] {
+        state.trend.pressure = pressure
+        let head = board(state, [], [], [], tasks, mut rows, mut bytes)
+        let hour = false
+        let short = false
+        let all = false
+        for i in 0..head.rows.to_u64() {
+            let r = panel_route(RESOURCES, rows[i], 0)
+            if r.code != SCAN_BEGIN { continue }
+            if r.arg == 60 { hour = true }
+            else if r.arg == 5 { short = true }
+            else if r.arg == 0 { all = true }
+            else { assert false }
+        }
+        assert hour && all && short == (pressure != 0)
+    }
+}
+
+test "a filtered scan rechecks ages and eligibility before issuing a first probe" {
+    let state = Session { active: 1, panel: RESOURCES }
+    let tabs = [Tab { id: 1, space: 1 }, Tab { id: 2, space: 1 },
+        Tab { id: 3, space: 1, pinned: 1 }, Tab { id: 4, space: 1, floating: 1 },
+        Tab { id: 5, space: 1 }, Tab { id: 6, space: 2 }]
+    let rows = Vec.filled<Candidate>(6, Candidate {})
+    for i in 0..rows.len() { rows[i] = Candidate { id: tabs[i].id, away: 15, generation: 10 + i } }
+    rows[1].away = 14
+    let batch = Sweep {}
+    let ask = InspectEvent { kind: SCAN_BEGIN, id: 10, next: 10 }
+    assert inspect_tabs(state, tabs, mut batch, mut rows, ask).probe == 0 && batch.phase == 0
+    ask.id = 15
+    let first = inspect_tabs(state, tabs, mut batch, mut rows, ask)
+    assert first.probe == 5 && first.pause == 0
+    for i in 0..rows.len() {
+        if i != 4 { assert rows[i].id == 0 }
+    }
+    let reply = InspectEvent { kind: SCAN_REPORT, ticket: 10, id: 5, generation: 14, risk: 2 }
+    assert inspect_tabs(state, tabs, mut batch, mut rows, reply).pause == 0
+    assert rows[4].choice == BLOCKED && batch.phase == CHOOSING
+}

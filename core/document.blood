@@ -1,0 +1,141 @@
+namespace walden
+
+// A notice belongs to one native WebView. Its tab id can survive suspension,
+// while the instance of the renderer changes. A single wake drains the flags
+// gathered since the previous UI pass, regardless of callback order.
+@repr(C) @derive(Copy)
+pub struct WebNews {
+    location: u32 = 0
+    started: u32 = 0
+    status: u32 = 0
+    history: u32 = 0
+    title: u32 = 0
+    favicon: u32 = 0
+    blocked: u32 = 0
+    crashed: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct WebSnapshot {
+    posted: u64
+    current: u64
+    generation: u64 = 0
+    tab: u32 = 0
+    changed: u32 = 0
+    complete: u32 = 0
+    ready: u32 = 0
+    resume: u32 = 0
+    different_page: u32 = 0
+    floating: u32 = 0
+    have_icon: u32 = 0
+    opaque: u32 = 0
+    unpublished: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct WebUpdate {
+    signal: TimingSignal = TimingSignal {}
+    ready_generation: u64 = 0
+    consume: u8 = 0
+    close_video: u8 = 0
+    url: u8 = 0
+    title: u8 = 0
+    history: u8 = 0
+    load: u8 = 0
+    seek: u8 = 0
+    forget_resume: u8 = 0
+    forget_icon: u8 = 0
+    read_icon: u8 = 0
+    read_blocks: u8 = 0
+    reset_position: u8 = 0
+    journal: u8 = 0
+}
+
+priv fn web_flag(condition: bool) -> u8 {
+    if condition { 1 } else { 0 }
+}
+
+// The deadline recorder consumes the same document event as the shell.
+// A title or favicon alone never completes an open or a switch.
+priv fn observed_web(view: WebSnapshot, input: WebUpdate) -> WebUpdate {
+    let plan = input
+    let observed = plan.load != 0 || plan.signal.failed != 0 || plan.signal.blank != 0
+    if observed {
+        plan.signal.kind = TIME_DOCUMENT
+        plan.signal.id = view.tab
+        plan.signal.generation = view.generation
+    }
+    if plan.signal.ready != 0 && plan.signal.blank == 0 {
+        plan.ready_generation = view.generation
+    }
+    plan.journal = web_flag(plan.url != 0 || plan.signal.blank != 0)
+    if plan.url != 0 && view.changed != 0 {
+        plan.reset_position = 1
+        plan.forget_icon = 1
+    }
+    plan
+}
+
+priv fn web_progress(mut plan: WebUpdate, view: WebSnapshot, navigating: bool) {
+    plan.load = 1
+    if view.complete == 0 { return }
+    plan.signal.ready = 1
+    // Coalesced Started and Complete belong to the new document. A
+    // provisional redirect must neither discard nor consume a saved seek.
+    if navigating || view.ready == 0 {
+        if view.resume != 0 {
+            plan.seek = web_flag(view.different_page == 0)
+            plan.forget_resume = web_flag(view.different_page != 0)
+        }
+        plan.title = 1
+        plan.url = 1
+        plan.history = 1
+        plan.read_blocks = 1
+    }
+}
+
+@export("walden_web_update_v5")
+pub fn web_update(view: WebSnapshot, news: WebNews) -> WebUpdate {
+    if view.posted == 0 || view.current != view.posted { return WebUpdate {} }
+    let plan = WebUpdate { consume: 1 }
+    if news.crashed != 0 {
+        plan.signal.failed = 1
+        plan.signal.revoke = 1
+        return observed_web(view, plan)
+    }
+    let navigating = news.started != 0 || news.location != 0 || (news.history != 0 && view.changed != 0)
+    let progress = navigating || news.status != 0
+    plan.signal.revoke = web_flag(navigating)
+    plan.read_blocks = web_flag(news.blocked != 0)
+    // Servo can finish before publishing a URL. Preserve the requested
+    // identity until the first real location arrives, including a blank.
+    if view.unpublished != 0 {
+        plan.load = web_flag(progress)
+        return observed_web(view, plan)
+    }
+    plan.close_video = web_flag(navigating && view.floating != 0)
+    plan.history = web_flag(navigating || news.history != 0)
+    plan.url = plan.history
+    plan.title = web_flag(navigating || news.title != 0)
+    plan.forget_icon = web_flag(navigating)
+    if navigating { plan.read_blocks = 1 }
+    if progress { web_progress(mut plan, view, navigating) }
+    if view.opaque != 0 {
+        plan.title = 0
+        if view.complete != 0 && (plan.url != 0 || news.status != 0) {
+            plan.signal.blank = 1
+            plan.signal.revoke = 1
+            plan.history = 1
+            plan.forget_icon = 1
+            plan.forget_resume = 1
+            plan.seek = 0
+        }
+        plan.url = 0
+    } else {
+        let missing = view.have_icon == 0 || navigating
+        plan.read_icon = web_flag(news.favicon != 0 || (missing && plan.load != 0))
+        // Do not resurrect a previous title while a new location is loading.
+        if view.changed != 0 && view.complete == 0 && news.title == 0 { plan.title = 0 }
+    }
+    observed_web(view, plan)
+}

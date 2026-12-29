@@ -1,0 +1,111 @@
+namespace walden
+
+// One callback channel for the same DOM probe. The ticket, not the current
+// panel, determines its owner. The host attests the live page generation.
+@repr(C) @derive(Copy)
+pub struct InspectEvent {
+    kind: u32
+    id: u32 = 0
+    risk: u32 = 0
+    drafts: u32 = 0
+    generation: u64 = 0
+    current: u64 = 0
+    ticket: u64 = 0
+    next: u64 = 0
+    now_ns: u64 = 0
+}
+
+// Probe and pause are tab IDs, not booleans. A sweep can pause one page
+// and request the next page in the same native event.
+@repr(C) @derive(Copy)
+pub struct InspectStep {
+    probe: u32 = 0
+    pause: u32 = 0
+    remember: u32 = 0
+    resources: u32 = 0
+    ticket: u64 = 0
+    run: u32 = 0
+    target: u32 = 0
+    review: u32 = 0
+    cancelled: u32 = 0
+    protected_tab: u32 = 0
+}
+
+priv fn pending_player(players: [PendingPlayer], id: u32) -> bool {
+    for player in players {
+        if player.id == id { return true }
+    }
+    false
+}
+
+priv fn reserve_candidates(mut rows: [Candidate], players: [PendingPlayer], reviews: [SleepReview]) {
+    let sorted = ordered_reviews(reviews)
+    for item in mut rows {
+        if item.id != 0 && (!sorted || pending_player(players, item.id) || review_at(reviews, item.id) < reviews.len()) {
+            item.generation = 0
+        }
+    }
+}
+
+// Native callers report a single inspection result. They cannot choose
+// whether a result is a close confirmation, a single or a bulk suspension.
+priv fn classify_reply(mut ask: InspectEvent, pending: Leave, batch: Sweep, players: [PendingPlayer]) -> bool {
+    if ask.ticket == 0 { return false }
+    if ask.current == 0 || ask.generation != ask.current || pending_player(players, ask.id) {
+        ask.risk = UNVERIFIED
+    }
+    if ask.ticket == pending.ticket {
+        ask.kind = LEAVE_REPLY
+    } else if ask.ticket == batch.ticket {
+        ask.kind = SCAN_REPORT
+    }
+    true
+}
+
+@export("walden_inspect_v2")
+pub fn inspect(mut state: Session, tabs: [Tab], players: [PendingPlayer], mut reviews: [SleepReview],
+               mut batch: Sweep, mut rows: [Candidate], mut pending: Leave,
+               original: [LeavePage], current: [LeavePage], input: InspectEvent) -> InspectStep {
+    let ask = input
+    if ask.kind == SCAN_REPORT || ask.kind == LEAVE_REPLY { return InspectStep {} }
+    if ask.kind == SLEEP_REPORT && !classify_reply(mut ask, pending, batch, players) {
+        return InspectStep {}
+    }
+    if ask.kind >= LEAVE_CANCEL && ask.kind <= LEAVE_TICK {
+        let step = leave(mut state, mut pending, original, current, ask)
+        if pending.verb != 0 {
+            batch = Sweep {}
+            for row in mut reviews { row = SleepReview {} }
+            if step.probe != 0 { step.ticket = pending.ticket }
+        }
+        return step
+    }
+    if pending.verb != 0 { return InspectStep {} }
+    if ask.kind >= SCAN_BEGIN && ask.kind <= SCAN_TIMEOUT {
+        if ask.kind == SCAN_BEGIN && batch.phase == 0 && ask.ticket == 0 {
+            reserve_candidates(mut rows, players, reviews)
+        }
+        let step = inspect_tabs(state, tabs, mut batch, mut rows, ask)
+        if step.probe != 0 { step.ticket = batch.ticket }
+        if step.pause != 0 { step.remember = 1 }
+        return step
+    }
+    // A panel choice is bound to the inspected document, never just the tab.
+    if ask.kind == KEEP_AWAKE { ask.kind = SLEEP_KEEP }
+    if ask.kind == ACCEPT_SLEEP { ask.kind = SLEEP_CONSENT }
+    if ask.kind == SLEEP_REQUEST {
+        batch = Sweep {}
+        ask.ticket = ask.next
+    }
+    ask.generation = ask.current
+    if ask.kind == SLEEP_CONSENT && pending_player(players, ask.id) { ask.kind = SLEEP_KEEP }
+    let result = sleep_event(state, tabs, mut reviews, ask)
+    let step = InspectStep { remember: result.remember }
+    if result.probe != 0 {
+        step.probe = ask.id
+        step.ticket = ask.ticket
+    }
+    if result.pause != 0 { step.pause = ask.id }
+    if result.review != 0 && state.panel != RESOURCES { step.resources = 1 }
+    step
+}

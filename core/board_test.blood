@@ -1,0 +1,227 @@
+namespace walden
+
+priv fn board(state: BoardState, version: [u8], report: [u8], next: [u8], tasks: [BoardTask], mut rows: [BoardRow], mut text: [u8]) -> BoardHeader {
+    build_board(state, version, report, next, tasks, mut rows, mut text).head
+}
+
+test "board loans publish exact requirements without changing either short output" {
+    let state = BoardState { panel: 8, space: 1 }
+    let tasks = Vec.filled<BoardTask>(150, BoardTask { tab: Tab { id: 1, space: 1, suspendable: 1 }, site: 1 })
+    let small = Vec.filled<BoardRow>(2, BoardRow { widget: 55 })
+    let sentinel = Vec.filled<u8>(3, 45)
+    let need = publish_board(state, [], [], [], mut tasks, [], [], mut small, mut sentinel)
+    assert need.head.bytes == 0 && need.head.rows == 0
+    assert need.needed_rows > tasks.len() && need.needed_bytes > sentinel.len()
+    assert small[1].widget == 55 && sentinel[1] == 45
+    let rows = Vec.filled<BoardRow>(need.needed_rows, BoardRow { widget: 0 })
+    let text = Vec.filled<u8>(need.needed_bytes, 0)
+    let doc = publish_board(state, [], [], [], mut tasks, [], [], mut rows, mut text)
+    assert doc.head.bytes.to_u64() == need.needed_bytes && doc.head.rows.to_u64() == need.needed_rows
+    let invalid = publish_board(BoardState { panel: 0 }, [], [], [], mut tasks, [], [], mut small, mut sentinel)
+    assert invalid.needed_rows == 0 && invalid.needed_bytes == 0
+}
+
+test "panels initialize a bounded, readable document for every mode" {
+    let rows = Vec.filled<BoardRow>(40, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(8192, 0)
+    let version = std.bytes.of_str("0.2.5")
+    let current = std.bytes.of_str("current")
+    let empty = Vec.new<u8>()
+    let tasks = Vec.new<BoardTask>()
+    for i in 1..11 {
+        let state = BoardState { panel: i.to_u32(), space: 2, active: 1, update: UpdateInput { event: 0, installed: 1 } }
+        let header = board(state, version, current, empty, tasks, mut rows, mut bytes)
+        assert header.rows > 0 && header.rows < 40
+        assert header.bytes > 0 && header.bytes < 8192
+        assert header.title.size > 0 && header.icon.size > 0
+        for j in 0..header.rows.to_u64() {
+            assert rows[j].widget >= 1 && rows[j].widget <= 15
+            assert rows[j].label.start + rows[j].label.size <= header.bytes
+        }
+    }
+    let small = Vec.filled<u8>(2, 45)
+    let state = BoardState { panel: 7 }
+    assert board(state, version, current, empty, tasks, mut rows, mut small).rows == 0
+    assert small[0] == 45
+    let short = Vec.filled<BoardRow>(1, BoardRow { widget: 55 })
+    assert board(state, version, current, empty, tasks, mut short, mut bytes).rows == 0
+    assert short[0].widget == 55
+}
+
+test "restart requires confirmation, presentation hides the private conversation" {
+    let rows = Vec.filled<BoardRow>(40, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(8192, 0)
+    let empty = Vec.new<u8>()
+    let tasks = Vec.new<BoardTask>()
+    let ready = std.bytes.of_str("ready")
+    let next = std.bytes.of_str("0.2.6")
+    for stage in 0..5 {
+        let state = BoardState { panel: 10, has_report: 1, update: UpdateInput {
+            event: 0, installed: domain_flag(stage != 0), busy: domain_flag(stage == 1),
+            ready: domain_flag(stage >= 3), confirmed: domain_flag(stage == 4)
+        } }
+        let plan = board(state, empty, ready, next, tasks, mut rows, mut bytes)
+        let restart = false
+        for j in 0..plan.rows.to_u64() {
+            if rows[j].action == 37 { restart = true }
+        }
+        assert restart == (stage == 4)
+    }
+    let private = BoardState { panel: 2, presentation: 1, selection: 2, answer: 1 }
+    let info = board(private, empty, empty, empty, tasks, mut rows, mut bytes)
+    assert info.rows == 1 && rows[0].widget == 2
+}
+
+priv fn read_label(bytes: [u8], label: BoardText) -> str {
+    std.bytes.to_str(bytes[label.start.to_u64()..(label.start + label.size).to_u64()]) ?? ""
+}
+
+test "menu carries the correct UTF-8 labels for presentation and pending updates" {
+    let rows = Vec.filled<BoardRow>(24, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(2048, 0)
+    let empty = Vec.new<u8>()
+    let tasks = Vec.new<BoardTask>()
+    let state = BoardState { panel: 7, presentation: 1, update: UpdateInput { event: 0, ready: 1 } }
+    let header = board(state, empty, empty, empty, tasks, mut rows, mut bytes)
+    assert header.rows == 14
+    assert read_label(bytes, header.title) == "Menu"
+    assert read_label(bytes, rows[3].label) == "Atualização pronta"
+    assert read_label(bytes, rows[5].label) == "Sair da apresentação"
+    assert rows[3].action == 7 && rows[3].argument == 10 && rows[5].action == 9
+}
+
+test "metrics distinguish unavailable, initial, partial and stable readings" {
+    assert cpu_label(-1.0, false) == "Medindo…"
+    assert cpu_label(-1.0, true) == "—"
+    assert cpu_label(0.0, false) == "0,00%"
+    assert cpu_label(1.0251, false) == "1,03%"
+    assert cpu_label(12.125, false) == "12,12%"
+    assert cpu_label(12.375, false) == "12,38%"
+    assert cpu_label(99.999, false) == "100,00%"
+    assert memory_label(std.u64.MAX, true) == "—"
+    assert memory_label(0, false) == "< 1 MiB"
+    assert memory_label(1023, true) == "1023 MiB"
+    assert memory_label(1536, true) == "1,50 GiB"
+    assert memory_label(1536, false) == "1536 MiB"
+}
+
+test "task rows target actual pages while counts include the home tab and other spaces" {
+    let tasks = [
+        BoardTask { tab: Tab { id: 1, space: 1, suspendable: 1 } },
+        BoardTask { tab: Tab { id: 2, space: 1, floating: 1 }, site: 1 },
+        BoardTask { tab: Tab { id: 5, space: 3, sleeping: 1 }, site: 1 },
+        BoardTask { tab: Tab { id: 6, space: 3, suspendable: 1 }, site: 1 },
+        BoardTask { tab: Tab { id: 10, space: 1 }, site: 1 }
+    ]
+    let rows = Vec.filled<BoardRow>(24, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(2048, 0)
+    let empty = Vec.new<u8>()
+    let state = BoardState { panel: 8, usage: Usage { processes: 1, partial: 1 } }
+    let header = board(state, empty, empty, empty, tasks, mut rows, mut bytes)
+    assert header.rows == 14
+    assert read_label(bytes, rows[1].other) == "—"
+    assert read_label(bytes, rows[3].label) == "1 processo  ·  5 abas  ·  PiP 1/25"
+    assert rows[4].widget == 14 && rows[4].action == 3
+    assert rows[9].widget == 2
+    assert rows[10].action == 2 && read_label(bytes, rows[10].label) == "PiP"
+    assert rows[11].action == 5 && read_label(bytes, rows[11].label) == "Suspensa"
+    assert rows[12].action == 6 && rows[12].style == 1
+    assert rows[13].action == 10 && rows[13].style == 0
+}
+
+test "the library batch preserves space, tab order, newest notes, timestamps and native indices" {
+    let items = [
+        BoardEntry { kind: 9, space: 1, index: 3 },
+        BoardEntry { kind: 9, space: 1, index: 8 },
+        BoardEntry { kind: 4, space: 2, index: 2 },
+        BoardEntry { kind: 1, space: 1, index: 5, linked: 1, seconds: 7205 },
+        BoardEntry { kind: 1, space: 1, index: 7 },
+        BoardEntry { kind: 4, space: 1, index: 9 },
+        BoardEntry { kind: 4, space: 1, index: 13 },
+        BoardEntry { kind: 5, space: 1, index: 10, pages: 3 }
+    ]
+    let rows = Vec.filled<BoardRow>(14, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(512, 0)
+    let state = Session { panel: 9, space: 1 }
+    let metadata = [
+        BoardEntry { kind: 9, space: 1, index: 3, linked: 0, end: 0 },
+        BoardEntry { kind: 9, space: 1, index: 8, linked: 0, end: 0 },
+        BoardEntry { kind: 4, space: 2, index: 2, linked: 0, end: 0 },
+        BoardEntry { kind: 1, space: 1, index: 5, linked: 1, end: 0 },
+        BoardEntry { kind: 1, space: 1, index: 7, linked: 0, end: 0 },
+        BoardEntry { kind: 4, space: 1, index: 13, linked: 0, end: 0 }
+    ]
+    assert board_search(state, [], metadata, [], [], mut rows, mut bytes).rows == 8
+    assert rows[1].action == 3 && rows[2].action == 8 && rows[2].style == 9
+    assert rows[4].action == 7 && rows[4].style == 0
+    assert rows[5].action == 5 && rows[5].style == 1
+    assert rows[7].action == 13 && rows[7].style == 4
+    state.panel = 1
+    assert board_items(state, items, mut rows, mut bytes).rows == 4
+    assert rows[0].action == 7 && rows[1].icon.size == 0
+    assert rows[1].widget == 20 && rows[1].action == 7
+    assert read_label(bytes, rows[3].icon) == "Retomar em 2:00:05"
+    state.panel = 5
+    assert board_items(state, items, mut rows, mut bytes).rows == 1
+    assert rows[0].action == 10 && read_label(bytes, rows[0].label) == "  ·  3"
+    state.presentation = 1
+    assert board_items(state, items, mut rows, mut bytes).rows == 0
+    assert reading_time(0) == "0:00" && reading_time(134) == "2:14"
+    assert reading_time(3599) == "59:59" && reading_time(3600) == "1:00:00"
+}
+
+test "empty and unmatched collections have distinct messages and incomplete buffers are rejected" {
+    let empty = Vec.new<BoardEntry>()
+    let rows = Vec.filled<BoardRow>(5, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(512, 0)
+    let state = Session { panel: 4, space: 2 }
+    assert board_search(state, [], empty, [], [], mut rows, mut bytes).rows == 1
+    assert read_label(bytes, rows[0].label) == "Use Ctrl+D em uma página para guardá-la."
+    assert board_search(state, std.bytes.of_str("inexistente"), empty, [], [], mut rows, mut bytes).rows == 1
+    assert read_label(bytes, rows[0].label) == "Nenhum resultado neste espaço."
+    let small = Vec.filled<u8>(2, 72)
+    assert board_search(state, [], empty, [], [], mut rows, mut small).rows == 0
+    assert small[0] == 72
+}
+
+test "a crashed background page has no live suspend button or consent controls" {
+    let tasks = [BoardTask { tab: Tab { id: 3, space: 1, suspendable: 1 }, site: 2, risk: 1 }]
+    let state = BoardState { panel: RESOURCES, space: 1 }
+    let rows = Vec.filled<BoardRow>(64, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(4096, 0)
+    let head = board(state, [], [], [], tasks, mut rows, mut bytes)
+    let found = false
+    for i in 0..head.rows.to_u64() {
+        assert rows[i].widget != 19
+        if rows[i].widget == 15 && rows[i].action == 3 {
+            assert rows[i].style == 0
+            found = true
+        }
+    }
+    assert found
+}
+
+test "resource tasks join by tab ID, block invalid holds and erase old decisions on every call" {
+    let tasks = [
+        BoardTask { tab: Tab { id: 40, space: 1 }, site: 1 },
+        BoardTask { tab: Tab { id: 3, space: 1 }, site: 1 },
+        BoardTask { tab: Tab { id: 22, space: 2 }, site: 1 }
+    ]
+    let holds = [SleepReview { id: 3, risk: 7 }, SleepReview { id: 40, risk: 1 }]
+    let scan = [Candidate { id: 3, choice: INCLUDED }, Candidate { id: 3, choice: BLOCKED, risk: 4 }]
+    assert resource_tasks(0, mut tasks, holds, scan)
+    assert tasks[0].risk == 1 && tasks[1].risk == 7 && tasks[2].risk == 0
+    assert tasks[1].choice == 0
+    assert resource_tasks(CHOOSING, mut tasks, holds, scan)
+    assert tasks[0].choice == 0 && tasks[0].risk == 0
+    assert tasks[1].choice == BLOCKED && tasks[1].risk == 4 && tasks[2].choice == 0
+    assert resource_tasks(0, mut tasks, [], [])
+    assert tasks[1].choice == 0 && tasks[1].risk == 0
+    let broken = [holds[1], holds[0]]
+    assert !resource_tasks(0, mut tasks, broken, [])
+    let candidates = [Candidate { id: 10, generation: 2 }, Candidate { id: 40, generation: 4 }]
+    reserve_candidates(mut candidates, [], holds)
+    assert candidates[0].generation == 2 && candidates[1].generation == 0
+    reserve_candidates(mut candidates, [], broken)
+    assert candidates[0].generation == 0
+}

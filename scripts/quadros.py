@@ -1,4 +1,4 @@
-"""Bound software video uploads to one per player between paints.
+"""Bound video uploads and keep hidden or closed views from accumulating frames.
 
 These replacements target only the pinned Servo 0.9.0 sources (MPL-2.0).
 The compositor replies after servicing a surface. A hidden surface does not
@@ -23,8 +23,20 @@ API_PATCH = {"lib.rs": [
 ]}
 
 PAINT_PATCH = {"painter.rs": [
+    ("        transaction.generate_frame(0, true /* present */, false /* tracked */, reason);",
+     """        // Walden does not call paint() on hidden surfaces. Publishing a new
+        // scene for every background DOM change would queue unread documents.
+        // Keep the scene updates. Showing a view rebuilds the root and requests
+        // one frame with the current content, including floating video.
+        if reason == RenderReasons::SCENE &&
+            !self.webview_renderers.is_empty() &&
+            self.webview_renderers.values().all(|view| view.hidden())
+        {
+            return;
+        }
+        transaction.generate_frame(0, true /* present */, false /* tracked */, reason);"""),
     ("use servo_base::generic_channel::{GenericReceiver, GenericSharedMemory};",
-     "use servo_base::generic_channel::{GenericCallback, GenericReceiver, GenericSharedMemory};"),
+     "use servo_base::generic_channel::{GenericCallback, GenericSharedMemory};"),
     ("    animation_image_cache: FxHashMap<ImageKey, Arc<Vec<u8>>>,",
      """    animation_image_cache: FxHashMap<ImageKey, Arc<Vec<u8>>>,
     video_replies: FxHashMap<ImageKey, GenericCallback<ImageKey>>,"""),
@@ -60,6 +72,127 @@ PAINT_PATCH = {"painter.rs": [
 
     pub(crate) fn delay_new_frames_for_canvas"""),
 ]}
+
+# The renderer owns the primary callback. Carry one shared block through it
+# instead of handing two child-created receivers to the renderer. On Windows
+# a fragmented write to a moved receiver can outlive its originating tab.
+API_PATCH["Cargo.toml"] = [
+    ("[dependencies.raw-window-handle]",
+     """[dependencies.postcard]
+version = "=1.2.0"
+default-features = false
+features = ["use-std"]
+
+[dependencies.raw-window-handle]"""),
+]
+
+OLD_TRANSFER = """        let (display_list_data_sender, display_list_data_receiver) =
+            generic_channel::channel().unwrap();
+        let (display_list_info_sender, display_list_info_receiver) =
+            generic_channel::channel().unwrap();
+        if let Err(e) = self.0.send(PaintMessage::SendDisplayList {
+            webview_id,
+            display_list_descriptor,
+            display_list_info_receiver,
+            display_list_data_receiver,
+        }) {
+            warn!("Error sending display list: {}", e);
+        }
+
+        if let Err(error) = display_list_info_sender.send(display_list_info.clone()) {
+            warn!("Error sending display list info: {error}. Not sending the rest");
+            return;
+        }
+        let display_list_data = SerializableDisplayListPayload {
+            items_data: display_list_data.items_data,
+            spatial_tree: display_list_data.spatial_tree,
+        };
+
+        if let Err(error) = display_list_data_sender.send(display_list_data) {
+            warn!("Error sending display list: {error}");
+        }"""
+
+SHARED_TRANSFER = """        let payload = SerializableDisplayListPayload {
+            items_data: display_list_data.items_data,
+            spatial_tree: display_list_data.spatial_tree,
+        };
+        let Ok(bytes) = postcard::to_allocvec(&(display_list_info, payload)) else {
+            return warn!("Could not encode display list");
+        };
+        if let Err(error) = self.0.send(PaintMessage::SendDisplayList {
+            webview_id,
+            display_list_descriptor,
+            display_list: DisplayListBuffer(GenericSharedMemory::from_vec(bytes)),
+        }) {
+            warn!("Error sending display list: {error}");
+        }"""
+
+BUFFER = """/// Metadata and drawing commands held outside the main IPC message.
+#[derive(Serialize, Deserialize)]
+pub struct DisplayListBuffer(GenericSharedMemory);
+
+impl DisplayListBuffer {
+    /// Decode a local snapshot. An abandoned message needs no further reads.
+    pub fn decode(self) -> Option<(PaintDisplayListInfo, SerializableDisplayListPayload)> {
+        let bytes = self.0.into_arc_vec();
+        let (list, trailing) = postcard::take_from_bytes(&bytes).ok()?;
+        trailing.is_empty().then_some(list)
+    }
+}
+
+"""
+
+API_PATCH["lib.rs"].extend([
+    ("GenericCallback, GenericReceiver, GenericSender,", "GenericCallback, GenericSender,"),
+    ("""        /// A [`GenericReceiver`] used to send the [`PaintDisplayListInfo`].
+        display_list_info_receiver: GenericReceiver<PaintDisplayListInfo>,
+        /// A [`GenericReceiver`] used to send the serialized  version of `DisplayListPayload.
+        display_list_data_receiver: GenericReceiver<SerializableDisplayListPayload>,""",
+     """        /// One independently owned block for this update.
+        display_list: DisplayListBuffer,"""),
+    ("/// A serializable version of `DisplayListPayload`.",
+     BUFFER + "/// A serializable version of `DisplayListPayload`."),
+    ("""    /// We send the `PaintDisplayListInfo` and `DisplayListPayload` separately to not overwhelm
+    /// the ipc_channel (see <https://github.com/servo/servo/pull/36484>)""",
+     """    /// Keep the payload off the main IPC channel (servo/servo#36484).
+    /// Only its shared memory reference travels with the descriptor."""),
+    (OLD_TRANSFER, SHARED_TRANSFER),
+])
+
+PAINT_PATCH["paint.rs"] = [
+    ("""                display_list_info_receiver,
+                display_list_data_receiver,
+            } => {
+                if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
+                    painter.handle_new_display_list(
+                        webview_id,
+                        display_list_descriptor,
+                        display_list_info_receiver,
+                        display_list_data_receiver,
+                    );""",
+     """                display_list,
+            } => {
+                if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
+                    let Some((info, data)) = display_list.decode() else {
+                        return warn!("Could not decode display list");
+                    };
+                    painter.handle_new_display_list(webview_id, display_list_descriptor, info, data);"""),
+]
+
+PAINT_PATCH["painter.rs"].append((
+    """        display_list_info_receiver: GenericReceiver<PaintDisplayListInfo>,
+        display_list_data_receiver: GenericReceiver<SerializableDisplayListPayload>,
+    ) {
+        let Ok(display_list_info) = display_list_info_receiver.recv() else {
+            return log::error!("Could not receive display list info");
+        };
+        let Ok(display_list_data) = display_list_data_receiver.recv() else {
+            return log::error!("Could not receive display list data");
+        };""",
+    """        display_list_info: PaintDisplayListInfo,
+        display_list_data: SerializableDisplayListPayload,
+    ) {""",
+))
 
 GATE = Path(__file__).with_name("frame_gate.rs").read_text(encoding="utf-8")
 RENDERER = "dom/html/embedded_content/media_elements/media_frame_renderer.rs"

@@ -1,0 +1,186 @@
+namespace walden
+
+// Layout units are egui points. Only the native window converts to device pixels.
+@repr(C) @derive(Copy)
+pub struct VisualRect {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    w: f32 = 0.0
+    h: f32 = 0.0
+}
+
+priv fn visual_rect(x: f32, y: f32, w: f32, h: f32) -> VisualRect {
+    VisualRect { x, y, w: if w > 0.0 { w } else { 0.0 }, h: if h > 0.0 { h } else { 0.0 } }
+}
+
+// One pending editor per shell. An acknowledged address keeps its
+// text session until native focus leaves it, without selecting it twice.
+@repr(C) @derive(Copy)
+pub struct Editor {
+    target: u32 = 0
+    address: u32 = 0
+}
+
+priv const ADDRESS_EDITOR: u32 = 1
+priv const HOME_EDITOR: u32 = 2
+priv const NOTE_EDITOR: u32 = 3
+priv const SEARCH_EDITOR: u32 = 4
+
+priv fn panel_editor(panel: u32) -> u32 {
+    match panel {
+        1 => NOTE_EDITOR,
+        4 | 9 | LOCATE_PANEL => SEARCH_EDITOR,
+        _ => 0,
+    }
+}
+
+@repr(C)
+pub struct VisualInput {
+    width: f32
+    height: f32
+    home: u32 = 0
+    floating: u32 = 0
+    failed: u32 = 0
+    loading: u32 = 0
+    has_message: u32 = 0
+    back: u32 = 0
+    forward: u32 = 0
+    favorite: u32 = 0
+    has_blocks: u32 = 0
+    local_video: u32 = 0
+    editor: Editor = Editor {}
+    count: u64 = 0
+    first: u64 = 0
+    wheel: f32 = 0.0
+    pointer_x: f32 = 0.0
+    pointer_y: f32 = 0.0
+}
+
+@repr(C)
+pub struct VisualPlan {
+    shell: Layout
+    content: VisualRect
+    panel: VisualPanel
+    toolbar: VisualToolbar = VisualToolbar {}
+    rail: VisualRail
+    // 0 native web surface, 1 new tab, 2 return to PiP source, 3 retry.
+    surface: u32
+    masked: u32
+    // Pending focus request: none, address, home, draft, library search.
+    focus: u32
+    card: VisualRect = VisualRect {}
+    primary: VisualRect = VisualRect {}
+    toast: VisualRect
+    home: VisualHome = VisualHome {}
+}
+
+priv fn visual_flag(value: bool) -> u32 {
+    if value { 1 } else { 0 }
+}
+
+@repr(C)
+pub struct VisualHome {
+    mark: f32 = 0.0
+    mark_x: f32 = 0.0
+    mark_y: f32 = 0.0
+    search: VisualRect = VisualRect {}
+    key: VisualRect = VisualRect {}
+    input: VisualRect = VisualRect {}
+    font: f32 = 0.0
+    short_hint: u32 = 0
+    footer: VisualRect = VisualRect {}
+    settings: VisualRect = VisualRect {}
+    radius: u32 = 0
+}
+
+priv fn visual_home(r: VisualRect, chrome: bool) -> VisualHome {
+    let mark = r.w * 0.078
+    if mark < 46.0 { mark = 46.0 }
+    if mark > 94.0 { mark = 94.0 }
+    if mark > r.w * 0.23 { mark = r.w * 0.23 }
+    let cx = r.x + r.w / 2.0
+    let cy = r.y + r.h * 0.30
+    let width = r.w * 0.80
+    if width > 586.0 { width = 586.0 }
+    let height: f32 = if r.w < 680.0 { 46.0 } else { 52.0 }
+    let offset = (mark + height + 19.0) / 2.0
+    let center_y = cy + (offset - height / 2.0)
+    let search = visual_rect(cx - width / 2.0, center_y - height / 2.0, width, height)
+    let hint = r.w >= 490.0
+    let key = if hint {
+        visual_rect(search.x + width - 57.0, center_y - 12.0, 45.0, 24.0)
+    } else { VisualRect {} }
+    let reserve: f32 = if hint { 111.0 } else { 58.0 }
+    let input = visual_rect(search.x + 45.0, center_y - 13.0, width - reserve, 26.0)
+    let footer = VisualRect {}
+    let settings = VisualRect {}
+    if chrome && r.h > 275.0 {
+        footer = visual_rect(r.x + 16.0, r.y + r.h - 50.0, 113.0, 34.0)
+        settings = visual_rect(footer.x + footer.w + 8.0, footer.y, 34.0, 34.0)
+    }
+    VisualHome {
+        mark, mark_x: cx, mark_y: cy + (mark / 2.0 - offset), search, key, input,
+        font: if r.w < 680.0 { 14.0 } else { 16.0 },
+        short_hint: visual_flag(r.w < 370.0), footer, settings,
+        radius: if chrome { 14 } else { 0 }
+    }
+}
+
+priv fn visual_extent(n: f32) -> f32 {
+    if n > 0.0 && n < 4294967296.0 { n } else { 0.0 }
+}
+
+priv fn visual_focus(state: Session, input: VisualInput) -> u32 {
+    let target = input.editor.target
+    if input.editor.address != 0 {
+        return if state.focus == 0 && target == ADDRESS_EDITOR { ADDRESS_EDITOR } else { 0 }
+    }
+    if state.panel != 0 {
+        return if target == panel_editor(state.panel) { target } else { 0 }
+    }
+    if target == HOME_EDITOR && input.home != 0 { return HOME_EDITOR }
+    0
+}
+
+priv fn visual_plan(session: Session, input: VisualInput) -> VisualPlan {
+    // A stale or unknown panel must never expose a private body during presentation.
+    let state = session
+    if state.panel == LEAVE_PANEL { state.focus = 0 }
+    else if state.focus != 0 || (state.panel > 10 && state.panel != LOCATE_PANEL) || (state.presentation != 0 && state.panel != 6 && state.panel != 7) {
+        state.panel = 0
+    }
+    let width = visual_extent(input.width)
+    let height = visual_extent(input.height)
+    let shell = layout(state, width.to_u32())
+    let rail = shell.rail.to_f32()
+    let bar = shell.bar.to_f32()
+    let side = shell.panel.to_f32()
+    let inset = shell.inset.to_f32()
+    let content = visual_rect(rail + inset, bar, width - rail - side - 2.0 * inset, height - bar - inset)
+    let bounds = visual_rect(width - side, bar, side - inset, height - bar - inset)
+    let panel = visual_panel(state, bounds)
+    let toast_width = width - rail - 60.0
+    let plan = VisualPlan {
+        shell, content, panel, surface: 0, masked: visual_flag(state.presentation != 0),
+        focus: visual_focus(state, input),
+        rail: visual_rail(rail, height, input),
+        toast: visual_rect(rail + 10.0, 6.0, if toast_width < 620.0 { toast_width } else { 620.0 }, 36.0)
+    }
+    if rail > 0.0 { plan.toolbar = visual_toolbar(state, input, rail + inset, width - inset) }
+    let cx = content.x + content.w / 2.0
+    let cy = content.y + content.h / 2.0
+    if input.home != 0 {
+        plan.surface = 1
+        plan.home = visual_home(content, bar > 0.0)
+        let w = content.w - 28.0
+        plan.toast = visual_rect(content.x + 14.0, content.y + content.h - 94.0, if w < 552.0 { w } else { 552.0 }, 38.0)
+    } else if input.floating != 0 {
+        plan.surface = 2
+        plan.card = visual_rect(cx - 123.0, cy - 55.0, 246.0, 110.0)
+        plan.primary = visual_rect(plan.card.x + 14.0, plan.card.y + 71.0, 218.0, 30.0)
+    } else if input.failed != 0 {
+        plan.surface = 3
+        plan.primary = visual_rect(cx - 90.0, cy + 4.0, 180.0, 36.0)
+    }
+    plan
+}

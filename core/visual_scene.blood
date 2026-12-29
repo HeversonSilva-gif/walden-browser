@@ -1,0 +1,444 @@
+namespace walden
+
+// Display lists carry UTF-8 ranges into caller-owned storage. Page and profile
+// strings are resolved by the host only when their source is visible.
+@repr(C) @derive(Copy)
+pub struct VisualText { start: u32 = 0, end: u32 = 0 }
+
+@repr(C) @derive(Copy)
+pub struct VisualRoute { code: u32 = 0, arg: u32 = 0 }
+
+@repr(C) @derive(Copy)
+pub struct VisualTab {
+    id: u32
+    sleeping: u32 = 0
+    pinned: u32 = 0
+    floating: u32 = 0
+    home: u32 = 0
+    video: u32 = 0
+    favicon: u32 = 0
+    hovered: u32 = 0
+    focused: u32 = 0
+}
+
+// Kinds 1..8 are rectangle, dot, clipped line, left/center text, icon,
+// wordmark and backdrop. Kinds 10..19 are tool, row, hit area, tab, grip,
+// address, home editor, primary action, favicon and loading segment.
+@repr(C)
+pub struct VisualNode {
+    // Closed tags and availability occupy one byte each. IDs and routes
+    // retain their full range, even on a compact rail.
+    kind: u8 = 0
+    role: u8 = 0
+    // Literal, tab title, address, space name, initial, or status message.
+    source: u8 = 0
+    enabled: u8 = 1
+    bounds: VisualRect = VisualRect {}
+    ink: u32 = 0
+    stroke: u32 = 0
+    // Control backgrounds at rest and under the pointer. The foreground
+    // stays in ink, including when the control is selected or unavailable.
+    fill: u32 = 0
+    hover: u32 = 0
+    size: f32 = 0.0
+    radius: u32 = 0
+    active: u32 = 0
+    // Named controls use the key alone. Tab body and close button share
+    // the native owner ID, never a mutable title or position.
+    owner: u32 = 0
+    pinned: u32 = 0
+    // Tabs use the filtered title and carry a status or action in name.
+    // Other controls can override the title with a distinct accessible name.
+    name: VisualText = VisualText {}
+    key: VisualText = VisualText {}
+    label: VisualText = VisualText {}
+    icon: VisualText = VisualText {}
+    route: VisualRoute = VisualRoute {}
+}
+
+@repr(C) @derive(Copy)
+pub struct VisualBatch {
+    rail_end: u64 = 0
+    toolbar_end: u64 = 0
+    count: u64 = 0
+    bytes: u64 = 0
+    // When a panel is present, native traversal includes its own controls.
+    capture_tab: u32 = 0
+    ok: u32 = 0
+}
+
+priv struct VisualPen {
+    nodes: Vec<VisualNode>
+    text: std.bytes.Bytes
+    tab_key: VisualText = VisualText {}
+    close_label: VisualText = VisualText {}
+    pinned_label: VisualText = VisualText {}
+}
+
+priv fn VisualPen.span(mut pen: VisualPen, text: str) -> VisualText {
+    let start = pen.text.len()
+    pen.text.push_str(text)
+    VisualText { start: start.to_u32(), end: pen.text.len().to_u32() }
+}
+
+priv fn VisualPen.plate(mut pen: VisualPen, r: VisualRect, radius: u32, ink: u32, stroke: u32) {
+    pen.nodes.push(VisualNode { kind: 1, bounds: r, radius, ink, stroke })
+}
+
+priv fn visual_point(x: f32, y: f32) -> VisualRect { VisualRect { x, y } }
+
+priv fn VisualPen.dot(mut pen: VisualPen, x: f32, y: f32, radius: f32, ink: u32) {
+    pen.nodes.push(VisualNode { kind: 2, bounds: visual_point(x, y), ink, size: radius })
+}
+
+priv fn VisualPen.icon(mut pen: VisualPen, name: str, x: f32, y: f32, size: f32, ink: u32) {
+    let icon = pen.span(name)
+    pen.nodes.push(VisualNode { kind: 6, bounds: visual_point(x, y), size, ink, icon })
+}
+
+priv fn VisualPen.wordmark(mut pen: VisualPen, x: f32, y: f32, size: f32) {
+    let label = pen.span("Walden")
+    let c = VisualInk {}
+    pen.nodes.push(VisualNode { kind: 7, bounds: visual_point(x, y), size, label, ink: c.ink })
+}
+
+priv fn VisualPen.shadow(mut pen: VisualPen, r: VisualRect, corner: u32) {
+    for i in 0..8 {
+        let spread = 8 - i
+        let n = spread.to_f32()
+        let b = visual_rect(r.x - n, r.y + n * 0.8 - n, r.w + 2.0 * n, r.h + 2.0 * n)
+        pen.plate(b, corner + spread.to_u32(), 0x29506e03, 0)
+    }
+}
+
+priv fn VisualPen.hit(mut pen: VisualPen, r: VisualRect, id: str, caption: str, tooltip: bool, action: VisualRoute) {
+    let key = pen.span(id)
+    let name = pen.span(caption)
+    let label = if tooltip { name } else { VisualText {} }
+    pen.nodes.push(VisualNode { kind: 12, bounds: r, key, label, name, route: action })
+}
+
+priv fn visual_open_panel(panel: u32) -> VisualRoute { VisualRoute { code: 7, arg: panel } }
+
+priv fn visual_home_scene(mut pen: VisualPen, h: VisualHome, content: VisualRect, focus: u32) {
+    let c = VisualInk {}
+    pen.nodes.push(VisualNode { kind: 8, bounds: content, radius: h.radius })
+    pen.wordmark(h.mark_x, h.mark_y, h.mark)
+    let r = h.search
+    let cy = r.y + r.h / 2.0
+    pen.shadow(r, 26)
+    pen.plate(r, 26, 0xffffffec, 0xcad8e1ff)
+    pen.icon("search", r.x + 26.0, cy, 19.0, c.muted)
+    if h.key.w > 0.0 {
+        pen.plate(h.key, 8, c.base, c.line)
+        let hint = pen.span("Ctrl K")
+        let center = visual_point(h.key.x + h.key.w / 2.0, cy)
+        pen.nodes.push(VisualNode { kind: 5, bounds: center, ink: c.dim, size: 12.0, label: hint })
+    }
+    let key = pen.span("home")
+    let name = pen.span("Pesquisar ou digitar endereço")
+    let hint = if h.short_hint != 0 { pen.span("Pesquisar") } else { name }
+    pen.nodes.push(VisualNode {
+        kind: 16, bounds: h.input, radius: 26, size: h.font, ink: c.foreground, active: visual_flag(focus == 2),
+        key, name, label: hint, route: VisualRoute { code: 22 }
+    })
+    if h.footer.w == 0.0 { return }
+    let footer = h.footer
+    let fy = footer.y + footer.h / 2.0
+    pen.plate(footer, 18, 0x12273596, 0xffffff41)
+    pen.dot(footer.x + 16.0, fy, 3.6, 0xbfe6ffff)
+    pen.nodes.push(VisualNode { kind: 4, bounds: visual_point(footer.x + 28.0, fy), ink: c.white, size: 13.0, source: 3 })
+    pen.icon("chev", footer.x + footer.w - 15.0, fy, 13.0, c.white)
+    pen.hit(footer, "space-selector", "Espaços de trabalho", false, visual_open_panel(6))
+    pen.plate(h.settings, 17, 0x12273596, 0xffffff41)
+    pen.icon("sliders", h.settings.x + 17.0, fy, 16.0, c.white)
+    pen.hit(h.settings, "preferences", "Preferências", true, visual_open_panel(7))
+}
+
+// Only pointer hover is unknown when a cached display list is prepared.
+// Disabled and selected controls retain their paint under the pointer.
+priv fn visual_face(mut node: VisualNode, style: VisualStyle) {
+    let paint = visual_brush(style, node.active != 0, node.enabled != 0)
+    node.ink = paint.ink
+    node.fill = paint.fill
+    node.hover = paint.hover
+    node.radius = style.radius
+    if node.kind == 10 { node.size = style.icon_size }
+    else if node.kind == 17 { node.size = style.font_size }
+}
+
+// A short output is a size query. Neither buffer is touched until both fit.
+@export("walden_visual_scene_v7")
+pub fn visual_scene(session: Session, input: VisualInput, frame: VisualPlan, tabs: [VisualTab],
+                    mut nodes: [VisualNode], mut text: [u8]) -> VisualBatch {
+    let batch = VisualBatch {}
+    if tabs.len() != frame.rail.visible || frame.rail.first > input.count { return batch }
+    if frame.shell.rail != 0 && frame.rail.total != input.count { return batch }
+    if frame.rail.visible > input.count - frame.rail.first || frame.masked != visual_flag(session.presentation != 0) {
+        return batch
+    }
+    let pen = VisualPen {
+        nodes: Vec.with_capacity<VisualNode>(64 + tabs.len() * 6),
+        text: std.bytes.Bytes.with_capacity(1024)
+    }
+    if tabs.len() > 0 {
+        let close = pen.span("Fechar aba")
+        let key = pen.span("tab")
+        pen.tab_key = key
+        pen.close_label = close
+    }
+    let c = VisualInk {}
+    pen.plate(visual_rect(0.0, 0.0, visual_extent(input.width), visual_extent(input.height)), 0, c.background, 0)
+    if frame.shell.rail != 0 { visual_rail_scene(mut pen, session, frame.rail, tabs) }
+    batch.rail_end = pen.nodes.len()
+    if frame.shell.rail != 0 { visual_toolbar_scene(mut pen, input, frame.toolbar, frame.focus) }
+    batch.toolbar_end = pen.nodes.len()
+    visual_content_scene(mut pen, session, input, frame)
+    batch.count = pen.nodes.len()
+    batch.bytes = pen.text.len()
+    if batch.count > nodes.len() || batch.bytes > text.len() { return batch }
+    let skin = nevoa_theme()
+    for i in 0..batch.count {
+        let role = visual_role(pen.nodes[i])
+        let kind = pen.nodes[i].kind
+        nodes[i] = pen.nodes[i]
+        nodes[i].role = role
+        if role == 0 && kind != 14 { nodes[i].enabled = 0 }
+        if kind == 10 { visual_face(mut nodes[i], skin.tool) }
+        else if kind == 11 { visual_face(mut nodes[i], skin.row) }
+        else if kind == 17 { visual_face(mut nodes[i], skin.primary) }
+    }
+    let data = pen.text.view_of()
+    for i in 0..batch.bytes { text[i] = data[i] }
+    let controls = frame.shell.rail != 0 || frame.surface != 0
+    batch.capture_tab = visual_flag(controls && (frame.shell.panel == 0 || frame.focus != 0))
+    batch.ok = 1
+    batch
+}
+
+priv fn VisualPen.tool(mut pen: VisualPen, tool: VisualTool, name: str, hint: str, action: VisualRoute) {
+    let icon = pen.span(name)
+    let label = pen.span(hint)
+    // Toggle arguments and icons change in place. A panel ID, on the
+    // other hand, distinguishes buttons with the same open-panel command.
+    let code = action.code
+    let panel = action.arg
+    let key = if code == 7 { pen.span("panel-$panel") } else { pen.span("tool-$code") }
+    pen.nodes.push(VisualNode {
+        kind: 10, bounds: tool.bounds, icon, key, label, active: tool.active,
+        enabled: if tool.enabled == 0 { 0 } else { 1 }, route: action
+    })
+}
+
+priv fn visual_toolbar_scene(mut pen: VisualPen, input: VisualInput, bar: VisualToolbar, focus: u32) {
+    let c = VisualInk {}
+    let expand = bar.toggle.active == 0
+    let hint = if expand { "Expandir abas  ·  Ctrl+B" } else { "Recolher abas  ·  Ctrl+B" }
+    pen.tool(bar.toggle, "rail", hint, VisualRoute { code: 6, arg: visual_flag(expand) })
+    pen.tool(bar.back, "back", "Voltar  ·  Alt+←", VisualRoute { code: LEAVE_BACK })
+    pen.tool(bar.next, "next", "Avançar  ·  Alt+→", VisualRoute { code: LEAVE_FORWARD })
+    pen.tool(bar.reload, "reload", "Recarregar  ·  Ctrl+R", VisualRoute { code: LEAVE_RELOAD })
+    // Registration order is also egui's Tab and assistive reading order.
+    let r = bar.address
+    pen.plate(r, 12, 0xf7fafbff, if input.editor.address != 0 { c.accent } else { c.line })
+    pen.icon("globe", r.x + 16.0, r.y + r.h / 2.0, 15.0, c.dim)
+    if bar.editing != 0 {
+        let key = pen.span("address")
+        let name = pen.span("Endereço")
+        pen.nodes.push(VisualNode {
+            kind: 15, bounds: bar.input, radius: 12, key, name, size: 14.0, ink: c.foreground,
+            active: visual_flag(focus == 1),
+            route: VisualRoute { code: 23 }
+        })
+    } else {
+        let text = match bar.label {
+            1 => "Nova aba", 2 => "Vídeo local · Walden", 3 => "Apresentação", _ => ""
+        }
+        let label = pen.span(text)
+        pen.nodes.push(VisualNode {
+            kind: 3, bounds: bar.input, size: 13.5, ink: if input.home != 0 { c.dim } else { c.foreground },
+            source: if bar.label == 0 { 2 } else { 0 }, label
+        })
+        let hit = visual_rect(r.x, r.y, bar.favorite.bounds.x - r.x, r.h)
+        pen.hit(hit, "address-click", "Editar endereço", false, VisualRoute { code: KEY_ADDRESS })
+    }
+    let star = if bar.favorite.active != 0 { "check" } else { "star" }
+    pen.tool(bar.favorite, star, "Favorito  ·  Ctrl+D", VisualRoute { code: KEY_BOOKMARK })
+    pen.tool(bar.shield, "shield", "Proteção do site", visual_open_panel(3))
+    if bar.badge != 0 { pen.dot(bar.shield.bounds.x + 23.0, 16.0, 3.0, c.accent) }
+    pen.plate(bar.separator, 0, c.line, 0)
+    pen.tool(bar.notes, "note", "Notas rápidas  ·  Ctrl+Shift+N", visual_open_panel(1))
+    pen.tool(bar.agent, "spark", "Agente local  ·  Ctrl+Shift+A", visual_open_panel(2))
+    pen.tool(bar.menu, "dots", "Menu", visual_open_panel(7))
+    if input.loading != 0 {
+        // Egui interpolates this segment with its animation clock.
+        let w = r.w * 0.17
+        let start = visual_rect(r.x + 8.0, r.y + r.h - 1.0, w, 2.0)
+        pen.nodes.push(VisualNode { kind: 19, bounds: start, size: r.w - 16.0 - w, radius: 1, ink: c.accent })
+    }
+}
+
+priv fn visual_shift(r: VisualRect, offset: f32) -> VisualRect {
+    VisualRect { y: r.y + offset, ..r }
+}
+
+priv fn VisualPen.rail_link(mut pen: VisualPen, r: VisualRect, name: str, symbol: str,
+                          title: str, action: VisualRoute, current: bool) {
+    let key = pen.span(name)
+    let icon = pen.span(symbol)
+    let label = pen.span(title)
+    // The only dynamic caption on the rail is the current workspace.
+    pen.nodes.push(VisualNode {
+        kind: 11, bounds: r, key, icon, label, route: action, active: visual_flag(current),
+        source: if title.is_empty() { 3 } else { 0 }
+    })
+}
+
+priv fn VisualPen.rail_target(mut pen: VisualPen, r: VisualRect, name: str, hint: str, action: VisualRoute) {
+    let key = pen.span(name)
+    let label = pen.span(hint)
+    let c = VisualInk {}
+    pen.nodes.push(VisualNode { kind: 12, bounds: r, key, label, route: action, radius: 10, hover: c.hover })
+}
+
+priv fn visual_tab_scene(mut pen: VisualPen, rail: VisualRail, tab: VisualTab, index: u64, state: Session) {
+    let active = tab.id == state.active
+    let c = VisualInk {}
+    let offset = index.to_f32() * rail.stride
+    let r = visual_shift(rail.tabs, offset)
+    let cy = r.y + r.h / 2.0
+    let hot = active || tab.hovered != 0 || tab.focused != 0
+    let parts = if hot && tab.pinned == 0 { rail.hot } else { rail.idle }
+    if hot { pen.plate(r, 10, if active { c.panel } else { c.hover }, 0) }
+    if active { pen.plate(visual_rect(r.x, cy - 7.0, 2.0, 14.0), 1, c.accent, 0) }
+    let color: u32 = if tab.sleeping != 0 { c.faded } else if active { c.foreground } else { c.muted }
+    let address = VisualRoute { arg: tab.id }
+    let anonymous = state.presentation != 0
+    if !anonymous && tab.favicon != 0 {
+        pen.nodes.push(VisualNode {
+            kind: 18, bounds: visual_rect(r.x + 9.0, cy - 8.0, 16.0, 16.0),
+            ink: if tab.sleeping == 0 { c.white } else { c.faded }, route: address
+        })
+    } else {
+        let name = if anonymous { "privacy" } else if tab.home != 0 { "W" }
+            else if tab.video != 0 { "play" } else { "globe" }
+        pen.icon(name, r.x + 17.0, cy, 17.0, if active { c.accent } else { color })
+    }
+    let status = pen.close_label
+    if tab.pinned != 0 {
+        pen.dot(r.x + 28.0, cy - 9.0, 2.6, c.accent)
+        if pen.pinned_label.end == 0 {
+            let pinned = pen.span("Fixada")
+            pen.pinned_label = pinned
+        }
+        status = pen.pinned_label
+    }
+    // Both the line and the tooltip refer to the exact same title.
+    let ordinal = rail.first + index + 1
+    let label = if anonymous { pen.span("Aba $ordinal") } else { VisualText {} }
+    let source: u8 = if anonymous { 0 } else { 1 }
+    if rail.wide != 0 {
+        let title = if tab.floating != 0 { parts.video_label } else { parts.label }
+        pen.nodes.push(VisualNode {
+            kind: 3, bounds: visual_shift(title, offset), ink: color, size: 14.0, label, source, route: address
+        })
+    }
+    if tab.floating != 0 {
+        let pip = visual_shift(parts.pip, offset)
+        pen.plate(pip, 4, c.panel, 0)
+        pen.icon("pip", pip.x + 6.0, pip.y + 6.0, 13.0, c.accent)
+    }
+    pen.nodes.push(VisualNode {
+        kind: 13, bounds: visual_shift(parts.hit, offset), name: status, label, source,
+        key: pen.tab_key, owner: tab.id, pinned: tab.pinned, active: visual_flag(active),
+        route: VisualRoute { code: 3, arg: tab.id }
+    })
+    if parts.close.w > 0.0 {
+        let icon = pen.span("close")
+        let name = pen.span("Fechar aba $ordinal")
+        let tip = pen.close_label
+        pen.nodes.push(VisualNode {
+            kind: 10, bounds: visual_shift(parts.close, offset), key: icon, owner: tab.id, icon, name, label: tip,
+            route: VisualRoute { code: 2, arg: tab.id }
+        })
+    }
+}
+
+priv fn visual_rail_scene(mut pen: VisualPen, state: Session, rail: VisualRail, tabs: [VisualTab]) {
+    let c = VisualInk {}
+    let brand = rail.brand
+    let new_tab = VisualRoute { code: 1 }
+    pen.rail_target(brand, "brand", "Nova aba  ·  Ctrl+T", new_tab)
+    if rail.wide != 0 {
+        pen.wordmark(brand.x + 67.0, brand.y + 17.0, 27.0)
+        let w = rail.workspace
+        pen.plate(w, 10, c.hover, 0)
+        pen.rail_link(w, "workspace", "profile", "", visual_open_panel(6), false)
+        pen.icon("chev", w.x + w.w - 16.0, w.y + 17.0, 14.0, c.dim)
+        let title = pen.span("Abas abertas")
+        pen.nodes.push(VisualNode { kind: 4, bounds: visual_point(w.x + 8.0, 109.0), label: title, size: 12.0, ink: c.dim })
+    } else {
+        pen.icon("W", brand.x + brand.w / 2.0, brand.y + 17.0, 27.0, c.ink)
+    }
+    for i in 0..tabs.len() {
+        visual_tab_scene(mut pen, rail, tabs[i], i, state)
+    }
+    pen.plate(rail.divider, 1, c.line, 0)
+    pen.rail_link(rail.new_tab, "new", "plus", "Nova aba", new_tab, false)
+    pen.rail_link(rail.sessions, "layers", "layers", "Sessões", visual_open_panel(5), state.panel == 5)
+    pen.rail_link(rail.bookmarks, "bookmark", "bookmark", "Favoritos", visual_open_panel(4), state.panel == 4)
+    let profile = rail.profile
+    let cy = profile.y + 17.0
+    pen.rail_target(profile, "profile", "Espaços de trabalho", visual_open_panel(6))
+    pen.dot(profile.x + 17.0, cy, 12.0, c.accent)
+    pen.nodes.push(VisualNode { kind: 5, bounds: visual_point(profile.x + 17.0, cy), source: 4, size: 14.0, ink: c.white })
+    if rail.wide != 0 {
+        let local = pen.span("Perfil local")
+        pen.nodes.push(VisualNode { kind: 4, bounds: visual_point(profile.x + 39.0, cy), label: local, size: 14.0, ink: c.muted })
+    }
+    let grip = pen.span("resize")
+    pen.nodes.push(VisualNode { kind: 14, bounds: rail.grip, active: rail.wide, key: grip, ink: c.faded, radius: 1 })
+}
+
+priv fn VisualPen.primary(mut pen: VisualPen, r: VisualRect, title: str, action: VisualRoute) {
+    let label = pen.span(title)
+    let code = action.code
+    let id = action.arg
+    let key = pen.span("primary-$code-$id")
+    pen.nodes.push(VisualNode { kind: 17, bounds: r, key, label, route: action })
+}
+
+priv fn visual_content_scene(mut pen: VisualPen, state: Session, input: VisualInput, frame: VisualPlan) {
+    let c = VisualInk {}
+    let r = frame.content
+    if frame.surface == 1 {
+        visual_home_scene(mut pen, frame.home, r, frame.focus)
+    } else if frame.surface == 2 {
+        pen.nodes.push(VisualNode { kind: 8, bounds: r, radius: 14 })
+        let card = frame.card
+        pen.shadow(card, 15)
+        pen.plate(card, 15, c.panel, 0)
+        pen.icon("pip", card.x + card.w / 2.0, card.y + 25.0, 24.0, c.accent)
+        let name = visual_rect(card.x + 20.0, card.y - 3.0, card.w - 40.0, card.h)
+        let title = if frame.masked != 0 { pen.span("Vídeo em reprodução") } else { VisualText {} }
+        pen.nodes.push(VisualNode {
+            kind: 3, bounds: name, ink: c.foreground, size: 14.0, source: if frame.masked == 0 { 1 } else { 0 },
+            label: title, route: VisualRoute { arg: state.active }
+        })
+        pen.primary(frame.primary, "Voltar para a aba", VisualRoute { code: KEY_RETURN, arg: state.active })
+    } else if frame.surface == 3 {
+        pen.nodes.push(VisualNode { kind: 8, bounds: r, radius: 14 })
+        let center = visual_point(r.x + r.w / 2.0, r.y + r.h / 2.0 - 21.0)
+        let label = pen.span("Não foi possível abrir a página")
+        pen.nodes.push(VisualNode { kind: 5, bounds: center, label, size: 19.0, ink: c.foreground })
+        pen.primary(frame.primary, "Tentar novamente", VisualRoute { code: LEAVE_RELOAD })
+    } else {
+        pen.plate(r, 14, c.white, 0)
+    }
+    if input.has_message != 0 {
+        let toast = frame.toast
+        pen.plate(toast, 12, c.ink, 0)
+        let text = visual_rect(toast.x + 12.0, toast.y + 1.0, toast.w - 24.0, toast.h - 2.0)
+        pen.nodes.push(VisualNode { kind: 3, bounds: text, source: 5, size: 14.0, ink: c.white })
+    }
+}

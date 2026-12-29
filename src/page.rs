@@ -1,8 +1,9 @@
+mod locate;
 use crate::{
     Wake,
     desktop::{self, Area, Graphics, Result},
     media,
-    model::{Id, web_url},
+    model::{self, Id, PendingFrame, Surface, document, timing, web_url},
     network::Shield,
     store::Link,
 };
@@ -10,7 +11,7 @@ use servo::{
     JSValue, LoadStatus, NavigationRequest, PermissionRequest, RenderingContext, Servo,
     WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
 };
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, time::Instant};
 use url::Url;
 use winit::{
     dpi::{LogicalSize, PhysicalPosition},
@@ -20,27 +21,43 @@ use winit::{
 
 #[derive(Clone, Debug)]
 pub enum Capture {
-    Note(std::time::Instant),
-    Favorite,
-    Session(usize, usize),
-    Sample,
+    Note(std::time::Instant, Option<u64>),
+    Favorite(u64),
+    Session(u64, usize),
+    Inspect(u64, u32),
+    Sample(Option<u64>),
 }
 
 struct Delegate {
     id: Id,
-    changed_pending: Cell<bool>,
-    dirty: Cell<bool>,
+    instance: u64,
+    notices: Cell<Option<document::News>>,
     events: EventLoopProxy<Wake>,
     shield: Rc<Shield>,
     blocked: Cell<u32>,
     frames: Cell<u64>,
+    frame_generation: Cell<u64>,
     generation: Cell<u64>,
 }
 
 impl Delegate {
-    fn changed(&self) {
-        if !self.changed_pending.replace(true) {
-            let _ = self.events.send_event(Wake::Changed(self.id));
+    fn notice(&self, mark: impl FnOnce(&mut document::News)) {
+        let batch = self.notices.get();
+        let mut news = batch.unwrap_or_default();
+        mark(&mut news);
+        self.notices.set(Some(news));
+        if batch.is_none() {
+            let _ = self
+                .events
+                .send_event(Wake::Document(self.id, self.instance));
+        }
+    }
+
+    fn requested(&self) {
+        // Invalidate JS callbacks synchronously, before Servo sends Started.
+        self.generation.set(document::token());
+        if self.notices.get().is_some_and(|n| n.crashed == 0) {
+            self.notices.set(None);
         }
     }
 }
@@ -48,32 +65,34 @@ impl Delegate {
 impl WebViewDelegate for Delegate {
     fn notify_new_frame_ready(&self, _: WebView) {
         self.frames.set(self.frames.get().saturating_add(1));
-        self.dirty.set(true);
+        self.frame_generation.set(self.generation.get());
     }
     fn notify_page_title_changed(&self, _: WebView, _: Option<String>) {
-        self.changed()
+        self.notice(|n| n.title = 1)
     }
     fn notify_favicon_changed(&self, _: WebView) {
-        self.changed()
+        self.notice(|n| n.favicon = 1)
     }
     fn notify_history_changed(&self, _: WebView, _: Vec<Url>, _: usize) {
-        self.changed()
+        self.notice(|n| n.history = 1)
     }
     fn notify_url_changed(&self, _: WebView, _: Url) {
-        self.generation.set(self.generation.get().wrapping_add(1));
-        let _ = self.events.send_event(Wake::Navigation(self.id));
+        self.generation.set(document::token());
+        self.notice(|n| n.location = 1);
     }
     fn notify_load_status_changed(&self, _: WebView, status: LoadStatus) {
-        if matches!(status, LoadStatus::Started) {
-            // This notification can arrive after the document's first
-            // subresources. It must not erase blocks already counted.
-            self.generation.set(self.generation.get().wrapping_add(1));
-            let _ = self.events.send_event(Wake::Navigation(self.id));
+        let started = matches!(status, LoadStatus::Started);
+        if started {
+            self.generation.set(document::token());
         }
-        self.changed();
+        self.notice(|n| {
+            n.status = 1;
+            n.started |= u32::from(started);
+        });
     }
     fn notify_crashed(&self, _: WebView, _: String, _: Option<String>) {
-        let _ = self.events.send_event(Wake::Failed(self.id));
+        self.generation.set(document::token());
+        self.notice(|n| n.crashed = 1);
     }
     fn request_permission(&self, _: WebView, request: PermissionRequest) {
         request.deny()
@@ -96,7 +115,7 @@ impl WebViewDelegate for Delegate {
         if self.blocked.get() != before {
             // A later script or image need not produce another lifecycle
             // notification. Coalesce with any pending UI update.
-            self.changed();
+            self.notice(|n| n.blocked = 1);
         }
     }
 }
@@ -108,15 +127,20 @@ pub struct Page {
     delegate: Rc<Delegate>,
     pub window: Rc<Window>,
     pub pip: Option<Window>,
+    menu: Cell<Option<(u64, std::time::Instant)>>,
+    pub pip_ticket: Option<u64>,
     pub pip_hidden: bool,
     pub area: Area,
     pub cursor: PhysicalPosition<f64>,
     pub visible: bool,
     pub resume: Option<Link>,
     pub ready: bool,
+    pub ready_generation: u64,
     pub hidden_test: bool,
-    last_draw: Cell<std::time::Instant>,
+    redraw: Cell<bool>,
+    last_draw: Cell<Option<(Instant, u64)>>,
     pub draws: Cell<u64>,
+    pub probe: timing::Probe,
 }
 
 impl Page {
@@ -144,13 +168,14 @@ impl Page {
         };
         let delegate = Rc::new(Delegate {
             id,
-            changed_pending: Cell::new(false),
-            dirty: Cell::new(false),
+            instance: document::token(),
+            notices: Cell::new(None),
             events: proxy,
             shield,
             blocked: Cell::new(0),
             frames: Cell::new(0),
-            generation: Cell::new(0),
+            frame_generation: Cell::new(0),
+            generation: Cell::new(document::token()),
         });
         let view = WebViewBuilder::new(servo, gfx.clone())
             .url(url)
@@ -163,6 +188,8 @@ impl Page {
             view,
             delegate,
             pip: None,
+            menu: Cell::new(None),
+            pip_ticket: None,
             pip_hidden: false,
             area: Area::default(),
             shared: shared.is_some(),
@@ -170,16 +197,62 @@ impl Page {
             visible: false,
             resume: None,
             ready: false,
+            ready_generation: 0,
             hidden_test,
-            last_draw: Cell::new(std::time::Instant::now()),
+            redraw: Cell::new(false),
+            last_draw: Cell::new(None),
             draws: Cell::new(0),
+            probe: Default::default(),
         })
     }
     pub fn frames(&self) -> u64 {
         self.delegate.frames.get()
     }
-    pub fn acknowledge(&self) {
-        self.delegate.changed_pending.set(false);
+    pub fn can_sample(&self, link: &Link) -> bool {
+        self.ready && matches!(self.view.load_status(), LoadStatus::Complete) && self.at_link(link)
+    }
+    pub fn at_link(&self, link: &Link) -> bool {
+        self.view
+            .url()
+            .is_some_and(|url| web_url(&url) && url.as_str() == link.url)
+    }
+    pub fn updates(
+        &self,
+        posted: u64,
+        previous: &str,
+        have_icon: bool,
+    ) -> Option<(document::Update, Option<Url>)> {
+        let news = self.delegate.notices.get()?;
+        // Observe one location for the decision and its application. Only
+        // the host parses the URL. The DLL sees equality and lifecycle facts.
+        let location = self.view.url();
+        let unpublished = location.is_none();
+        let url = location.filter(web_url);
+        let view = document::Snapshot {
+            posted,
+            current: self.delegate.instance,
+            generation: self.generation(),
+            tab: self.delegate.id,
+            complete: matches!(self.view.load_status(), LoadStatus::Complete).into(),
+            ready: self.ready.into(),
+            resume: self.resume.is_some().into(),
+            different_page: self
+                .resume
+                .as_ref()
+                .is_some_and(|link| url.as_ref().is_none_or(|u| u.as_str() != link.url))
+                .into(),
+            changed: url.as_ref().is_some_and(|u| u.as_str() != previous).into(),
+            unpublished: unpublished.into(),
+            opaque: (!unpublished && url.is_none()).into(),
+            floating: self.pip.is_some().into(),
+            have_icon: have_icon.into(),
+        };
+        let plan = document::update(view, news);
+        if plan.consume == 0 {
+            return None;
+        }
+        self.delegate.notices.set(None);
+        Some((plan, url))
     }
     pub fn generation(&self) -> u64 {
         self.delegate.generation.get()
@@ -187,69 +260,136 @@ impl Page {
     pub fn blocked(&self) -> u32 {
         self.delegate.blocked.get()
     }
+    pub fn load(&mut self, url: Url, resume: Option<Link>) {
+        self.ready = false;
+        self.resume = resume;
+        self.delegate.requested();
+        self.view.load(url);
+    }
+    pub fn history(&mut self, back: bool) {
+        // Invalidate pending borrows before the first asynchronous notice.
+        // Fragment history need not trigger another load notification.
+        self.delegate.requested();
+        if back {
+            self.view.go_back(1);
+        } else {
+            self.view.go_forward(1);
+        }
+    }
     pub fn reload(&mut self) {
         self.ready = false;
-        self.delegate
-            .generation
-            .set(self.generation().wrapping_add(1));
+        self.delegate.requested();
         self.view.reload();
     }
-    pub fn set_area(&mut self, area: Area, visible: bool, radius: i32) {
-        if !visible {
-            if self.visible {
-                self.window.set_visible(false);
-                self.view.set_focused(false);
-                self.view.hide();
-                self.visible = false;
-            }
-            return;
+    pub fn surface(&self) -> Surface {
+        let size = match &self.pip {
+            Some(window) if !self.pip_hidden => window.inner_size(),
+            _ => Default::default(),
+        };
+        Surface {
+            id: self.delegate.id,
+            visible: self.visible.into(),
+            floating: self.pip.is_some().into(),
+            hidden: self.pip_hidden.into(),
+            width: size.width,
+            height: size.height,
+            area: self.area,
+            ..Default::default()
         }
-        let was = self.visible;
-        if !was || self.area != area {
-            let _ = self.gfx.make_current();
-            area.place(&self.window, radius);
+    }
+    pub fn place(&mut self, row: &Surface, radius: i32) {
+        self.visible = row.live != 0;
+        if row.hide != 0 {
+            self.menu.set(None);
+            self.window.set_visible(false);
+            self.view.set_focused(false);
+            self.view.hide();
+        }
+        if row.place != 0 {
+            row.area
+                .place(&self.window, if row.floating != 0 { 0 } else { radius });
             self.view
                 .set_hidpi_scale_factor(euclid::Scale::new(self.window.scale_factor() as f32));
-            self.view.resize(area.size());
-            self.area = area;
+            self.area = row.area;
         }
-        if !was {
-            self.view.show();
-            self.visible = true;
+        if row.resize != 0 {
+            let _ = self.gfx.make_current();
+            self.view.resize(row.area.size());
             self.repaint();
+        }
+        if row.expose != 0 {
+            self.last_draw.set(None);
+        }
+        if row.show != 0 {
+            self.view.show();
             self.window.set_visible(!self.hidden_test);
             self.window.request_redraw();
         }
     }
     pub fn repaint(&self) {
-        self.delegate.dirty.set(true)
+        self.redraw.set(true);
     }
 
-    // Servo can deliver frames faster than the monitor, including to windows
-    // without WM_PAINT. Coalesce notifications, then drain the latest frame.
-    pub fn draw_due(&self, now: std::time::Instant, videos: u32) -> Option<std::time::Instant> {
-        if !self.visible || self.frames() == 0 || !self.delegate.dirty.get() {
+    pub fn pending_frame(&self, now: Instant) -> Option<PendingFrame> {
+        let received = self.frames();
+        let (last, submitted) = self.last_draw.get().unwrap_or((now, 0));
+        let redraw = self.redraw.get();
+        if received == 0 || (received == submitted && !redraw) {
             return None;
         }
-        let focused = self.pip.as_ref().is_some_and(|w| w.has_focus()) || self.window.has_focus();
-        let at =
-            self.last_draw.get() + crate::model::frame_period(videos, self.pip.is_some(), focused);
-        if now < at {
-            return Some(at);
-        }
-        self.paint(None);
-        None
+        let focused = self
+            .pip
+            .as_ref()
+            .is_some_and(|w| w.has_focus() || self.window.has_focus());
+        Some(PendingFrame {
+            id: self.delegate.id,
+            probe: self.probe,
+            redraw: redraw.into(),
+            received,
+            submitted,
+            elapsed_ns: now.saturating_duration_since(last).as_nanos() as u64,
+            floating: self.pip.is_some().into(),
+            focused: focused.into(),
+            ..Default::default()
+        })
     }
-    pub fn paint(&self, image: Option<&std::path::Path>) {
-        if !self.visible || self.frames() == 0 {
+    pub fn observed_paint(
+        &mut self,
+        frame: &PendingFrame,
+        now: Instant,
+        recorder: Option<&mut timing::Recorder>,
+    ) {
+        if frame.paint == 0 {
+            if self.visible && self.pip.is_some() && self.probe.seen == frame.probe.seen {
+                self.probe.deferred_ms = frame.probe.deferred_ms;
+            }
             return;
         }
-        if self.gfx.make_current().is_err() {
+        let before = recorder.map(|rec| (rec, self.frames(), self.delegate.frame_generation.get()));
+        let submitted = self.paint(None);
+        let Some((rec, frames, generation)) = before else {
             return;
+        };
+        if !self.visible || self.pip.is_some() != (frame.floating != 0) {
+            rec.signal(timing::CANCEL, frame.id, 0);
+        } else if !submitted {
+            rec.signal(timing::FAILED, frame.id, 0);
+        } else if frame.floating != 0 {
+            self.probe.submitted(rec, frame, frames, now);
+        } else if generation == self.generation() {
+            rec.signal(timing::FRAME, frame.id, generation);
         }
-        self.delegate.dirty.set(false);
+    }
+
+    pub fn paint(&self, image: Option<&std::path::Path>) -> bool {
+        let frames = self.frames();
+        if !self.visible || frames == 0 || self.gfx.make_current().is_err() {
+            return false;
+        }
+        // Snapshot before painting so a notification during paint stays pending.
+        self.redraw.set(false);
+        self.last_draw.set(Some((Instant::now(), frames)));
         self.draws.set(self.draws.get() + 1);
-        self.last_draw.set(std::time::Instant::now());
         self.view.paint();
         if let Some(path) = image {
             let _ = desktop::snapshot(self.gfx.as_ref(), path);
@@ -258,6 +398,7 @@ impl Page {
             desktop::copy_frame(&self.window, self.gfx.as_ref());
         }
         self.gfx.present();
+        true
     }
     pub fn script(&self, script: impl ToString) {
         self.view.evaluate_javascript(script, |_| {});
@@ -274,30 +415,63 @@ impl Page {
             let _ = events.send_event(callback(id, generation, v.unwrap_or(JSValue::Undefined)));
         });
     }
+    pub fn take_context(&self, ticket: u64) -> Option<u64> {
+        let (expected, start) = self.menu.get()?;
+        if ticket != expected {
+            return None;
+        }
+        self.menu.set(None);
+        Some(start.elapsed().as_nanos() as u64)
+    }
+
     pub fn context(&self, at: PhysicalPosition<f64>) {
+        let ticket = document::token();
+        self.menu.set(Some((ticket, std::time::Instant::now())));
         let scale = self.view.device_pixels_per_css_pixel().get() as f64;
         self.query(
-            media::video_at(at.x / scale, at.y / scale),
+            media::video_at(at.x / scale, at.y / scale, ticket),
             move |id, generation, result| {
                 let index = match result {
-                    JSValue::Number(v) if v >= 0. => Some(v as u32),
+                    JSValue::Number(v)
+                        if (0.0..=u32::MAX as f64).contains(&v) && v.fract() == 0. =>
+                    {
+                        Some(v as u32)
+                    }
                     _ => None,
                 };
-                Wake::Context(id, generation, at, index)
+                Wake::Context(id, generation, ticket, at, index)
             },
         );
     }
-    pub fn capture(&self, mut link: Link, kind: Capture, index: Option<u32>) {
-        self.query(media::position(index), move |id, generation, v| {
-            if let JSValue::Array(fields) = v {
-                if let Some(JSValue::Number(y)) = fields.first() {
-                    link.scroll = *y as u32;
-                }
-                if let Some(JSValue::Number(t)) = fields
-                    .get(1)
-                    .filter(|v| matches!(v,JSValue::Number(t) if t.is_finite() && *t>=0.))
+    pub fn capture(&self, mut link: Link, kind: Capture) {
+        let mut kind = kind;
+        let script = match &kind {
+            Capture::Inspect(..) => media::inspect(),
+            Capture::Note(_, hit) | Capture::Sample(hit) => media::position(*hit),
+            _ => media::position(None),
+        };
+        self.query(script, move |id, generation, v| {
+            if let JSValue::Array(fields) = v
+                && let [
+                    JSValue::Number(y),
+                    JSValue::Number(t),
+                    JSValue::Number(index),
+                    extra @ ..,
+                ] = fields.as_slice()
+                && y.is_finite()
+                && t.is_finite()
+                && index.is_finite()
+            {
+                link.scroll = *y as u32;
+                link.seconds = (*t >= 0.).then_some(*t);
+                link.video =
+                    (*t >= 0. && (0.0..=u32::MAX as f64).contains(index) && index.fract() == 0.)
+                        .then_some(*index as u32);
+                if let (Capture::Inspect(_, risk), [JSValue::Number(flags)]) = (&mut kind, extra)
+                    && (0.0..=7.0).contains(flags)
+                    && flags.fract() == 0.0
                 {
-                    link.seconds = Some(*t);
+                    *risk = *flags as u32;
                 }
             }
             Wake::Captured(id, generation, kind, link)
@@ -316,28 +490,44 @@ impl Page {
             },
         )
     }
-    pub fn begin_pip(&self, index: u32) {
-        self.query(media::float(index), |id, generation, v| {
-            Wake::Float(id, generation, matches!(v, JSValue::Boolean(true)))
+    pub fn begin_pip(&self, hit: u64, ticket: u64) {
+        self.query(media::float(hit, ticket), move |id, generation, v| {
+            Wake::Float(id, generation, ticket, matches!(v, JSValue::Boolean(true)))
         });
     }
 
+    pub fn player_bounds(&self) -> Option<Area> {
+        let window = self.pip.as_ref().filter(|_| !self.pip_hidden)?;
+        let at = window.outer_position().ok()?;
+        let size = window.outer_size();
+        Some(Area {
+            x: at.x,
+            y: at.y,
+            w: size.width,
+            h: size.height,
+        })
+    }
     pub fn open_pip(
         &mut self,
         events: &ActiveEventLoop,
         parent: &Window,
         number: u32,
+        mask_title: bool,
+        occupied: &[Area],
     ) -> Result<()> {
         if self.pip.is_some() {
             return Ok(());
         }
-        let title = self
-            .view
-            .page_title()
-            .unwrap_or_default()
-            .chars()
-            .take(72)
-            .collect::<String>();
+        let title = if mask_title {
+            "Vídeo".to_owned()
+        } else {
+            self.view
+                .page_title()
+                .unwrap_or_default()
+                .chars()
+                .take(72)
+                .collect()
+        };
         let attrs = Window::default_attributes()
             .with_title(format!("Walden  ·  {title}"))
             .with_window_icon(crate::window::icon())
@@ -347,43 +537,16 @@ impl Page {
             .with_inner_size(LogicalSize::new(416., 234.))
             .with_min_inner_size(LogicalSize::new(195., 110.));
         let floating = events.create_window(attrs).map_err(|e| e.to_string())?;
-        if let Some(monitor) = parent.current_monitor() {
-            let origin = monitor.position();
-            let size = monitor.size();
-            let offset = 24 * (number % 8) as i32;
-            floating.set_outer_position(PhysicalPosition::new(
-                origin.x
-                    + (size.width as i32 - floating.outer_size().width as i32 - 50 - offset).max(0),
-                origin.y
-                    + (size.height as i32 - floating.outer_size().height as i32 - 90 - offset)
-                        .max(0),
-            ));
+        if let Some(work) = desktop::work_area(parent) {
+            let size = floating.outer_size();
+            let (x, y) = model::pip_position(work, (size.width, size.height), number, occupied);
+            floating.set_outer_position(PhysicalPosition::new(x, y));
         }
         desktop::attach(&self.window, &floating)?;
         self.area = Area::default();
         floating.set_visible(!self.hidden_test);
         self.pip = Some(floating);
-        self.sync_pip();
         Ok(())
-    }
-    pub fn sync_pip(&mut self) {
-        if !self.pip_hidden
-            && let Some(pip) = &self.pip
-        {
-            let size = pip.inner_size();
-            if size.width > 0 && size.height > 0 {
-                self.set_area(
-                    Area {
-                        x: 0,
-                        y: 0,
-                        w: size.width,
-                        h: size.height,
-                    },
-                    true,
-                    0,
-                );
-            }
-        }
     }
     pub fn return_pip(&mut self, parent: &Window) -> Result<()> {
         if self.pip.is_some() {
@@ -392,7 +555,9 @@ impl Page {
             self.pip_hidden = false;
             self.area = Area::default();
         }
-        self.script(media::RESTORE);
+        if let Some(ticket) = self.pip_ticket.take() {
+            self.script(media::restore(ticket));
+        }
         Ok(())
     }
 }

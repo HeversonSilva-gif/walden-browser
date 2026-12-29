@@ -1,0 +1,253 @@
+namespace walden
+
+// The host measures the ScrollArea in points. All vertical coordinates are
+// relative to this run, even when the run starts far above the viewport.
+// Pending is an original session index + 1. Current is a run position + 1.
+@repr(C) @derive(Copy)
+pub struct PanelViewport {
+    panel: u32
+    width: f32
+    top: f32
+    bottom: f32
+    gap: f32
+    button: f32
+    pending: u64 = 0
+    current: u64 = 0
+    column: u32 = 0
+    key: u32 = 0
+}
+
+// Half-open intervals. A confirmation can split the body into two runs.
+// An isolated Tab neighbor or a distant keyboard target needs just one row.
+@repr(C) @derive(Copy)
+pub struct PanelSpan {
+    first: u64 = 0
+    end: u64 = 0
+    shift: f32 = 0.0
+}
+
+@repr(C)
+pub struct PanelList {
+    extent: f32 = 0.0
+    stride: f32 = 0.0
+    extra: f32 = 0.0
+    pending: u64 = 0
+    previous: PanelSpan = PanelSpan {}
+    head: PanelSpan = PanelSpan {}
+    tail: PanelSpan = PanelSpan {}
+    next: PanelSpan = PanelSpan {}
+    // Templates for the heading and optional children in this run.
+    main: VisualRect = VisualRect {}
+    side: VisualRect = VisualRect {}
+    restore: VisualRect = VisualRect {}
+    review: VisualRect = VisualRect {}
+    confirm: VisualRect = VisualRect {}
+    focus: u64 = 0
+    column: u32 = 0
+    reveal: VisualRect = VisualRect {}
+}
+
+// Saved rows are emitted newest first with gaps for other workspaces.
+// A closed tab can have the same action number. It never owns a deletion.
+priv fn panel_pending(rows: [BoardRow], wanted: u64) -> u64 {
+    if wanted == 0 || rows.len() == 0 || rows[0].widget != 17 { return 0 }
+    let lo: u64 = 0
+    let hi = rows.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let value = rows[mid].action.to_u64() + 1
+        if value == wanted { return mid + 1 }
+        if value > wanted { lo = mid + 1 } else { hi = mid }
+    }
+    0
+}
+
+priv fn panel_shift(plan: PanelList, i: u64) -> f32 {
+    if plan.pending != 0 && i >= plan.pending { plan.extra } else { 0.0 }
+}
+
+priv fn panel_y(plan: PanelList, rows: [BoardRow], i: u64) -> f32 {
+    let offset = if i < rows.len() { rows[i].offset } else {
+        let last = rows[rows.len() - 1]
+        last.offset + (last.height - rows[0].height)
+    }
+    i.to_f32() * plan.stride + offset + panel_shift(plan, i)
+}
+
+// Find the first row with a bottom past the clip top, or the first top
+// outside the bottom. Inter-row gaps and the last gap are not hit targets.
+priv fn panel_bound(plan: PanelList, rows: [BoardRow], edge: f32, gap: f32, bottom: bool) -> u64 {
+    let lo: u64 = 0
+    let hi = rows.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let before = if bottom { panel_y(plan, rows, mid + 1) - gap <= edge } else { panel_y(plan, rows, mid) < edge }
+        if before { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn panel_single(plan: PanelList, index: u64, count: u64) -> PanelSpan {
+    if index >= count { return PanelSpan {} }
+    PanelSpan { first: index, end: index + 1, shift: panel_shift(plan, index) }
+}
+
+priv fn panel_page(rows: [BoardRow], plan: PanelList, at: u64, room: f32, down: bool) -> u64 {
+    let y = panel_y(plan, rows, at)
+    let count = rows.len()
+    if down {
+        if at + 1 == count { return at }
+        let edge = y + room
+        let start = panel_bound(plan, rows, edge, 0.0, false)
+        if start == count || panel_y(plan, rows, start) > edge { start = start - 1 }
+        let found = panel_seek(rows, std.num.max(at + 1, start), true)
+        if found != count { return found }
+        return panel_seek(rows, count, false)
+    }
+    if at == 0 { return at }
+    let start = panel_bound(plan, rows, y - room, 0.0, false)
+    let found = panel_seek(rows, std.num.min(at, start + 1), false)
+    if found != count { return found }
+    panel_seek(rows, 0, true)
+}
+
+// These are the existing egui child salts, not action slots. Both the
+// title and "Restaurar tudo" activate slot 0 but have independent focus.
+priv fn panel_cell(plan: PanelList, row: BoardRow, i: u64, column: u32) -> VisualRect {
+    match column {
+        0 if row.widget == 18 => VisualRect { h: row.height, ..plan.main },
+        0 => if row.widget == 15 { plan.side } else { plan.main },
+        1 if row.widget != 15 => plan.side,
+        10 if row.argument == 80 => plan.restore,
+        13 if row.argument == 80 => plan.review,
+        2 if plan.pending == i + 1 => plan.confirm,
+        _ => VisualRect {},
+    }
+}
+
+priv fn panel_across(plan: PanelList, row: BoardRow, i: u64, column: u32, right: bool) -> u32 {
+    let previous = column
+    let passed = false
+    for k in 0..PANEL_CONTROLS {
+        let child = widget_control(k).column
+        if panel_cell(plan, row, i, child).w <= 0.0 { continue }
+        if passed { return child }
+        if child == column {
+            if !right { return previous }
+            passed = true
+        }
+        previous = child
+    }
+    column
+}
+
+// Grouped search paints one mixed-height list. Tab can cross captions;
+// directional keys and jumps stay in the source that owns the focus.
+// Skip by caption counts rather than scanning thousands of hidden hits.
+priv fn within_source(rows: [BoardRow], current: u64, target: u64) -> u64 {
+    let heading: u64 = 0
+    for _ in 0..4 {
+        if heading >= rows.len() || rows[heading].widget != 1 { break }
+        let first = heading + 1
+        let end = first + rows[heading].argument.to_u64()
+        if end > rows.len() { break }
+        if current >= first && current < end { return std.num.clamp(target, first, end - 1) }
+        heading = end
+    }
+    current
+}
+
+// 6..11 match VisualKey. 12/13 add PageUp/PageDown. Tab stays in egui's
+// focus chain, including the controls immediately outside this block.
+priv fn panel_navigate(mut plan: PanelList, view: PanelViewport, rows: [BoardRow]) {
+    if view.key < 6 || view.key > 13 || view.current == 0 || view.current > rows.len() { return }
+    let at = view.current - 1
+    if !panel_focusable(rows[at]) || panel_cell(plan, rows[at], at, view.column).w <= 0.0 { return }
+    let column = view.column
+    let target = at
+    if view.key == 10 || view.key == 11 {
+        column = panel_across(plan, rows[at], at, column, view.key == 11)
+    } else {
+        target = if view.key >= 12 { panel_page(rows, plan, at, view.bottom - view.top, view.key == 13) }
+            else { panel_move(rows, at, view.key) }
+        if target >= rows.len() { target = at }
+        if rows[0].widget == 1 { target = within_source(rows, at, target) }
+        // A confirmation belongs to one session. Moving vertically from it
+        // goes to the other session's delete tool, never to a confirmation.
+        if column == 2 && target != at { column = 1 }
+        if (column == 10 || column == 13) && rows[target].argument != 80 { column = 0 }
+    }
+    let cell = panel_cell(plan, rows[target], target, column)
+    if cell.w <= 0.0 { return }
+    plan.focus = target + 1
+    plan.column = column
+    cell.y = cell.y + panel_y(plan, rows, target)
+    plan.reveal = cell
+}
+
+priv fn panel_template(mut plan: PanelList, view: PanelViewport, rows: [BoardRow]) {
+    let row = rows[0]
+    let columns = panel_columns(view.panel)
+    let paired = row.widget == 17 && row.argument == 80
+    let height = if paired { row.height / 2.0 } else { row.height }
+    let width = view.width
+    let right = if columns.action < width { columns.action } else { width }
+    plan.main = visual_rect(0.0, 0.0, width - columns.reserve, height)
+    plan.side = visual_rect(width - right, 0.0, right, height)
+    if row.widget == 17 {
+        let half = width / 2.0
+        plan.restore = visual_rect(0.0, height + 2.0, half - 2.0, height - 4.0)
+        plan.review = visual_rect(half + 2.0, height + 2.0, half - 2.0, height - 4.0)
+    }
+    if plan.pending != 0 {
+        let bottom = rows[plan.pending - 1].height + view.gap
+        plan.confirm = visual_rect(0.0, bottom, width, view.button)
+    }
+}
+
+@export("walden_panel_list_v3")
+pub fn panel_list(view: PanelViewport, rows: [BoardRow]) -> PanelList {
+    let count = rows.len()
+    let plan = PanelList {}
+    if count == 0 || count > 4294967295 { return plan }
+    let row = rows[0]
+    if !((view.panel == 5 && (row.widget == 17 || row.widget == 19)) ||
+         (view.panel == RESOURCES && row.widget == 15) ||
+         (view.panel == 9 && row.widget == 1) ||
+         ((view.panel == 4 || view.panel == 9) && row.widget == 18)) { return plan }
+    if !(row.height > 0.0 && row.height <= 4096.0 && view.gap >= 0.0 && view.gap <= 4096.0) { return plan }
+    plan.stride = row.height + view.gap
+    if view.button > 0.0 && view.button <= 4096.0 {
+        plan.pending = panel_pending(rows, view.pending)
+        if plan.pending != 0 { plan.extra = view.button + view.gap }
+    }
+    plan.extent = panel_y(plan, rows, count) - view.gap
+    if visual_extent(view.width) == 0.0 || visual_extent(view.bottom - view.top) == 0.0 { return plan }
+    if view.bottom <= 0.0 || view.top >= plan.extent {
+        // A Tab crossing a caption or height change may need the first or
+        // last stop of the adjacent block before egui has scrolled to it.
+        if view.key != 1 { return plan }
+        panel_template(mut plan, view, rows)
+        if view.bottom <= 0.0 {
+            plan.next = panel_single(plan, panel_seek(rows, 0, true), count)
+        } else {
+            plan.previous = panel_single(plan, panel_seek(rows, count, false), count)
+        }
+        return plan
+    }
+    panel_template(mut plan, view, rows)
+    let first = panel_bound(plan, rows, view.top, view.gap, true)
+    let end = panel_bound(plan, rows, view.bottom, view.gap, false)
+    let cut = if plan.pending == 0 { end } else { std.num.clamp(plan.pending, first, end) }
+    plan.head = PanelSpan { first, end: cut }
+    plan.tail = PanelSpan { first: cut, end, shift: plan.extra }
+    panel_navigate(mut plan, view, rows)
+    // On a jump register the destination immediately, without walking or
+    // painting the intervening rows. The next clip restores Tab neighbors.
+    let before = if plan.focus != 0 && plan.focus <= first { plan.focus - 1 }
+        else { panel_seek(rows, first, false) }
+    let after = if plan.focus > end { plan.focus - 1 } else { panel_seek(rows, end, true) }
+    plan.previous = panel_single(plan, before, count)
+    plan.next = panel_single(plan, after, count)
+    plan
+}

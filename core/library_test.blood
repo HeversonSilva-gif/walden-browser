@@ -1,0 +1,232 @@
+namespace walden
+
+test "a linked note keeps its original space and an unlinked one takes the current space" {
+    let state = Session { space: 3 }
+    let out = Vec.filled<u8>(160, 0)
+    let facts = LibraryFacts { kind: 29, linked: 1, source: 2 }
+    assert library_note(state, facts, mut out).space == 2
+    facts.source = 0
+    assert library_note(state, facts, mut out).accepted == 0
+    facts.linked = 0
+    assert library_note(state, facts, mut out).space == 3
+    facts.source = 4
+    assert library_note(state, facts, mut out).accepted == 0
+}
+
+test "library rejects unknown commands and invalid owners before publication" {
+    let rows = Vec.new<DomainSessionRow>()
+    let out = Vec.filled<u8>(160, 5)
+    let state = Session { space: 2 }
+    let item = LibraryFacts { kind: REMOVE_SESSION, owner: 2 }
+    assert library(state, item, rows, mut out).accepted == 1
+    for owner in [0u32, 1, 3] {
+        item.owner = owner
+        item.kind = REMOVE_NOTE
+        assert library(state, item, rows, mut out).accepted == 0
+        item.kind = REMOVE_SESSION
+        assert library(state, item, rows, mut out).accepted == 0
+    }
+    assert library(Session { space: 0 }, LibraryFacts { kind: REMOVE_SESSION }, rows, mut out).accepted == 0
+    assert library(state, LibraryFacts { kind: 999 }, rows, mut out).accepted == 0
+    assert out[0] == 5
+}
+
+test "messages respect the exact byte budget and never write a partial label" {
+    let rows = [DomainSessionRow { id: 1, space: 1 }]
+    let input = LibraryFacts { kind: 42, serial: 1, empty: 1, count: 1 }
+    let short = Vec.filled<u8>(1, 7)
+    assert library(Session {}, input, rows, mut short).accepted == 0
+    assert short[0] == 7
+    let n = "Sessão 2".len()
+    let out = Vec.filled<u8>(n + 1, 7)
+    let ok = library(Session {}, input, rows, mut out)
+    assert ok.accepted == 1 && ok.bytes.to_u64() == n && out[n] == 7
+    assert std.bytes.to_str(out[0..n])? == "Sessão 2"
+    let exact = Vec.filled<u8>(n, 0)
+    assert library(Session {}, input, rows, mut exact).bytes.to_u64() == n
+}
+
+test "waiting precedes blank draft errors and deletion checks the live edit" {
+    let state = Session { space: 2 }
+    let out = Vec.filled<u8>(192, 0)
+    let rows = Vec.new<DomainSessionRow>()
+    let note = LibraryFacts { kind: 29, empty: 1, waiting: 1 }
+    let held = library(state, note, rows, mut out)
+    assert held.accepted == 0 && std.bytes.to_str(out[0..held.bytes.to_u64()])? == "Lendo a posição da página. A nota continua em edição."
+    note.waiting = 0
+    let blank = library(state, note, rows, mut out)
+    assert blank.accepted == 0 && std.bytes.to_str(out[0..blank.bytes.to_u64()])? == "Escreva algo antes de salvar."
+    let erase = LibraryFacts { kind: REMOVE_NOTE, owner: 2, index: 3, editing: 4 }
+    assert library(state, erase, rows, mut out).bytes != 0
+    erase.index = 4294967295
+    assert library(state, erase, rows, mut out).accepted == 0
+    erase.index = 0
+    assert library(state, erase, rows, mut out).accepted == 1
+}
+
+test "bookmarks authorize exact-key removal, capture or the unsampled destination" {
+    let state = Session { space: 2 }
+    let facts = LibraryFacts { kind: KEY_BOOKMARK, source: 2, count: 2 }
+    let out = Vec.new<u8>()
+    let remove = library(state, facts, [], mut out)
+    assert remove.accepted == 1 && remove.edit == LIBRARY_REMOVE
+    facts.source = 1
+    assert library(state, facts, [], mut out).accepted == 0
+    facts.source = 2
+    facts.count = 0
+    facts.owner = 2
+    assert library(state, facts, [], mut out).accepted == 0
+    facts.live = 1
+    let loading = library(state, facts, [], mut out)
+    assert loading.accepted == 1 && loading.edit == LIBRARY_APPEND
+    facts.ready = 1
+    let sample = library(state, facts, [], mut out)
+    assert sample.accepted == 1 && sample.edit == LIBRARY_CAPTURE
+    facts.owner = 1
+    assert library(state, facts, [], mut out).accepted == 0
+    facts.owner = 2
+    facts.empty = 1
+    assert library(state, facts, [], mut out).accepted == 0
+}
+
+test "a delayed favorite follows its original tab and never duplicates a newer entry" {
+    let state = Session { space: 2 }
+    let reply = DomainReply { id: 3, live: 1, generation: 9, current_generation: 9 }
+    let capture = DomainCapture { kind: CAPTURE_FAVORITE, same_request: 1, owner: 1, source_space: 1, bookmarked: 1 }
+    let duplicate = capture_page(state, reply, capture)
+    assert duplicate.update_position == 1 && duplicate.add_favorite == 0
+    capture.bookmarked = 0
+    capture.owner = 2
+    assert capture_page(state, reply, capture).add_favorite == 0
+    capture.owner = 1
+    assert capture_page(state, reply, capture).add_favorite == 1
+    assert capture_page(Session { space: 0 }, reply, capture).add_favorite == 0
+    reply.current_generation = 10
+    let stale = capture_page(state, reply, capture)
+    assert stale.add_favorite == 0 && stale.update_position == 0
+}
+
+test "following a link chooses the first match, a ready copy or the active tab" {
+    let state = Session { space: 2 }
+    let facts = LibraryFacts { kind: FOLLOW_NOTE, owner: 2 }
+    let rows = [DomainSessionRow { id: 1, space: 1 }, DomainSessionRow { id: 4, space: 2 },
+                DomainSessionRow { id: 7, space: 2 }]
+    assert library_follow(state, facts, rows).id == 4
+    rows[2].live = 1
+    assert library_follow(state, facts, rows).id == 7
+    state.active = 4
+    let wait = library_follow(state, facts, rows)
+    assert wait.id == 4 && wait.seek == 0
+    rows[1].failed = 1
+    assert library_follow(state, facts, rows).seek == 1
+    let open = library_follow(state, facts, rows[0..2])
+    assert open.accepted == 1 && open.id == 0
+    facts.owner = 1
+    assert library_follow(state, facts, rows).accepted == 0
+    facts.owner = 2
+    facts.empty = 1
+    assert library_follow(state, facts, rows).accepted == 0
+}
+
+test "session saves preserve full serial, pinned selection and pending count" {
+    let state = Session { active: 5 }
+    let rows = [DomainSessionRow { id: 4, space: 1, pinned: 1 }, DomainSessionRow { id: 5, space: 1, live: 1 }]
+    let input = LibraryFacts { kind: 42, serial: 4294967296, count: 9, empty: 1 }
+    let out = Vec.filled<u8>(128, 0)
+    let result = library(state, input, rows, mut out)
+    let save = result.save
+    assert result.accepted == 1 && save.serial == 4294967296 && save.pending == 1
+    assert save.selected == 1 && save.pinned == 1 && std.bytes.to_str(out[0..result.bytes.to_u64()])? == "Sessão 10"
+    input.serial = std.u64.MAX
+    input.empty = 0
+    let sleeping = library_save(state, input, rows[0..1], mut out)
+    assert sleeping.save.serial == std.u64.MAX && sleeping.save.pending == 0 && sleeping.bytes == 0
+    assert library_save(state, input, [], mut out).bytes != 0
+    input.empty = 1
+    input.count = std.u64.MAX
+    assert library_save(state, input, rows, mut out).accepted == 0
+    input.count = 2
+    rows[0].space = 3
+    assert library_save(state, input, rows, mut out).accepted == 0
+}
+
+test "saved session consumes each original slot once across a switch and a late document" {
+    let state = Session { space: 2, active: 8 }
+    let rows = [DomainSessionRow { id: 7, space: 2, pinned: 1, live: 1 },
+                DomainSessionRow { id: 8, space: 2, live: 1 }]
+    let request = LibraryFacts { kind: 42, serial: 4294967297 }
+    let out = Vec.new<u8>()
+    let save = library(state, request, rows, mut out).save
+    assert save.pending == 2 && save.selected == 1 && save.pinned == 1
+    let receipt = DomainCapture { kind: CAPTURE_SESSION, source_space: 2, serial: save.serial, index: 1 }
+    state.space = 1
+    state.active = 11
+    let reply = DomainReply { id: 11, live: 1, generation: 4, current_generation: 4 }
+    let unrelated = domain_capture(state, reply, receipt, mut save, mut rows)
+    assert unrelated.update_position == 0 && unrelated.commit == 0 && save.pending == 2 && rows[1].live == 1
+    reply.id = 8
+    let first = domain_capture(state, reply, receipt, mut save, mut rows)
+    assert first.update_position == 1 && first.commit == 0 && save.pending == 1
+    let duplicate = domain_capture(state, reply, receipt, mut save, mut rows)
+    assert duplicate.update_position == 0 && duplicate.commit == 0 && save.pending == 1
+    receipt.index = 0
+    reply.id = 7
+    reply.current_generation = 5
+    let last = domain_capture(state, reply, receipt, mut save, mut rows)
+    assert last.update_position == 0 && last.commit == 1 && last.clear_label == 0
+    assert save.space == 2 && save.pending == 0 && rows[0].live == 0 && rows[1].live == 0
+}
+
+test "library final capture commits once and preserves a different workspace label" {
+    let reply = DomainReply { id: 7, live: 1, generation: 1, current_generation: 2 }
+    let rows = [DomainSessionRow { id: 7, space: 2, live: 1 }]
+    let facts = DomainCapture { kind: CAPTURE_SESSION, serial: 8, source_space: 2 }
+    let save = DomainSave { serial: 9, pending: 1, space: 2 }
+    assert domain_capture(Session {}, reply, facts, mut save, mut rows).commit == 0
+    facts.serial = 9
+    facts.source_space = 1
+    let foreign = domain_capture(Session {}, reply, facts, mut save, mut rows)
+    assert save.pending == 1 && foreign.commit == 0 && foreign.update_position == 0
+    facts.source_space = 2
+    let stale = domain_capture(Session {}, reply, facts, mut save, mut rows)
+    assert stale.commit == 1 && stale.clear_label == 0 && stale.update_position == 0
+    reply.generation = 2
+    save.pending = 2
+    rows[0].live = 1
+    assert domain_capture(Session {}, reply, facts, mut save, mut rows).commit == 0
+    save.pending = 1
+    rows[0].space = 1
+    assert domain_capture(Session {}, reply, facts, mut save, mut rows).commit == 0
+    rows[0].space = 2
+    let fresh = domain_capture(Session { space: 2 }, reply, facts, mut save, mut rows)
+    assert fresh.commit == 1 && fresh.clear_label == 1 && fresh.update_position == 1
+    assert rows[0].live == 0 && save.pending == 0
+    assert domain_capture(Session {}, reply, facts, mut save, mut rows).commit == 0
+}
+
+test "shield only toggles an exact host before a possible reload" {
+    let state = Session { space: 2 }
+    let rows = Vec.new<DomainSessionRow>()
+    let out = Vec.filled<u8>(128, 0)
+    let facts = LibraryFacts { kind: 41, index: 1, count: 3 }
+    assert library(state, facts, rows, mut out).edit == LIBRARY_REMOVE
+    facts.index = 3
+    let add = library(state, facts, rows, mut out)
+    assert add.accepted == 1 && add.edit == LIBRARY_APPEND
+    facts.floating = 1
+    let held = library(state, facts, rows, mut out)
+    assert held.accepted == 0 && held.bytes != 0
+    facts.floating = 0
+    facts.empty = 1
+    assert library(state, facts, rows, mut out).accepted == 0
+}
+
+test "a second save cannot steal a serial while page captures are pending" {
+    let input = LibraryFacts { kind: 42, serial: 4, waiting: 1 }
+    let out = Vec.filled<u8>(128, 0)
+    let rows = [DomainSessionRow { id: 1, space: 1, live: 1 }]
+    let held = library(Session {}, input, rows, mut out)
+    assert held.accepted == 0 && held.save.serial == 0
+    let retry = library_save(Session {}, input, [], mut out)
+    assert std.bytes.to_str(out[0..retry.bytes.to_u64()])? == "A sessão anterior ainda está sendo salva."
+}

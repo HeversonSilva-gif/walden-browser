@@ -1,0 +1,267 @@
+namespace walden
+
+// The existence of an encrypted, versioned file records the opt-in. An
+// empty file *payload* means a clean exit. Missing, locked and undecodable
+// archives are distinct states. Never overwrite a pending or broken one.
+priv const JOURNAL_OFF: u32 = 1
+priv const JOURNAL_LIVE: u32 = 2
+priv const JOURNAL_FOUND: u32 = 3
+priv const JOURNAL_ERROR: u32 = 4
+priv const JOURNAL_UNREADABLE: u32 = 5
+
+priv const ENABLE_RECOVERY: u32 = 160
+priv const IMPORT_RECOVERY: u32 = 161
+priv const DISCARD_RECOVERY: u32 = 162
+priv const DISABLE_RECOVERY: u32 = 163
+priv const ACCEPT_RECOVERY: u32 = 164
+priv const CANCEL_RECOVERY: u32 = 165
+priv const RETRY_RECOVERY: u32 = 166
+priv const WRITE_RECOVERY: u32 = 167
+priv const END_RECOVERY: u32 = 168
+priv const BEGIN_RECOVERY: u32 = 169
+priv const FAILED_RECOVERY: u32 = 170
+
+@repr(C) @derive(Copy)
+pub struct Journal {
+    mode: u32 = 0
+    question: u32 = 0
+    space: u32 = 0
+    pages: u32 = 0
+    groups: u32 = 0
+    omitted: u32 = 0
+    since_ns: u64 = 0
+    until_ns: u64 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct JournalEvent {
+    kind: u32
+    // The confirmed action, or the attempted disk effect on FAILED_RECOVERY.
+    answer: u32 = 0
+    now_ns: u64 = 0
+    // The host identifies protected file results. A successful decode
+    // supplies only counts. Addresses never need to cross this boundary.
+    loaded: u32 = 0
+    pages: u32 = 0
+    groups: u32 = 0
+    omitted: u32 = 0
+    // The native collector could not represent the entire input safely.
+    rejected: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct JournalStep {
+    effect: u32 = 0
+    bytes: u32 = 0
+    next: Journal = Journal {}
+}
+
+priv struct JournalDecision {
+    effect: u32 = 0
+    message: str = ""
+    next: Journal
+}
+
+@repr(C) @derive(Copy)
+pub struct JournalCard {
+    space: u32
+    selected: u32 = 0
+    pinned: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct JournalGroup {
+    count: u32 = 0
+    selected: u32 = 0
+    pinned: u32 = 0
+    chosen: u32 = 0
+}
+
+// Groups are aligned with the three workspace slots. A filtered URL can
+// remove the old selection. In that case select the first surviving page.
+priv fn collect_groups(rows: [JournalCard], mut groups: [JournalGroup]) -> u32 {
+    if groups.len() != 3 || rows.len() > 256 { return 0 }
+    let slots = [JournalGroup {}, JournalGroup {}, JournalGroup {}]
+    let count: u32 = 0
+    for row in rows {
+        if !library_space(row.space) || row.selected > 1 || row.pinned > 1 { return 0 }
+        let i = (row.space - 1).to_u64()
+        let item = slots[i]
+        if item.count == 0 { count = count + 1 }
+        if row.selected != 0 {
+            if item.chosen != 0 { return 0 }
+            item.selected = item.count
+            item.chosen = 1
+        }
+        if row.pinned != 0 {
+            if item.pinned != item.count { return 0 }
+            item.pinned = item.pinned + 1
+        }
+        item.count = item.count + 1
+        slots[i] = item
+    }
+    for i in 0..3 { groups[i] = slots[i] }
+    count
+}
+
+priv fn journal_panel(state: Session) -> bool {
+    state.panel == 5 && library_space(state.space) && state.presentation == 0 && state.focus == 0
+}
+
+priv fn dismiss_journal(current: Journal) -> Journal {
+    Journal { question: 0, space: 0, until_ns: 0, ..current }
+}
+
+priv fn expire_journal(state: Session, mut journal: Journal, now: u64) -> bool {
+    if journal.question == 0 || (journal_panel(state) && state.space == journal.space && now < journal.until_ns) {
+        return false
+    }
+    journal = dismiss_journal(journal)
+    true
+}
+
+priv fn journal_allowed(mode: u32, action: u32) -> bool {
+    match action {
+        ENABLE_RECOVERY => mode == JOURNAL_OFF,
+        IMPORT_RECOVERY | DISCARD_RECOVERY => mode == JOURNAL_FOUND,
+        DISABLE_RECOVERY => mode == JOURNAL_LIVE || mode == JOURNAL_ERROR,
+        RETRY_RECOVERY => mode == JOURNAL_ERROR,
+        _ => false,
+    }
+}
+
+priv fn start_journal(ask: JournalEvent) -> Journal {
+    if ask.loaded == 0 { return Journal {} }
+    if ask.loaded == 1 { return Journal { mode: JOURNAL_OFF } }
+    if ask.loaded != 2 || ask.groups > 3 || ask.pages > 256 || ask.groups > ask.pages ||
+        (ask.groups == 0 && ask.pages != 0) { return Journal { mode: JOURNAL_UNREADABLE } }
+    if ask.groups == 0 { return Journal { mode: JOURNAL_LIVE, omitted: ask.omitted } }
+    Journal { mode: JOURNAL_FOUND, pages: ask.pages, groups: ask.groups, omitted: ask.omitted }
+}
+
+// Record the first mutation, not the latest one. Rapid page changes are
+// coalesced but cannot starve the write indefinitely. No idle polling.
+priv const JOURNAL_DELAY: u64 = 5_000_000_000
+
+priv fn journal_deadline(state: Session, journal: Journal) -> u64 {
+    if journal.mode != JOURNAL_LIVE || journal.since_ns == 0 || state.presentation != 0 { return std.u64.MAX }
+    limit_ns(journal.since_ns, JOURNAL_DELAY)
+}
+
+priv fn journal_timer(mut wake: WakePlan, state: Session, mut journal: Journal, now: u64, changed: u32) {
+    if changed != 0 && journal.mode == JOURNAL_LIVE && journal.since_ns == 0 {
+        journal.since_ns = std.num.max(now, 1)
+    }
+    if expire_journal(state, mut journal, now) {
+        wake.redraw = 1
+    } else if journal.question != 0 {
+        wake.next_ns = std.num.min(wake.next_ns, journal.until_ns - now)
+    }
+    let limit = journal_deadline(state, journal)
+    if limit == std.u64.MAX { return }
+    if now >= limit {
+        wake.journal = 1
+    } else {
+        wake.next_ns = std.num.min(wake.next_ns, limit - now)
+    }
+}
+
+priv fn live_copy(data: Journal) -> bool {
+    (data.mode == JOURNAL_LIVE || data.mode == JOURNAL_ERROR) && (data.pages != 0 || data.omitted != 0)
+}
+
+// Keep the last published counts. A failed save stays paused until a retry.
+// A failed confirmation is spent even if I/O outlasted its consent window.
+priv fn journal_failure(current: Journal, effect: u32) -> JournalDecision {
+    if effect == WRITE_RECOVERY || effect == 0 {
+        if current.mode == JOURNAL_LIVE && current.since_ns != 0 {
+            let next = dismiss_journal(current)
+            next.mode = JOURNAL_ERROR
+            next.since_ns = 0
+            return JournalDecision { next, message: "Falha ao atualizar a cópia. Confira Sessões." }
+        }
+    } else if (effect == current.question && journal_allowed(current.mode, effect)) ||
+              (effect == DISCARD_RECOVERY && live_copy(current)) {
+        return JournalDecision { next: dismiss_journal(current), message: "Não consegui concluir a operação. A cópia foi preservada." }
+    }
+    JournalDecision { next: current }
+}
+
+priv fn journal_event(state: Session, current: Journal, ask: JournalEvent,
+                      rows: [JournalCard], mut groups: [JournalGroup]) -> JournalDecision {
+    if ask.kind == FAILED_RECOVERY { return journal_failure(current, ask.answer) }
+    let next = current
+    expire_journal(state, mut next, ask.now_ns)
+    let plan = JournalDecision { next }
+    if ask.kind == BEGIN_RECOVERY && current.mode == 0 {
+        plan.next = start_journal(ask)
+        // Adopt only a validated, decrypted archive from the initial read.
+        if plan.next.mode == JOURNAL_LIVE || plan.next.mode == JOURNAL_FOUND { plan.effect = BEGIN_RECOVERY }
+        if plan.next.mode == JOURNAL_FOUND { plan.message = "Há abas para recuperar em Sessões." }
+        if plan.next.mode == JOURNAL_UNREADABLE { plan.message = "A cópia de recuperação não pôde ser lida e foi preservada." }
+        return plan
+    }
+    if ask.kind == END_RECOVERY {
+        plan.next = dismiss_journal(current)
+        plan.next.since_ns = 0
+        if live_copy(current) {
+            plan.effect = DISCARD_RECOVERY
+            plan.next = Journal { mode: JOURNAL_LIVE }
+        }
+        return plan
+    }
+    if ask.kind == WRITE_RECOVERY {
+        let limit = journal_deadline(state, current)
+        if limit == std.u64.MAX || ask.now_ns < limit { return plan }
+        if ask.rejected != 0 { return journal_failure(current, WRITE_RECOVERY) }
+        let count = collect_groups(rows, mut groups)
+        if groups.len() != 3 || (count == 0 && rows.len() != 0) {
+            return journal_failure(current, WRITE_RECOVERY)
+        }
+        plan.next.since_ns = 0
+        plan.next.pages = rows.len().to_u32()
+        plan.next.groups = count
+        plan.next.omitted = ask.omitted
+        if !rows.is_empty() || current.pages != 0 || current.omitted != ask.omitted { plan.effect = WRITE_RECOVERY }
+        return plan
+    }
+    if !journal_panel(state) { return plan }
+    if ask.kind == CANCEL_RECOVERY {
+        plan.next = dismiss_journal(current)
+        return plan
+    }
+    if ask.kind == ACCEPT_RECOVERY {
+        if ask.answer != plan.next.question || !journal_allowed(current.mode, ask.answer) { return plan }
+        plan.effect = ask.answer
+        plan.next = if ask.answer == DISABLE_RECOVERY { Journal { mode: JOURNAL_OFF } }
+            else { Journal { mode: JOURNAL_LIVE, since_ns: std.num.max(ask.now_ns, 1) } }
+        if ask.answer == IMPORT_RECOVERY { plan.message = "Sessões recuperadas. Revise as abas antes de abrir." }
+        return plan
+    }
+    if plan.next.question != 0 || !journal_allowed(current.mode, ask.kind) { return plan }
+    if ask.kind == RETRY_RECOVERY {
+        plan.next.mode = JOURNAL_LIVE
+        plan.next.since_ns = std.num.max(ask.now_ns, 1)
+    } else {
+        plan.next.question = ask.kind
+        plan.next.space = state.space
+        plan.next.until_ns = limit_ns(ask.now_ns, CONSENT_NS)
+    }
+    plan
+}
+
+// Only the proposed decision crosses the ABI. Native code publishes it
+// after success or reports the failed effect against the unchanged state.
+@export("walden_journal_v3")
+pub fn journal_step(state: Session, current: Journal, ask: JournalEvent,
+                    rows: [JournalCard], mut groups: [JournalGroup], mut out: [u8]) -> JournalStep {
+    let plan = journal_event(state, current, ask, rows, mut groups)
+    let size = plan.message.len()
+    if size > out.len() {
+        // A missing notice must neither authorize an import nor undo a failure.
+        if plan.effect == IMPORT_RECOVERY { return JournalStep { next: dismiss_journal(current) } }
+        return JournalStep { effect: plan.effect, next: plan.next }
+    }
+    for i in 0..size { out[i] = plan.message.byte(i) }
+    JournalStep { effect: plan.effect, next: plan.next, bytes: size.to_u32() }
+}

@@ -1,0 +1,152 @@
+namespace walden
+
+// Positions and identities only. Native code retains at most 24 links in
+// volatile memory. Neither these records nor the URLs go into the profile.
+priv const CLOSED_LIMIT: u64 = 24
+priv const REOPEN_TAB: u32 = 16
+priv const FORGET_TAB: u32 = 17
+
+@repr(C) @derive(Copy)
+pub struct ClosedTab {
+    id: u32 = 0
+    space: u32 = 0
+    left: u32 = 0
+    right: u32 = 0
+    ordinal: u64 = 0
+}
+
+priv fn closing_place(tabs: [Tab], id: u32) -> ClosedTab {
+    let place = ClosedTab {}
+    if id == 0 { return place }
+    for tab in tabs {
+        if tab.id == id {
+            place.space = tab.space
+            break
+        }
+    }
+    if !library_space(place.space) { return ClosedTab {} }
+    let location = tab_place(tabs, place.space, id)
+    place.id = id
+    place.ordinal = location.ordinal
+    if location.ordinal > 0 { place.left = tabs[location.left].id }
+    if location.ordinal + 1 < location.count { place.right = tabs[location.right].id }
+    place
+}
+
+// Keep newest first. An item is evicted only after the original close
+// succeeded. The caller releases the corresponding text by the returned ID.
+priv fn remember_tab(mut recent: [ClosedTab], place: ClosedTab, mut effects: DomainEffects) {
+    if place.id == 0 || recent.is_empty() { return }
+    let count = std.num.min(recent.len(), CLOSED_LIMIT)
+    effects.erased = recent[count - 1].id
+    if effects.erased != 0 { forget_tab(mut recent, count - 1, 0) }
+    // B may already be closed when closing C in [A, B, C]. Preserve
+    // that adjacency instead of recording A as both entries' left edge.
+    let record = place
+    for i in 0..count {
+        let saved = recent[i]
+        if saved.space != place.space || saved.id == 0 { continue }
+        if saved.right == place.id { record.left = saved.id }
+        if saved.left == place.id { record.right = saved.id }
+    }
+    for offset in 1..count {
+        let i = count - offset
+        recent[i] = recent[i - 1]
+    }
+    recent[0] = record
+    effects.remember = place.id
+}
+
+priv fn recent_index(state: Session, recent: [ClosedTab], id: u32) -> u64 {
+    if !library_space(state.space) || state.presentation != 0 { return recent.len() }
+    for i in 0..std.num.min(recent.len(), CLOSED_LIMIT) {
+        let entry = recent[i]
+        if entry.id == 0 || entry.space != state.space { continue }
+        if id == 0 || id == entry.id { return i }
+    }
+    recent.len()
+}
+
+// Reopening always allocates a fresh ID. Relink any surviving neighbours of
+// the old entry so that reopening a chain in either order preserves the rail.
+priv fn forget_tab(mut recent: [ClosedTab], at: u64, replacement: u32) {
+    let entry = recent[at]
+    let count = std.num.min(CLOSED_LIMIT, recent.len())
+    for i in 0..count {
+        if i >= at {
+            recent[i] = if i + 1 < count { recent[i + 1] } else { ClosedTab {} }
+        }
+        if recent[i].space != entry.space { continue }
+        if recent[i].left == entry.id {
+            recent[i].left = if replacement == 0 { entry.left } else { replacement }
+        }
+        if recent[i].right == entry.id {
+            recent[i].right = if replacement == 0 { entry.right } else { replacement }
+        }
+    }
+}
+
+// Follow closed neighbours to a live anchor. The limit bounds even a
+// malformed or cyclic chain and prevents a cross-workspace lookup.
+priv fn rail_anchor(state: Session, recent: [ClosedTab], id: u32, right: bool) -> u32 {
+    let key = id
+    for _ in 0..CLOSED_LIMIT {
+        if key == 0 { return 0 }
+        let at = recent_index(state, recent, key)
+        if at >= recent.len() { return key }
+        key = if right { recent[at].right } else { recent[at].left }
+    }
+    0
+}
+
+priv fn tab_position(state: Session, tabs: [Tab], recent: [ClosedTab], place: ClosedTab) -> u64 {
+    let previous = rail_anchor(state, recent, place.left, false)
+    let next = rail_anchor(state, recent, place.right, true)
+    let ordinal: u64 = 0
+    let left = tabs.len()
+    let fallback = tabs.len()
+    for i in 0..tabs.len() {
+        let tab = tabs[i]
+        if tab.space != place.space || tab.id == 0 { continue }
+        if tab.id == next { return i }
+        if tab.id == previous { left = i + 1 }
+        if ordinal == place.ordinal { fallback = i }
+        ordinal = ordinal + 1
+    }
+    if left < tabs.len() { left } else { fallback }
+}
+
+priv fn recover(mut state: Session, mut tabs: [Tab], mut recent: [ClosedTab], action: DomainAction) -> DomainEffects {
+    // A named item comes from the Sessions panel. A stale click or menu
+    // may never consume another space's record.
+    if action.arg != 0 && state.panel != 5 { return DomainEffects {} }
+    let at = recent_index(state, recent, action.arg)
+    if at == recent.len() { return DomainEffects {} }
+    let place = recent[at]
+    if action.command == FORGET_TAB {
+        if action.arg == 0 { return DomainEffects {} }
+        forget_tab(mut recent, at, 0)
+        return DomainEffects { accepted: 1, erased: place.id }
+    }
+    if tabs.is_empty() || tabs[tabs.len() - 1].id != 0 { return DomainEffects {} }
+    let last = tabs.len() - 1
+    for i in 0..last {
+        if tabs[i].id == 0 || tabs[i].id == place.id { return DomainEffects {} }
+    }
+    let before = state
+    let position = std.num.max(tab_position(state, tabs, recent, place), pin_boundary(tabs, state.space))
+    if step(mut state, mut tabs, 1, 0) == 0 { return DomainEffects {} }
+    // The host passes a compact list with exactly one reserved tail slot.
+    if position < last {
+        let restored = tabs[last]
+        for offset in 0..(last - position) {
+            let ix = last - offset
+            tabs[ix] = tabs[ix - 1]
+        }
+        tabs[position] = restored
+    }
+    forget_tab(mut recent, at, state.active)
+    let effects = domain_effects(before, state, action, 1)
+    effects.restored = place.id
+    effects
+}

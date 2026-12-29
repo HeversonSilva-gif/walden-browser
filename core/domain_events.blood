@@ -1,0 +1,153 @@
+namespace walden
+
+// Window ids, keyboard state and physical sizes belong to winit. Only events
+// that affect visibility, focus or input routing need a policy decision.
+priv const MAIN_WINDOW: u32 = 1
+priv const VIDEO_WINDOW: u32 = 2
+priv const PAGE_WINDOW: u32 = 3
+priv const WINDOW_CLOSE: u32 = 1
+priv const WINDOW_OCCLUDED: u32 = 2
+priv const WINDOW_RESIZE: u32 = 3
+priv const WINDOW_SCALE: u32 = 4
+priv const WINDOW_PRESS: u32 = 5
+priv const WINDOW_LEFT: u32 = 6
+priv const WINDOW_CONTEXT: u32 = 7
+priv const WINDOW_RIGHT: u32 = 8
+priv const WINDOW_BACK: u32 = 9
+priv const WINDOW_FORWARD: u32 = 10
+priv const WINDOW_KEY: u32 = 11
+
+@repr(C) @derive(Copy)
+pub struct DomainWindow {
+    target: u32
+    event: u32
+    hidden: u32 = 0
+    minimized: u32 = 0
+    was_hidden: u32 = 0
+    key: DomainKey = DomainKey {}
+}
+
+@repr(C) @derive(Copy)
+pub struct DomainRoute {
+    exit_app: u32 = 0
+    return_video: u32 = 0
+    hidden: u32 = 0
+    sync: u32 = 0
+    redraw: u32 = 0
+    focus: u32 = 0
+    resize: u32 = 0
+    context: u32 = 0
+    forward: u32 = 0
+    travel: u32 = 0
+    binding: VisualRoute = VisualRoute {}
+}
+
+// Winit can deliver keys to the detached child as well as the top-level
+// player. Both use its owner ID, while focus stays on the main window only
+// for editor commands. No IME or ordinary typed text is sent to this ABI.
+@export("walden_window_input_v2")
+pub fn window_input(state: Session, input: DomainWindow, name: [u8]) -> DomainRoute {
+    if input.event != WINDOW_KEY { return domain_window(input) }
+    if input.target < MAIN_WINDOW || input.target > PAGE_WINDOW { return DomainRoute {} }
+    let key = input.key
+    if key.synthetic != 0 { return DomainRoute {} }
+    if key.released != 0 {
+        let player = key.floating != 0 && name.len() <= 6
+        let text = if player { std.bytes.to_str(name) ?? "" } else { "" }
+        return DomainRoute { forward: domain_flag(text != "Escape" && text != "Space") }
+    }
+    let binding = domain_shortcut(state, key, name)
+    let editor = binding.code == KEY_ADDRESS || binding.code == KEY_HOME || binding.code == 121
+    DomainRoute { binding, focus: domain_flag(editor), forward: domain_flag(binding.code == 0) }
+}
+
+priv fn domain_window(input: DomainWindow) -> DomainRoute {
+    let event = input.event
+    if event < WINDOW_CLOSE || event > WINDOW_FORWARD { return DomainRoute {} }
+    if event == WINDOW_BACK || event == WINDOW_FORWARD {
+        if input.target == PAGE_WINDOW {
+            return DomainRoute { travel: if event == WINDOW_BACK { LEAVE_BACK } else { LEAVE_FORWARD } }
+        }
+        event = WINDOW_PRESS
+    }
+    if input.target == VIDEO_WINDOW {
+        if event == WINDOW_CLOSE { return DomainRoute { return_video: 1 } }
+        if event == WINDOW_SCALE { return DomainRoute { hidden: input.was_hidden, sync: 1 } }
+        if event == WINDOW_OCCLUDED || event == WINDOW_RESIZE {
+            return DomainRoute { hidden: input.hidden, sync: 1 }
+        }
+        return DomainRoute {}
+    }
+    if input.target == MAIN_WINDOW {
+        if event == WINDOW_CLOSE { return DomainRoute { exit_app: 1 } }
+        if event == WINDOW_OCCLUDED || event == WINDOW_RESIZE {
+            let hidden = input.hidden != 0 || (event == WINDOW_RESIZE && input.minimized != 0)
+            return DomainRoute {
+                hidden: domain_flag(hidden), forward: 1, redraw: domain_flag(!hidden),
+                sync: domain_flag(event == WINDOW_OCCLUDED || hidden != (input.was_hidden != 0))
+            }
+        }
+        let pressed = event == WINDOW_PRESS || event == WINDOW_LEFT || event == WINDOW_RIGHT
+        return DomainRoute { focus: domain_flag(pressed), forward: 1 }
+    }
+    if input.target == PAGE_WINDOW {
+        if event == WINDOW_RESIZE && input.hidden == 0 { return DomainRoute { resize: 1 } }
+        // The page menu owns the whole right click. Only release may start
+        // the asynchronous hit test at the last native cursor position.
+        if event == WINDOW_RIGHT { return DomainRoute {} }
+        if event == WINDOW_CONTEXT { return DomainRoute { context: 1 } }
+        return DomainRoute { focus: domain_flag(event == WINDOW_LEFT), forward: 1 }
+    }
+    DomainRoute {}
+}
+
+@repr(C) @derive(Copy)
+pub struct DomainReply {
+    id: u32
+    live: u32 = 0
+    visible: u32 = 0
+    player: u32 = 0
+    generation: u64 = 0
+    current_generation: u64 = 0
+}
+
+priv fn domain_current(reply: DomainReply) -> bool {
+    reply.id != 0 && reply.live != 0 && reply.generation == reply.current_generation
+}
+
+@repr(C) @derive(Copy)
+pub struct DomainDelivery {
+    page: u32 = 0
+    context: u32 = 0
+}
+
+// A visible player may still receive its own menu in the background.
+priv fn domain_delivery(state: Session, reply: DomainReply) -> DomainDelivery {
+    let page = domain_current(reply)
+    DomainDelivery {
+        page: domain_flag(page),
+        context: domain_flag(page && reply.visible != 0 && (state.active == reply.id || reply.player != 0)),
+    }
+}
+
+@derive(Copy)
+priv struct DomainUpdate {
+    record_check: u32 = 0
+    notify: u32 = 0
+}
+
+priv fn domain_update(state: Session, manual: u32, ready: u32, error: u32) -> DomainUpdate {
+    let announce = ready != 0 || (manual != 0 && state.panel != 10)
+    DomainUpdate {
+        record_check: domain_flag(error == 0),
+        notify: domain_flag(state.presentation == 0 && announce)
+    }
+}
+
+priv fn update_panel_open(state: Session) -> bool {
+    state.panel == 10 && state.presentation == 0 && state.focus == 0
+}
+
+priv fn domain_restart(state: Session, ready: u32, confirmed: u32) -> u32 {
+    domain_flag(update_panel_open(state) && ready == 1 && confirmed == 1)
+}

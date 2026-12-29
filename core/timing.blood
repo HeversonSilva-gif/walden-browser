@@ -1,0 +1,159 @@
+namespace walden
+
+// One foreground attempt at a time. Tab and document tokens exist only
+// until it ends. The retained columns contain durations alone.
+priv const TIME_CANCEL: u32 = 0
+priv const TIME_OPEN: u32 = 1
+priv const TIME_SWITCH: u32 = 2
+priv const TIME_RESUME: u32 = 3
+priv const TIME_DOCUMENT: u32 = 4
+priv const TIME_FRAME: u32 = 5
+priv const TIME_FAILED: u32 = 6
+priv const TIME_PIP: u32 = 7
+
+// The native side commits this cadence only if the same surface is
+// still present after processing the other deadlines in this batch.
+@repr(C) @derive(Copy)
+pub struct TimingProbe {
+    seen: u64 = 0
+    deferred_ms: u32 = 0
+    // Output only. A deferred player needs a write-back only on a cadence change.
+    refresh: u32 = 0
+}
+
+priv fn time_player(mut frame: PendingFrame) {
+    let previous = frame.probe.deferred_ms
+    let fresh = frame.received > frame.probe.seen && frame.received != frame.submitted
+    if !fresh || frame.submitted == 0 {
+        frame.probe.deferred_ms = 0
+    } else if frame.paint == 0 {
+        frame.probe.deferred_ms = frame.period_ms
+    } else if frame.probe.deferred_ms != frame.period_ms {
+        // The previously scheduled deadline no longer applies after
+        // a focus change or a new player entering the group.
+        frame.probe.deferred_ms = 0
+    }
+    frame.probe.refresh = domain_flag(frame.paint == 0 && frame.probe.deferred_ms != previous)
+}
+
+@repr(C) @derive(Copy)
+pub struct TimingSignal {
+    kind: u32 = 0
+    id: u32 = 0
+    generation: u64 = 0
+    ns: u64 = 0
+    period_ms: u32 = 0
+    ready: u8 = 0
+    revoke: u8 = 0
+    blank: u8 = 0
+    failed: u8 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct TimingSample {
+    open_ns: u64 = 0
+    switch_ns: u64 = 0
+    resume_ns: u64 = 0
+}
+
+@repr(C)
+pub struct TimingState {
+    pending: TimingSignal = TimingSignal {}
+    first: TimingSignal = TimingSignal {}
+    open_next: u64 = 0
+    switch_next: u64 = 0
+    resume_next: u64 = 0
+    cancelled: u64 = 0
+    failed: u64 = 0
+    hidden: u64 = 0
+    scheduled: u64 = 0
+    late: u64 = 0
+}
+
+priv fn end_timing(mut state: TimingState, reason: u32) {
+    if state.pending.id == 0 { return }
+    if reason == TIME_FAILED { state.failed = state.failed + 1 }
+    if reason == TIME_CANCEL { state.cancelled = state.cancelled + 1 }
+    state.pending = TimingSignal {}
+    state.first = TimingSignal {}
+}
+
+priv fn record_timing(mut state: TimingState, mut rows: [TimingSample], ns: u64) {
+    let n = rows.len()
+    match state.pending.kind {
+        TIME_OPEN => {
+            rows[state.open_next].open_ns = ns
+            state.open_next = (state.open_next + 1) % n
+        },
+        TIME_SWITCH => {
+            rows[state.switch_next].switch_ns = ns
+            state.switch_next = (state.switch_next + 1) % n
+        },
+        TIME_RESUME => {
+            rows[state.resume_next].resume_ns = ns
+            state.resume_next = (state.resume_next + 1) % n
+        },
+        _ => (),
+    }
+    end_timing(mut state, TIME_FRAME)
+}
+
+// A static document can finish after its last frame. Both observations
+// must belong to the same document. The later one sets the usable time.
+priv fn timing_signal(mut state: TimingState, mut rows: [TimingSample], event: TimingSignal) {
+    let kind = event.kind
+    if kind == TIME_PIP {
+        // Only fresh frames previously deferred by the scheduler arrive here.
+        // Compare with their actual cadence, even when the PiP budget changes.
+        let period = event.period_ms.to_u64() * 1000000
+        if period == 0 || event.ns < period { return }
+        state.scheduled = state.scheduled + 1
+        if event.ns >= period * 2 { state.late = state.late + 1 }
+        return
+    }
+    if kind >= TIME_OPEN && kind <= TIME_RESUME {
+        end_timing(mut state, TIME_CANCEL)
+        if event.id == 0 { return }
+        state.pending = event
+        if kind == TIME_SWITCH {
+            state.first = TimingSignal { kind: TIME_DOCUMENT, ready: 1, ..event }
+        }
+        return
+    }
+    let start = state.pending
+    let cancel_all = kind == TIME_CANCEL && event.id == 0
+    if start.id == 0 || (event.id != start.id && !cancel_all) { return }
+    if kind == TIME_FAILED || event.failed != 0 {
+        end_timing(mut state, TIME_FAILED)
+        return
+    }
+    let replaced = kind == TIME_DOCUMENT && state.first.kind == TIME_DOCUMENT
+        && (event.revoke != 0 || event.ready == 0)
+    if kind == TIME_CANCEL || event.blank != 0 || replaced {
+        end_timing(mut state, TIME_CANCEL)
+        return
+    }
+    if kind != TIME_FRAME && (kind != TIME_DOCUMENT || event.ready == 0) { return }
+    if event.generation == 0 || event.ns < start.ns || event.ns < state.first.ns { return }
+    if start.kind == TIME_SWITCH && event.generation != start.generation {
+        end_timing(mut state, TIME_CANCEL)
+        return
+    }
+    if state.first.generation != event.generation {
+        state.first = event
+    } else if state.first.kind != kind && event.ns > start.ns {
+        record_timing(mut state, mut rows, event.ns - start.ns)
+    }
+}
+
+@export("walden_timing_events_v2")
+pub fn timing_events(mut state: TimingState, mut rows: [TimingSample], events: [TimingSignal], hidden: u64) -> u32 {
+    if rows.len() != 64 || events.len() > 64 { return 0 }
+    let before = state
+    state.hidden = state.hidden + std.num.min(std.u64.MAX - state.hidden, hidden)
+    for event in events { timing_signal(mut state, mut rows, event) }
+    // An unfinished attempt alone cannot change the displayed figures.
+    domain_flag(state.open_next != before.open_next || state.switch_next != before.switch_next
+        || state.resume_next != before.resume_next || state.cancelled != before.cancelled
+        || state.failed != before.failed || state.hidden != before.hidden || state.scheduled != before.scheduled)
+}

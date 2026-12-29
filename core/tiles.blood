@@ -1,0 +1,206 @@
+namespace walden
+
+priv const TILE_GRID: u32 = 140
+priv const TILE_FEATURE: u32 = 141
+priv const TILE_UNDO: u32 = 142
+priv const TILE_RETURN: u32 = 143
+
+priv fn tile_button(mut doc: Document, space: u32, action: u32, text: str) {
+    let label = store_label(mut doc, text)
+    doc.rows.push(BoardRow { widget: 10, action, argument: space, label })
+}
+
+priv fn tile_controls(mut doc: Document, space: u32, count: u64, featured: bool) {
+    let start = doc.rows.len()
+    let label = store_label(mut doc, "Organizar vídeos em PiP")
+    doc.rows.push(BoardRow { widget: 14, label })
+    paragraph(mut doc, "Só os PiPs visíveis deste espaço no monitor do Walden. Janelas maximizadas ficam de fora.")
+    if count >= 2 {
+        tile_button(mut doc, space, TILE_GRID, "Organizar em mosaico")
+        if featured {
+            tile_button(mut doc, space, TILE_FEATURE, "Ampliar o vídeo da aba ativa")
+        } else {
+            paragraph(mut doc, "Selecione uma aba com PiP para destacar o vídeo.")
+        }
+        tile_button(mut doc, space, TILE_UNDO, "Desfazer último arranjo")
+    }
+    tile_button(mut doc, space, TILE_RETURN, "Devolver vídeos às abas")
+    doc.rows[start].action = (doc.rows.len() - start - 1).to_u32()
+}
+
+// Only ordinary Walden windows on the shell's monitor reach this snapshot.
+// index is the original tab slot, not the ordinal in the filtered batch.
+@repr(C)
+pub struct TileWindow {
+    tab: Tab
+    index: u64
+    ticket: u64
+    dpi: u32
+    frame_w: u32
+    frame_h: u32
+    current: Bounds
+    target: Bounds = Bounds {}
+}
+
+priv fn tile_inside(work: Bounds, rect: Bounds) -> bool {
+    let a = player_box(work)
+    let b = player_box(rect)
+    rect.w > 0 && rect.h > 0 && b.left >= a.left && b.top >= a.top
+        && b.right <= a.right && b.bottom <= a.bottom
+}
+
+priv fn tile_original(item: TileWindow, saved: [TileWindow]) -> Bounds {
+    for old in saved {
+        if old.tab.id != item.tab.id || old.tab.space != item.tab.space { continue }
+        if old.ticket != item.ticket || old.dpi != item.dpi || old.frame_w != item.frame_w
+            || old.frame_h != item.frame_h || !same_bounds(old.target, item.current) { break }
+        return old.current
+    }
+    Bounds {}
+}
+
+// Never publish a partial undo or a tab transition for an invalid group.
+// For a return, the host commits each prepared tab only after SetParent succeeds.
+priv fn tile_scope(state: Session, code: u32, space: u32) -> bool {
+    state.panel == RESOURCES && restore_scope(state, space) && code >= TILE_GRID && code <= TILE_RETURN
+}
+
+priv fn tiles(state: Session, code: u32, space: u32, work: Bounds, controls: Bounds,
+             mut rows: [TileWindow], saved: [TileWindow]) -> u32 {
+    if !tile_scope(state, code, space) { return 0 }
+    let count = rows.len()
+    if count > 25 || work.w == 0 || work.h == 0 || work.w > 2147483647 || work.h > 2147483647 { return 0 }
+    let area = player_box(work)
+    if area.right > 2147483647 || area.bottom > 2147483647 { return 0 }
+    if count == 0 || (count < 2 && code != TILE_RETURN) { return 1 }
+    if code == TILE_UNDO && saved.len() != count { return 4 }
+    let limits = TileLimits {}
+    let hero = count
+    let original = Vec.new<Bounds>()
+    for i in 0..count {
+        let item = rows[i]
+        let tab = item.tab
+        if tab.id == 0 || tab.space != space || tab.floating != 1 || tab.sleeping != 0
+            || item.ticket == 0 || item.dpi == 0 || (i != 0 && rows[i - 1].index >= item.index) { return 0 }
+        for j in 0..i {
+            if rows[j].tab.id == tab.id || rows[j].ticket == item.ticket { return 0 }
+        }
+        if !tile_inside(work, item.current) { return 2 }
+        if code == TILE_RETURN { continue }
+        if !tile_metrics(mut limits, item) { return 2 }
+        if code == TILE_FEATURE && tab.id == state.active { hero = i }
+        if code == TILE_UNDO {
+            let before = tile_original(item, saved)
+            if !tile_inside(work, before) || !tile_metrics(mut limits, TileWindow { current: before, ..item }) {
+                return 4
+            }
+            original.push(before)
+        }
+    }
+    if code == TILE_RETURN {
+        let session = state
+        for item in mut rows {
+            let one = [item.tab]
+            step(mut session, mut one, 11, item.tab.id)
+            item.tab = one[0]
+        }
+        return code
+    }
+    if code == TILE_UNDO {
+        for i in 0..count { rows[i].target = original[i] }
+        return code
+    }
+    if code == TILE_FEATURE && hero == count { return 3 }
+    let grid = tile_grid(area, controls, limits, count, hero < count)
+    if grid.columns == 0 { return 5 }
+    place_tiles(mut rows, grid, limits, hero)
+    for item in rows {
+        if !same_bounds(item.current, item.target) { return code }
+    }
+    6
+}
+
+
+// A batch has exactly one plan and at most one rollback. The second slice
+// contains history when planning, a fresh observation after an OS call.
+// No window handle, monitor reference or screen content crosses the ABI.
+priv const TILE_ROLLBACK: u32 = 144
+priv const TILE_UNCHANGED: u32 = 7
+priv const TILE_UNCERTAIN: u32 = 8
+
+@repr(C) @derive(Copy)
+pub struct TileOrder {
+    code: u32
+    space: u32
+    work: Bounds
+    controls: Bounds = Bounds {}
+    phase: u32 = 0
+    applied: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct TileDecision {
+    action: u32 = 0
+    bytes: u32 = 0
+}
+
+priv fn same_player(expected: TileWindow, seen: TileWindow) -> bool {
+    expected.tab.id == seen.tab.id && expected.tab.space == seen.tab.space &&
+        seen.tab.floating == 1 && seen.tab.sleeping == 0 &&
+        expected.index == seen.index && expected.ticket == seen.ticket &&
+        expected.dpi == seen.dpi && expected.frame_w == seen.frame_w && expected.frame_h == seen.frame_h
+}
+
+// Only roll back a mixed set of *known* positions. A moved, resized or
+// replaced window is no longer owned by the original gesture. In particular,
+// never replay old coordinates when DPI or the work area has changed.
+priv fn verify_tiles(state: Session, order: TileOrder, expected: [TileWindow], seen: [TileWindow]) -> u32 {
+    if !tile_scope(state, order.code, order.space) || order.code == TILE_RETURN ||
+        (order.phase != 1 && order.phase != 2) || expected.len() != seen.len() ||
+        seen.len() < 2 || seen.len() > 25 { return TILE_UNCERTAIN }
+    let original = true
+    let complete = true
+    for i in 0..expected.len() {
+        let item = expected[i]
+        let sample = seen[i]
+        if !same_player(item, sample) || item.tab.space != order.space ||
+            !tile_inside(order.work, item.current) || !tile_inside(order.work, item.target) { return TILE_UNCERTAIN }
+        let before = same_bounds(sample.current, item.current)
+        let after = same_bounds(sample.current, item.target)
+        if !before && !after { return TILE_UNCERTAIN }
+        original = original && before
+        complete = complete && after
+    }
+    if original { return TILE_UNCHANGED }
+    if order.phase == 2 { return TILE_UNCERTAIN }
+    if complete && order.applied == 1 { return order.code }
+    TILE_ROLLBACK
+}
+
+priv fn tile_notice(reason: u32) -> str {
+    match reason {
+        1 => "Faltam PiPs visíveis deste espaço no monitor do Walden.",
+        2 => "Deixe os PiPs inteiros na área útil do monitor e tente de novo.",
+        3 => "Selecione a aba de um PiP visível neste monitor.",
+        4 => "Não há um arranjo para desfazer com estas janelas e posições.",
+        5 => "Os vídeos não cabem sem cobrir Recursos. Mova o Walden ou reduza o grupo.",
+        6 => "Os PiPs já estão nessa posição.",
+        TILE_UNCHANGED => "O Windows não aplicou o arranjo. As posições anteriores foram mantidas.",
+        TILE_UNCERTAIN => "O Windows não confirmou todas as posições. Confira os PiPs.",
+        _ => "O grupo de vídeos mudou. Abra Recursos e tente novamente.",
+    }
+}
+
+@export("walden_tiles_v2")
+pub fn tile_action(state: Session, order: TileOrder, mut rows: [TileWindow], other: [TileWindow], mut text: [u8]) -> TileDecision {
+    let result = if order.phase == 0 {
+        tiles(state, order.code, order.space, order.work, order.controls, mut rows, other)
+    } else {
+        verify_tiles(state, order, rows, other)
+    }
+    if result >= TILE_GRID && result <= TILE_ROLLBACK { return TileDecision { action: result } }
+    let label = tile_notice(result)
+    if label.len() > text.len() { return TileDecision {} }
+    for i in 0..label.len() { text[i] = label.byte(i) }
+    TileDecision { bytes: label.len().to_u32() }
+}

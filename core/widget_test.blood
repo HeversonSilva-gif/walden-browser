@@ -1,0 +1,91 @@
+namespace walden
+
+test "published choices expose selection without changing their workspace and menu commands" {
+    let rows = Vec.filled<BoardRow>(40, BoardRow { widget: 0 })
+    let text = Vec.filled<u8>(8192, 0)
+    let header = board(BoardState { panel: 6, space: 2 }, [], [], [], [], mut rows, mut text)
+    let count: u32 = 0
+    for i in 0..header.rows.to_u64() {
+        let row = rows[i]
+        if row.widget != 3 { continue }
+        count = count + 1
+        assert row.action == 4 && row.argument == count
+        let expected: u32 = if count == 2 { 1 } else { 2 }
+        assert row.style == expected
+    }
+    assert count == 3
+    let menu = board(BoardState { panel: 7, space: 2 }, [], [], [], [], mut rows, mut text)
+    assert menu.rows != 0 && rows[0].widget == 3 && rows[0].style == 0
+    assert rows[0].action == 7 && rows[0].argument == 9
+}
+
+test "cached actions keep panel guards and the live selection for toggles and confirmations" {
+    let rows = Vec.filled<BoardRow>(40, BoardRow { widget: 0 })
+    let text = Vec.filled<u8>(8192, 0)
+    for enabled in [0u32, 1] {
+        let state = BoardState { panel: 10, space: 1, update: UpdateInput { event: 0, installed: 1, automatic: enabled } }
+        let header = board(state, [], [], [], [], mut rows, mut text)
+        let toggle = false
+        for i in 0..header.rows.to_u64() {
+            let row = rows[i]
+            if row.widget == 11 {
+                assert row.action == AUTO_UPDATES && row.argument == 1 - enabled && row.style == enabled
+                toggle = true
+            }
+        }
+        assert toggle
+    }
+    let cancel = BoardRow { widget: 10, action: 36, argument: 1 }
+    assert widget_row(10, cancel).argument == 1
+    let accept = BoardRow { widget: 4, action: LEAVE_ACCEPT }
+    assert widget_row(LEAVE_PANEL, accept).action == LEAVE_ACCEPT
+    assert widget_row(LOCATE_PANEL, accept).action == 0
+    assert widget_row(LEAVE_PANEL, cancel).action == 0
+    assert widget_row(1, BoardRow { widget: 4 }).action == 0
+    let check = BoardRow { widget: 11, action: LOCATE_WORD, style: 1 }
+    assert widget_row(LOCATE_PANEL, check).action == LOCATE_WORD
+    assert widget_row(1, check).action == 0
+}
+
+test "editor presets reuse only the intended focus owner and leave timed note labels intact" {
+    let rows = Vec.filled<BoardRow>(40, BoardRow { widget: 0 })
+    let text = Vec.filled<u8>(8192, 0)
+    let notes = BoardState { panel: 1, space: 1, source_space: 1, source_seconds: 83 }
+    let head = board(notes, [], [], [], [], mut rows, mut text)
+    assert head.rows > 1 && rows[0].widget == 7 && rows[0].action == 1
+    assert rows[0].style == 1 && rows[0].argument == 3
+    assert rows[1].widget == 8 && rows[1].action == 1 && rows[1].style == 1
+    assert read_label(text, rows[1].label) == "1:23"
+    for panel in [4u32, 9, LOCATE_PANEL] {
+        let header = board(BoardState { panel, space: 1 }, [], [], [], [], mut rows, mut text)
+        assert header.rows > 0 && rows[0].widget == 7 && rows[0].argument == 4
+        if panel == LOCATE_PANEL {
+            assert rows[0].action == 6 && rows[0].style == 2
+        } else {
+            assert rows[0].action == 5 && rows[0].style == 0
+        }
+    }
+    for field in [2u32, 3, 4] {
+        assert widget_row(2, BoardRow { widget: 7, action: field }).argument == 0
+    }
+}
+
+test "the painted button order and arrow targets share the saved session slots" {
+    let rows = [BoardRow { widget: 17, action: 23, height: 76.0, argument: 80 }]
+    let view = PanelViewport { panel: 5, width: 300.0, top: 0.0, bottom: 180.0, gap: 6.0,
+        button: 35.0, pending: 24, current: 1, key: 11 }
+    let commands = [OPEN_SESSION, REMOVE_SESSION, OPEN_SESSION, 80u32, REMOVE_SESSION]
+    for i in 0..PANEL_CONTROLS {
+        let control = widget_control(i)
+        let route = panel_route(5, rows[0], control.slot)
+        assert route.code == commands[i] && route.arg == 23
+        if i == 0 { continue }
+        let plan = panel_list(view, rows)
+        assert plan.focus == 1 && plan.column == control.column
+        view.column = plan.column
+    }
+    view.pending = 0
+    view.column = widget_control(3).column
+    assert panel_list(view, rows).column == view.column
+    assert panel_route(1, rows[0], widget_control(4).slot).code == 0
+}

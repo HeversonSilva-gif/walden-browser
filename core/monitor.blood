@@ -1,0 +1,119 @@
+namespace walden
+
+// This short history contains totals only. There are no process identifiers,
+// addresses, captions or timestamps relative to the wall clock.
+@repr(C) @derive(Copy)
+pub struct MeterPoint {
+    used: u32 = 0
+    low: u32 = 0
+    group: u64 = 0
+    age_ms: u32 = 0
+    ram: u64 = 0
+    committed: u64 = 0
+    handles: u64 = 0
+    cpu: f64 = -1.0
+}
+
+@repr(C)
+pub struct MeterChange {
+    points: u32 = 0
+    pressure: u32 = 0
+    latest: Measurement = Measurement {}
+    seconds: u32 = 0
+    peak_mib: u64 = 0
+    average_cpu: f64 = -1.0
+    peak_cpu: f64 = -1.0
+    ram_delta: i64 = 0
+    committed_delta: i64 = 0
+    handle_delta: i64 = 0
+    has_commit: u32 = 0
+    has_handles: u32 = 0
+}
+
+priv fn median_three(a: u64, b: u64, c: u64) -> u64 {
+    std.num.clamp(c, std.num.min(a, b), std.num.max(a, b))
+}
+
+// The UI samples at most once per second. A gap of over five seconds,
+// PID reuse, a change of members or a clock reset starts a fresh series.
+priv fn record_usage(mut points: [MeterPoint], sample: Usage, elapsed_ns: u64) -> u64 {
+    if points.len() == 0 { return 0 }
+    let valid = sample.partial == 0 && sample.processes != 0
+    let continuation = valid && elapsed_ns > 0 && elapsed_ns <= 5000000000 && sample.cpu >= 0.0
+    let count: u64 = 0
+    if continuation {
+        let step_ms = ((elapsed_ns + 500000) / 1000000).to_u32()
+        for i in 0..points.len() {
+            let p = points[i]
+            if p.used == 0 { break }
+            if p.age_ms > 60000 - step_ms { continue }
+            if i == 0 && points[points.len() - 1].used != 0 { continue }
+            points[count] = MeterPoint { age_ms: p.age_ms + step_ms, ..p }
+            count = count + 1
+        }
+    }
+    if valid {
+        let group = if count == 0 { sample.stamp } else { points[count - 1].group }
+        points[count] = MeterPoint {
+            used: 1, low: low_budgets(sample), group, ram: sample.mib, committed: sample.committed_mib,
+            handles: sample.handles, cpu: sample.cpu
+        }
+        count = count + 1
+    }
+    for i in count..points.len() { points[i] = MeterPoint {} }
+    count
+}
+
+// Compare three readings at either end. A single allocation or cleanup
+// cannot turn into an apparent sustained change at the end of the window.
+priv fn summarize_usage(points: [MeterPoint]) -> MeterChange {
+    let n = points.len()
+    let change = MeterChange { points: n.to_u32(), pressure: sustained_pressure(points) }
+    if n == 0 { return change }
+    let elapsed = points[0].age_ms
+    change.seconds = (elapsed + 500) / 1000
+    let work: f64 = 0.0
+    let commit_ok = true
+    let handles_ok = true
+    for i in 0..n {
+        let p = points[i]
+        change.peak_mib = std.num.max(change.peak_mib, p.ram)
+        if p.committed == std.u64.MAX { commit_ok = false }
+        if p.handles > 9223372036854775807 { handles_ok = false }
+        if i > 0 {
+            let duration = points[i - 1].age_ms - p.age_ms
+            work = work + p.cpu * duration.to_f64()
+            change.peak_cpu = std.num.max(change.peak_cpu, p.cpu)
+        }
+    }
+    if elapsed > 0 { change.average_cpu = work / elapsed.to_f64() }
+    if n < 6 { return change }
+    let a = points[0]
+    let b = points[1]
+    let c = points[2]
+    let x = points[n - 3]
+    let y = points[n - 2]
+    let z = points[n - 1]
+    change.ram_delta = median_three(x.ram, y.ram, z.ram).to_i64() - median_three(a.ram, b.ram, c.ram).to_i64()
+    if commit_ok {
+        change.has_commit = 1
+        change.committed_delta = median_three(x.committed, y.committed, z.committed).to_i64()
+            - median_three(a.committed, b.committed, c.committed).to_i64()
+    }
+    if handles_ok {
+        change.has_handles = 1
+        change.handle_delta = median_three(x.handles, y.handles, z.handles).to_i64()
+            - median_three(a.handles, b.handles, c.handles).to_i64()
+    }
+    change
+}
+
+@export("walden_measure_v3")
+pub fn measure(current: [ProcessSample], old: [ProcessSample], now: Machine, before: Machine,
+               elapsed_ns: u64, incomplete: u32, mut history: [MeterPoint], mut trend: MeterChange) -> Usage {
+    let result = usage(current, old, now, before, elapsed_ns, incomplete)
+    let count = record_usage(mut history, result, elapsed_ns)
+    trend = summarize_usage(history[0..count])
+    trend.latest = measurement(history[0..count], result)
+    result
+}

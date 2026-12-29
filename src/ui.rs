@@ -1,9 +1,9 @@
 use crate::{
     art::*,
-    model::{Action, Id, Model, Panel, SPACES},
+    model::{Action, Effects, Id, Model, Panel, domain, visual},
     store::{Link, Storage},
 };
-use egui::{Align2, Color32 as Color, Context, FontId, Key, Rect, TextEdit, Ui, pos2, vec2};
+use egui::{Align2, Context, Rect, Ui, vec2};
 use std::{
     collections::HashMap,
     time::{Duration, Instant},
@@ -20,10 +20,37 @@ pub struct Info {
     pub failed: bool,
     pub position: u32,
     pub seconds: Option<f64>,
+    pub video: Option<u32>,
     pub blocked: u32,
+    pub(crate) background: Option<Instant>,
+}
+
+impl From<Link> for Info {
+    fn from(link: Link) -> Self {
+        Self {
+            title: link.title,
+            url: link.url,
+            position: link.scroll,
+            seconds: link.seconds,
+            video: link.video,
+            ..Default::default()
+        }
+    }
 }
 
 impl Info {
+    pub(crate) fn minutes_away(&self) -> u32 {
+        if self.loading || self.failed || self.url.is_empty() || self.url == "about:blank" {
+            return 0;
+        }
+        self.background.map_or(0, |at| {
+            (at.elapsed().as_secs() / 60).min(u32::MAX as u64) as u32
+        })
+    }
+
+    pub(crate) fn local_video(&self) -> bool {
+        self.url.starts_with("https://midia.walden.invalid/")
+    }
     pub fn label(&self) -> &str {
         if !self.title.is_empty() {
             &self.title
@@ -40,52 +67,40 @@ pub enum Command {
     Act(Action),
     Go(String),
     Open(String),
-    Reload,
-    History(i8),
-    Favorite,
-    ReturnVideo(Id),
-    SaveNote,
-    DeleteNote(usize),
+    // Only native payloads need variants. Controls keep their Blood
+    // operation and argument up to the subsystem that consumes them.
+    Control(u32, u32),
+    Inspect(u32, Id, u64),
     Follow(Link),
-    SaveSession,
-    Restore(usize),
-    RemoveSession(usize),
-    Shield,
-    Read,
-    Ask,
+    Restore(usize, Option<u64>),
     TabMenu(Id, egui::Pos2),
-    Zoom(f32),
-    UndoClose,
-    CheckUpdates,
-    AutomaticUpdates(bool),
-    RestartUpdated,
 }
 
 pub struct Interface {
     pub art: Art,
+    pub(crate) view: visual::View,
+    pub(crate) navigation: crate::chrome::Navigation,
+    pub(crate) board: crate::model::board::Cache,
     pub model: Model,
     pub storage: Storage,
+    pub(crate) archive: crate::store::checkpoint::Archive,
     pub pages: HashMap<Id, Info>,
+    pub closed: HashMap<Id, Link>,
     pub command: Option<Command>,
     pub address: String,
-    pub address_focus: bool,
-    pub address_editing: bool,
+    pub editor: visual::Editor,
     pub home_query: String,
-    pub home_focus: bool,
     pub note: String,
-    pub note_focus: bool,
     pub note_source: Option<Link>,
     pub note_request: Option<Instant>,
     drafts: HashMap<u32, (String, Option<Link>)>,
-    pub note_index: Option<u32>,
     pub search: String,
-    pub search_focus: bool,
     pub agent_query: String,
     pub selection: String,
     pub answer: String,
-    pub busy: bool,
+    pub local_job: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub session_label: String,
-    pub pending_delete: Option<usize>,
+    pub pending_delete: Option<visual::Target>,
     pub message: Option<(String, Instant)>,
     pub rail_start: usize,
     pub updates: crate::updates::Updates,
@@ -99,33 +114,34 @@ impl Interface {
         let warning = storage.error.clone();
         let mut ui = Self {
             art: Art::load(ctx),
+            view: Default::default(),
+            navigation: Default::default(),
+            board: Default::default(),
             model,
             storage,
+            archive: Default::default(),
             pages,
+            closed: HashMap::new(),
             command: None,
             address: String::new(),
-            address_focus: false,
-            address_editing: false,
+            editor: visual::Editor::HOME,
             home_query: String::new(),
-            home_focus: true,
             note: String::new(),
-            note_focus: false,
             note_source: None,
             note_request: None,
             drafts: HashMap::new(),
-            note_index: None,
             search: String::new(),
-            search_focus: false,
             agent_query: String::new(),
             selection: String::new(),
             answer: String::new(),
-            busy: false,
+            local_job: None,
             session_label: String::new(),
             pending_delete: None,
             message: None,
             rail_start: 0,
             updates: Default::default(),
         };
+        ui.load_journal();
         if let Some(w) = warning {
             ui.toast(w)
         }
@@ -145,271 +161,254 @@ impl Interface {
             .any(|p| p.space == self.model.session.space && p.url == self.active().url)
     }
     pub fn toast(&mut self, text: impl Into<String>) {
-        self.message = Some((text.into(), Instant::now() + Duration::from_secs(4)));
+        self.message = Some((
+            text.into(),
+            Instant::now() + Duration::from_millis(visual::nevoa().toast_ms.into()),
+        ));
     }
     pub fn save(&mut self) {
         if self.storage.save().is_err() {
             self.toast("Não foi possível gravar no perfil local.");
         }
     }
+    pub(crate) fn review_action(&mut self, kind: u32, arg: u32) -> Option<Command> {
+        self.pending_delete = None;
+        if kind == 86 {
+            self.model.restore_review = None;
+            return None;
+        }
+        if kind == 85 {
+            let preview = self.model.restore_review.as_ref()?;
+            return preview
+                .ready()
+                .then_some(Command::Restore(preview.index, Some(preview.ticket)));
+        }
+        let old = self.model.restore_review.take();
+        let open = self.model.current().filter_map(|tab| {
+            self.pages
+                .get(&tab.id)
+                .map(|p| p.url.as_str())
+                .filter(|url| !url.is_empty())
+        });
+        let preview = crate::model::review::Review::update(
+            old,
+            &self.model.session,
+            &self.storage.profile.sessions,
+            kind,
+            arg,
+            open,
+        );
+        self.model.restore_review = preview;
+        if self.model.restore_review.is_none() {
+            self.toast("Não foi possível revisar esta sessão. Abra a lista novamente.");
+        }
+        None
+    }
+
+    pub(crate) fn left_page(&mut self, id: Id) {
+        if let Some(page) = self.pages.get_mut(&id) {
+            page.background = Some(Instant::now());
+        }
+    }
+
+    pub(crate) fn install_session(
+        &mut self,
+        index: usize,
+        ticket: Option<u64>,
+    ) -> Result<(), &'static str> {
+        let (pages, batch) = crate::model::library::restore(
+            &self.model,
+            &self.storage.profile.sessions,
+            index,
+            ticket,
+        )?;
+        let error = "Não foi possível restaurar a sessão.";
+        self.pages.try_reserve(pages.len()).map_err(|_| error)?;
+        let previous = self.model.active();
+        let ids = self
+            .model
+            .restore(batch, pages.iter().map(|p| p.space))
+            .ok_or(error)?;
+        for (id, page) in ids.zip(pages) {
+            self.pages.insert(id, page.clone().into());
+        }
+        self.left_page(previous);
+        self.clear_catalog();
+        // Activation already revoked the previous grant. Drop its pending
+        // work only after the complete batch has been accepted.
+        self.discard_context();
+        self.pending_delete = None;
+        Ok(())
+    }
+
+    fn clear_catalog(&mut self) {
+        self.search.clear();
+        self.board.release();
+    }
+
     pub fn open_panel(&mut self, kind: Panel) {
-        self.command = Some(Command::Act(Action::Panel(kind)))
+        self.command = Some(Command::Act(Action::panel(kind)))
     }
     // Never leave the editor locked if a page does not answer.
     pub fn note_wait(&self) -> Option<Duration> {
-        Duration::from_secs(2).checked_sub(self.note_request?.elapsed())
+        Duration::from_millis(visual::nevoa().note_ms.into())
+            .checked_sub(self.note_request?.elapsed())
     }
-    pub fn switch_draft(&mut self, old: u32) {
-        let next = self.model.session.space;
-        if next == old {
-            return;
+    pub fn draft_count(&self) -> u32 {
+        u32::from(!self.note.trim().is_empty())
+            + self
+                .drafts
+                .values()
+                .filter(|(text, _)| !text.trim().is_empty())
+                .count() as u32
+    }
+
+    pub fn keep_note(&self) -> bool {
+        let sheet = self.model.sheet();
+        !self.note.is_empty() || sheet.editing != 0 || sheet.binding != 0
+    }
+
+    pub(crate) fn act(&mut self, action: Action, testing: bool, has_link: bool) -> Effects {
+        let effects = self.model.dispatch(
+            action,
+            domain::ActionFacts {
+                editor: self.editor,
+                has_context: (self.model.chat.pending != 0
+                    || self.model.chat.notice != 0
+                    || !self.selection.is_empty()
+                    || !self.answer.is_empty())
+                .into(),
+                note_empty: (!self.keep_note()).into(),
+                note_space: self.note_source.as_ref().map_or(0, |link| link.space),
+                testing: testing.into(),
+                has_link: has_link.into(),
+                first: self.rail_start as u64,
+                visible: self.view.plan.rail.visible,
+                ..Default::default()
+            },
+        );
+        if effects.accepted == 0 {
+            return effects;
         }
-        if !self.note.is_empty() {
-            self.drafts.insert(
-                old,
-                (std::mem::take(&mut self.note), self.note_source.take()),
-            );
+        if effects.left != 0 {
+            self.left_page(effects.left);
         }
-        (self.note, self.note_source) = self.drafts.remove(&next).unwrap_or_default();
-        self.note_index = None;
+        self.editor = effects.editor;
+        if effects.clear_home != 0 {
+            self.home_query.clear();
+        }
+        if effects.clear_catalog != 0 {
+            self.clear_catalog();
+        }
+        let draft = effects.draft;
+        if draft.changed == 0 {
+            return effects;
+        }
+        if draft.save != 0 {
+            let page = self.note_source.take().filter(|_| draft.keep_page != 0);
+            self.drafts
+                .insert(draft.save, (std::mem::take(&mut self.note), page));
+        }
+        (self.note, self.note_source) = self.drafts.remove(&draft.restore).unwrap_or_default();
         self.note_request = None;
         self.session_label.clear();
         self.agent_query.clear();
+        effects
+    }
+
+    pub fn stop_job(&mut self) {
+        if let Some(cancel) = &self.local_job {
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
+        self.selection.clear();
+        self.answer.clear();
     }
 
     pub fn discard_context(&mut self) {
-        self.selection.clear();
-        self.answer.clear();
-        self.busy = false;
+        self.stop_job();
+        self.model.chat = Default::default();
     }
+
     pub fn begin_address(&mut self) {
         self.address = if self.model.session.presentation == 0 {
             self.active().url.clone()
         } else {
             String::new()
         };
-        self.address_focus = true;
-        self.address_editing = true;
+        self.editor = visual::Editor::ADDRESS;
+    }
+
+    fn prepare_view(&mut self, ui: &Ui) {
+        let size = ui.max_rect().size();
+        let page = self.active();
+        let chrome = self.model.session.focus == 0;
+        // Only egui can decide whether a higher layer owns this pointer.
+        let (delta, pointer) = ui.input(|i| (i.smooth_scroll_delta().y, i.pointer.hover_pos()));
+        let (wheel, p) = match pointer.filter(|_| chrome && ui.rect_contains_pointer(ui.max_rect()))
+        {
+            Some(pos) => (delta, pos.to_vec2()),
+            None => (0., vec2(-1., -1.)),
+        };
+        let input = visual::Input {
+            width: size.x,
+            height: size.y,
+            home: page.url.is_empty().into(),
+            failed: page.failed.into(),
+            loading: page.loading.into(),
+            has_message: self.message.is_some().into(),
+            back: page.back.into(),
+            forward: page.forward.into(),
+            favorite: (chrome && self.favorite()).into(),
+            has_blocks: (page.blocked > 0).into(),
+            local_video: page.local_video().into(),
+            editor: self.editor,
+            first: self.rail_start as u64,
+            wheel,
+            pointer_x: p.x,
+            pointer_y: p.y,
+            ..Default::default()
+        };
+        self.rail_start =
+            self.view
+                .update(&self.model, input, self.navigation.focused_tab(), |tab| {
+                    let page = &self.pages[&tab.id];
+                    visual::TabInput {
+                        id: tab.id,
+                        sleeping: tab.sleeping,
+                        pinned: tab.pinned,
+                        floating: tab.floating,
+                        home: page.url.is_empty().into(),
+                        video: page.local_video().into(),
+                        favicon: page.icon.is_some().into(),
+                        ..Default::default()
+                    }
+                });
     }
 
     pub fn paint(&mut self, ui: &mut Ui) -> Rect {
-        let all = ui.max_rect();
-        let size = all.size();
-        let layout = self.model.layout(size.x);
-        let rail = layout.rail as f32;
-        let side = layout.panel as f32;
-        let bar = layout.bar as f32;
-        let inset = layout.inset as f32;
-        let content = area(
-            rail + inset,
-            bar,
-            size.x - rail - side - 2. * inset,
-            size.y - bar - inset,
-        );
-        fill(ui, all, 0, BG);
-        if rail > 0. {
-            self.rail(ui, rail, size.y);
-            self.toolbar(ui, rail + inset, size.x - inset);
-        }
-        if side > 0. {
-            self.panel(
-                ui,
-                area(size.x - side, bar, side - inset, size.y - bar - inset),
-            );
-        }
-        let id = self.model.active();
-        if self.home() {
-            self.new_tab(ui, content, if bar > 0. { 14 } else { 0 });
-        } else if self.model.tab(id).is_some_and(|t| t.floating == 1) {
-            self.art.backdrop(ui, content, 14);
-            let rect = Rect::from_center_size(content.center(), vec2(246., 110.));
-            shadow(ui, rect, 15);
-            fill(ui, rect, 15, PANEL);
-            self.art
-                .icon(ui, "pip", rect.center_top() + vec2(0., 25.), 24., ACCENT);
-            let title = if self.model.session.presentation == 0 {
-                self.active().label()
+        if let Some((_, due)) = &self.message {
+            if let Some(delay) = due.checked_duration_since(Instant::now()) {
+                ui.ctx().request_repaint_after(delay);
             } else {
-                "Vídeo em reprodução"
-            };
-            line(
-                ui,
-                rect.shrink2(vec2(20., 0.)).translate(vec2(0., -3.)),
-                title,
-                14.,
-                FG,
-            );
-            if primary(
-                ui,
-                area(rect.left() + 14., rect.bottom() - 39., 218., 30.),
-                "Voltar para a aba",
-            ) {
-                self.command = Some(Command::ReturnVideo(id));
-            }
-        } else if self.active().failed {
-            self.art.backdrop(ui, content, 14);
-            let pos = content.center();
-            label(
-                ui,
-                pos - vec2(0., 21.),
-                Align2::CENTER_CENTER,
-                "Não foi possível abrir a página",
-                19.,
-                FG,
-            );
-            if primary(
-                ui,
-                Rect::from_center_size(pos + vec2(0., 22.), vec2(180., 36.)),
-                "Tentar novamente",
-            ) {
-                self.command = Some(Command::Reload)
-            }
-        } else {
-            fill(ui, content, 14, WHITE)
-        }
-        if let Some((text, due)) = &self.message {
-            if *due <= Instant::now() {
                 self.message = None;
-            } else {
-                // Browser-owned status stays outside the native web surface.
-                let r = if self.home() {
-                    area(
-                        content.left() + 14.,
-                        content.bottom() - 94.,
-                        (content.width() - 28.).min(552.),
-                        38.,
-                    )
-                } else {
-                    area(rail + 10., 6., (size.x - rail - 60.).min(620.), 36.)
-                };
-                fill(ui, r, 12, INK);
-                line(ui, r.shrink2(vec2(12., 1.)), text, 14., WHITE);
-                ui.ctx()
-                    .request_repaint_after(due.saturating_duration_since(Instant::now()));
             }
         }
-        content
-    }
-
-    fn new_tab(&mut self, ui: &mut Ui, r: Rect, round: u8) {
-        self.art.backdrop(ui, r, round);
-        let w = r.width();
-        let h = r.height();
-        let mark = (w * 0.078).clamp(46., 94.).min(w * 0.23);
-        let center = pos2(r.center().x, r.top() + h * 0.30);
-        let input_w = (w * 0.80).min(586.);
-        let input_h = if w < 680. { 46. } else { 52. };
-        let offset = (mark + input_h + 19.) / 2.;
-        self.art
-            .wordmark(ui, center + vec2(0., -offset + mark / 2.), mark);
-        let search = Rect::from_center_size(
-            center + vec2(0., offset - input_h / 2.),
-            vec2(input_w, input_h),
-        );
-        shadow(ui, search, 26);
-        fill(
-            ui,
-            search,
-            26,
-            Color::from_rgba_unmultiplied(255, 255, 255, 236),
-        );
-        edge(ui, search, 26, Color::from_rgb(202, 216, 225));
-        self.art.icon(
-            ui,
-            "search",
-            search.left_center() + vec2(26., 0.),
-            19.,
-            MUTED,
-        );
-        let hint = w >= 490.;
-        if hint {
-            let key = area(search.right() - 57., search.center().y - 12., 45., 24.);
-            fill(ui, key, 8, BASE);
-            edge(ui, key, 8, LINE);
-            label(ui, key.center(), Align2::CENTER_CENTER, "Ctrl K", 12., DIM);
-        }
-        let rect = area(
-            search.left() + 45.,
-            search.center().y - 13.,
-            input_w - if hint { 111. } else { 58. },
-            26.,
-        );
-        let id = egui::Id::unique("home");
-        let resp = ui.place(
-            rect,
-            TextEdit::singleline(&mut self.home_query)
-                .id(id)
-                .font(FontId::proportional(if w < 680. { 14. } else { 16. }))
-                .desired_width(rect.width())
-                .text_color(FG)
-                .hint_text(if w < 370. {
-                    "Pesquisar"
-                } else {
-                    "Pesquisar ou digitar endereço"
-                })
-                .frame(egui::Frame::NONE)
-                .char_limit(8192),
-        );
-        if (self.home_focus && self.model.session.panel == 0 && !self.address_editing)
-            || ui.input(|i| {
-                i.pointer.primary_clicked()
-                    && i.pointer.interact_pos().is_some_and(|p| search.contains(p))
-            })
-        {
-            resp.request_focus();
-            self.home_focus = false;
-        }
-        if resp.lost_focus()
-            && ui.input(|i| i.key_pressed(Key::Enter))
-            && !self.home_query.trim().is_empty()
-        {
-            self.command = Some(Command::Go(self.home_query.clone()));
-        }
-        if h > 275. && self.model.session.focus == 0 {
-            let footer = area(r.left() + 16., r.bottom() - 50., 113., 34.);
-            let dark = Color::from_rgba_unmultiplied(18, 39, 53, 150);
-            fill(ui, footer, 18, dark);
-            edge(ui, footer, 18, Color::from_white_alpha(65));
-            ui.painter().circle_filled(
-                footer.left_center() + vec2(16., 0.),
-                3.6,
-                Color::from_rgb(191, 230, 255),
-            );
-            label(
-                ui,
-                footer.left_center() + vec2(28., 0.),
-                Align2::LEFT_CENTER,
-                SPACES[self.model.session.space as usize - 1],
-                13.,
-                WHITE,
-            );
-            self.art.icon(
-                ui,
-                "chev",
-                footer.right_center() - vec2(15., 0.),
-                13.,
-                WHITE,
-            );
-            if tap(ui, "space-selector", footer).clicked() {
-                self.open_panel(Panel::Spaces)
-            }
-            let settings = area(footer.right() + 8., footer.top(), 34., 34.);
-            fill(ui, settings, 17, dark);
-            edge(ui, settings, 17, Color::from_white_alpha(65));
-            self.art.icon(ui, "sliders", settings.center(), 16., WHITE);
-            if tap(ui, "preferences", settings)
-                .on_hover_text("Preferências")
-                .clicked()
-            {
-                self.open_panel(Panel::Options)
-            }
-        }
+        self.navigation.read(ui);
+        self.prepare_view(ui);
+        self.paint_scene(ui);
+        bounds(self.view.plan.content)
     }
 }
 
-pub fn primary(ui: &Ui, r: Rect, s: &str) -> bool {
-    let res = tap(ui, (s, r.left() as i32, r.top() as i32), r);
-    fill(ui, r, 10, if res.hovered() { INK } else { ACCENT });
-    label(ui, r.center(), Align2::CENTER_CENTER, s, 14., WHITE);
-    res.clicked()
+pub(crate) fn paint_primary(ui: &Ui, res: &egui::Response, s: &str) {
+    let style = &visual::nevoa().primary;
+    let color = feedback(ui, res, style, crate::model::board::theme().look.primary);
+    label(
+        ui,
+        res.rect.center(),
+        Align2::CENTER_CENTER,
+        s,
+        style.font_size,
+        color,
+    );
 }

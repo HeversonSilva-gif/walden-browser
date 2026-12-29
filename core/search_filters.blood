@@ -1,0 +1,208 @@
+namespace walden
+
+// Spans refer to the original query. In particular, Portuguese accent folding
+// must never turn two different DNS names into the same site.
+priv const SEARCH_ANY: u32 = 0
+priv const SEARCH_TITLE: u32 = 1
+priv const SEARCH_BODY: u32 = 2
+priv const SEARCH_SITE: u32 = 3
+priv const SEARCH_EXACT_SITE: u32 = 4
+priv const SEARCH_TYPE: u32 = 5
+priv const SEARCH_HAS: u32 = 6
+priv const SEARCH_PARTS: u64 = 24
+priv const SEARCH_ITEMS: u32 = 262144
+
+@repr(C) @derive(Copy)
+pub struct SearchClause {
+    field: u32 = 0
+    exclude: u32 = 0
+    value: BoardText = BoardText {}
+}
+
+// The host only collects the requested sources and fields. A metadata-only
+// filter needs neither titles, URLs nor the contents of any note.
+@repr(C) @derive(Copy)
+pub struct SearchPlan {
+    count: u32 = 0
+    error: u32 = 0
+    tabs: u32 = 0
+    notes: u32 = 0
+    favorites: u32 = 0
+    sessions: u32 = 0
+    video: u32 = 0
+    space: u32 = 0
+    item_limit: u32 = 4294967295
+    item_rows: u32 = 1
+    item_bytes: u32 = 0
+    base_rows: u32 = 4
+    base_bytes: u32 = 512
+    filtering: u8 = 0
+    narrowed: u8 = 0
+    titles: u8 = 0
+    bodies: u8 = 0
+    urls: u8 = 0
+    hosts: u8 = 0
+    recent: u8 = 0
+    addresses: u8 = 0
+    pages: u8 = 0
+}
+
+priv fn search_separator(text: [u8], at: u64) -> u64 {
+    let c = text[at]
+    if c == 32 || (c >= 9 && c <= 13) { return 1 }
+    if c == 194 && at + 1 < text.len() && text[at + 1] == 160 { return 2 }
+    0
+}
+
+priv fn search_operator(name: str) -> u32 {
+    match name {
+        "tipo" | "origem" => SEARCH_TYPE,
+        "site" | "dominio" => SEARCH_SITE,
+        "titulo" => SEARCH_TITLE,
+        "nota" => SEARCH_BODY,
+        "tem" => SEARCH_HAS,
+        _ => SEARCH_ANY,
+    }
+}
+
+// Include several origins by repeating tipo:. A leading minus always wins.
+priv fn search_mark_source(previous: u32, exclude: bool) -> u32 {
+    if previous == 2 || exclude { 2 } else { 1 }
+}
+
+priv fn search_partial(value: str, label: str) -> bool {
+    !value.is_empty() && label.starts_with(value)
+}
+
+priv fn search_origin(mut plan: SearchPlan, value: str, exclude: bool) {
+    if search_partial(value, "abas") {
+        plan.tabs = search_mark_source(plan.tabs, exclude)
+    } else if search_partial(value, "notas") {
+        plan.notes = search_mark_source(plan.notes, exclude)
+    } else if search_partial(value, "favoritos") {
+        plan.favorites = search_mark_source(plan.favorites, exclude)
+    } else if search_partial(value, "sessao") || search_partial(value, "sessoes") {
+        plan.sessions = search_mark_source(plan.sessions, exclude)
+    } else {
+        plan.error = 2
+    }
+}
+
+priv fn search_enabled(mark: u32, restricted: bool) -> bool {
+    mark == 1 || (mark == 0 && !restricted)
+}
+
+// A zero space denies collection. Reserve the group headings and empty
+// message separately. Only notes and saved sessions need per-item text.
+@export("walden_search_plan_v4")
+pub fn search_plan(state: Session, query: [u8], mut clauses: [SearchClause]) -> SearchPlan {
+    catalog_plan(state, query, mut clauses)
+}
+
+priv fn catalog_plan(state: Session, query: [u8], mut clauses: [SearchClause]) -> SearchPlan {
+    if !restore_scope(state, state.space) { return SearchPlan {} }
+    let plan = match state.panel {
+        1 => SearchPlan { notes: 1, item_rows: 2, item_bytes: 48 },
+        5 => SearchPlan { sessions: 1, recent: 1, item_bytes: 32 },
+        4 | 9 => {
+            let search = parse_search(state.panel, query, mut clauses)
+            search.item_limit = SEARCH_ITEMS
+            search.addresses = domain_flag(search.urls != 0 || search.hosts != 0).to_u8()
+            search.pages = domain_flag(search.titles != 0 || search.addresses != 0).to_u8()
+            search
+        },
+        _ => return SearchPlan {},
+    }
+    plan.space = state.space
+    plan
+}
+
+// Operators are recognized only at a word boundary outside quotes.
+// A closing quote ends its term even without whitespace. An open quote
+// already searches its contents. An empty value leaves earlier terms intact.
+priv fn parse_search(panel: u32, query: [u8], mut clauses: [SearchClause]) -> SearchPlan {
+    if query.len() > 2048 { return SearchPlan { error: 1 } }
+    let valid = std.bytes.to_str(query) ?? ""
+    if valid.len() != query.len() { return SearchPlan { error: 1 } }
+    let plan = SearchPlan {}
+    let scratch = std.bytes.Bytes.new()
+    let restricted = false
+    let notes_only = false
+    let parts: u64 = 0
+    let at: u64 = 0
+    while at < query.len() {
+        let skip = search_separator(query, at)
+        if skip != 0 {
+            at = at + skip
+            continue
+        }
+        let exclude = query[at] == 45
+        if exclude { at = at + 1 }
+        let field = SEARCH_ANY
+        for i in at..query.len() {
+            if query[i] == 34 || search_separator(query, i) != 0 { break }
+            if query[i] == 58 {
+                field = search_operator(search_fold(query[at..i], mut scratch))
+                if field != SEARCH_ANY { at = i + 1 }
+                break
+            }
+        }
+        if field == SEARCH_SITE && at < query.len() && query[at] == 61 {
+            field = SEARCH_EXACT_SITE
+            at = at + 1
+        }
+        let quoted = at < query.len() && query[at] == 34
+        if quoted { at = at + 1 }
+        let start = at
+        while at < query.len() && query[at] != 34 && (quoted || search_separator(query, at) == 0) {
+            at = at + 1
+        }
+        let end = at
+        if quoted && at < query.len() { at = at + 1 }
+        if start == end { continue }
+        parts = parts + 1
+        if parts > SEARCH_PARTS { return SearchPlan { error: 1 } }
+        plan.filtering = 1
+        if field != SEARCH_ANY || exclude { plan.narrowed = 1 }
+        if field == SEARCH_TYPE {
+            search_origin(mut plan, search_fold(query[start..end], mut scratch), exclude)
+            restricted = restricted || !exclude
+        } else if field == SEARCH_HAS {
+            let value = search_fold(query[start..end], mut scratch)
+            if !search_partial(value, "videos") { return SearchPlan { error: 3 } }
+            let video: u32 = if exclude { 2 } else { 1 }
+            if plan.video != 0 && plan.video != video { plan.video = 3 }
+            else { plan.video = video }
+            notes_only = notes_only || !exclude
+        } else {
+            if plan.count.to_u64() >= clauses.len() { return SearchPlan { error: 1 } }
+            let value = BoardText { start: start.to_u32(), size: (end - start).to_u32() }
+            clauses[plan.count.to_u64()] = SearchClause { field, exclude: domain_flag(exclude), value }
+            plan.count = plan.count + 1
+            if field == SEARCH_ANY || field == SEARCH_TITLE { plan.titles = 1 }
+            if field == SEARCH_ANY || field == SEARCH_BODY { plan.bodies = 1 }
+            if field == SEARCH_ANY { plan.urls = 1 }
+            if field == SEARCH_SITE || field == SEARCH_EXACT_SITE { plan.hosts = 1 }
+            if field == SEARCH_BODY && !exclude { notes_only = true }
+        }
+    }
+    let global = panel == 9
+    plan.tabs = domain_flag(global && !notes_only && search_enabled(plan.tabs, restricted))
+    plan.notes = domain_flag(global && plan.video != 3 && search_enabled(plan.notes, restricted))
+    plan.favorites = domain_flag(!notes_only && search_enabled(plan.favorites, restricted))
+    plan.sessions = domain_flag(global && plan.filtering != 0 && !notes_only && search_enabled(plan.sessions, restricted))
+    plan
+}
+
+priv fn search_help(mut doc: Document, panel: u32) {
+    let begin = doc.rows.len()
+    let label = store_label(mut doc, "Como filtrar")
+    doc.rows.push(BoardRow { widget: 14, label })
+    if panel == 9 {
+        paragraph(mut doc, "Use tipo:aba, tipo:nota, tipo:favorito ou tipo:sessão. Repita o filtro para incluir mais de uma origem.")
+        paragraph(mut doc, "Experimente nota:\"rio azul\" tem:vídeo para encontrar um trecho salvo.")
+    }
+    paragraph(mut doc, "site:exemplo.com inclui subdomínios. Use site:=exemplo.com para o domínio exato.")
+    paragraph(mut doc, "Use título:\"rio azul\" -rascunho para excluir rascunhos. Entre aspas, \"site:exemplo.com\" vira texto literal.")
+    doc.rows[begin].action = (doc.rows.len() - begin - 1).to_u32()
+}

@@ -34,6 +34,19 @@ SQLITE_PATCH = {"Cargo.toml": [
      '[dependencies.rusqlite]\nversion = "=0.43.0"'),
 ]}
 
+# An early cancellation can arrive after publishing the response channel but
+# before spawning the body reader. Signal that channel as the reader would.
+# Otherwise wait_for_response waits forever on a sender it owns itself.
+NET_PATCH = SQLITE_PATCH | {"http_loader.rs": [
+    ("""    if cancellation_listener.cancelled() {
+        return Response::network_error(NetworkError::LoadCancelled);
+    }""",
+     """    if cancellation_listener.cancelled() {
+        let _ = done_sender.send(Data::Cancelled);
+        return Response::network_error(NetworkError::LoadCancelled);
+    }"""),
+]}
+
 # ipc-channel (MIT OR Apache-2.0). A completed overlapped read may still have
 # its packet in the completion port when CancelIoEx returns ERROR_NOT_FOUND.
 # A receiver set owns its reads until its existing drain loop consumes those
@@ -78,6 +91,17 @@ VISIBILITY = """    pub(crate) fn sync_page_visibility(&self, cx: &mut JSContext
 """
 ANCHOR = "    /// <https://html.spec.whatwg.org/multipage/#visibility-state>\n    fn update_visibility_state("
 PATCH = {
+    # Each XHR controller owns a separate IPC sender on Windows. Forget the
+    # completed operation and drop its sender before dispatching any events
+    # that can reopen the same XHR. Keep response data and generation checks.
+    "dom/xmlhttprequest/xmlhttprequest.rs": [
+        ("self.controller.safe_borrow_mut(cx.no_gc()).ignore();\n\n                " + tail,
+         "std::mem::take(&mut *self.controller.safe_borrow_mut(cx.no_gc())).ignore();\n\n                " + tail)
+        for tail in ("// Part of step 11, send()", "self.discard_subsequent_responses();")
+    ] + [
+        ("self.controller.safe_borrow_mut(no_gc).abort();",
+         "std::mem::take(&mut *self.controller.safe_borrow_mut(no_gc)).abort();"),
+    ],
     "dom/document/document.rs": [
         ("document.update_visibility_state(cx, DocumentVisibilityState::Visible);",
          "document.sync_page_visibility(cx);"),
@@ -140,7 +164,7 @@ def prepare(crate, checksum, changes):
 
 if __name__ == "__main__":
     for name, checksum in SQLITE_CONSUMERS.items():
-        prepare(name, checksum, SQLITE_PATCH)
+        prepare(name, checksum, NET_PATCH if name == "servo-net-0.9.0" else SQLITE_PATCH)
     prepare(quadros.PAINT_PROTOCOL_CRATE, quadros.PAINT_PROTOCOL_SHA256, quadros.API_PATCH)
     prepare(quadros.PAINT, quadros.PAINT_HASH, quadros.PAINT_PATCH)
     prepare(SCRIPT, HASH, PATCH | quadros.SCRIPT_PATCH)

@@ -1,0 +1,425 @@
+namespace walden
+
+// The document contains controls and one UTF-8 arena, with slots for the
+// native editors and user data. Its size is independent of profile size.
+@repr(C) @derive(Copy)
+pub struct BoardText {
+    start: u32 = 0
+    size: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct BoardRow {
+    widget: u32
+    action: u32 = 0
+    argument: u32 = 0
+    style: u32 = 0
+    height: f32 = 0.0
+    // Only the first item owns the run. Offset corrects the regular pitch
+    // when a saved session has an extra pair of actions.
+    run: u32 = 0
+    offset: f32 = 0.0
+    label: BoardText = BoardText {}
+    icon: BoardText = BoardText {}
+    other: BoardText = BoardText {}
+}
+
+@repr(C) @derive(Copy)
+pub struct BoardHeader {
+    title: BoardText = BoardText {}
+    icon: BoardText = BoardText {}
+    close: BoardText = BoardText {}
+    rows: u32 = 0
+    bytes: u32 = 0
+}
+
+@repr(C)
+pub struct BoardState {
+    panel: u32
+    space: u32 = 0
+    presentation: u32 = 0
+    source_space: u32 = 0
+    source_seconds: u64 = std.u64.MAX
+    waiting: u32 = 0
+    sheet: NoteSheet = NoteSheet {}
+    has_page: u32 = 0
+    note_same: u32 = 0
+    selection: u32 = 0
+    active: u32 = 0
+    grant: u32 = 0
+    agent_pending: u32 = 0
+    agent_notice: u32 = 0
+    answer: u32 = 0
+    site: u32 = 0
+    excepted: u32 = 0
+    blocked: u32 = 0
+    update: UpdateInput = UpdateInput { event: 0 }
+    remote: u32 = 0
+    has_channel: u32 = 0
+    has_report: u32 = 0
+    usage: Usage = Usage {}
+    pending: Leave = Leave {}
+    find: Locate = Locate {}
+    sweep: u32 = 0
+    journal: Journal = Journal {}
+    trend: MeterChange = MeterChange {}
+    baseline: Measurement = Measurement {}
+}
+
+priv struct Document {
+    panel: u32 = 0
+    header: BoardHeader
+    rows: Vec<BoardRow>
+    text: std.bytes.Bytes
+}
+
+priv fn store_label(mut doc: Document, label: str) -> BoardText {
+    let start = doc.text.len()
+    doc.text.push_str(label)
+    BoardText { start: start.to_u32(), size: label.len().to_u32() }
+}
+
+priv fn heading(mut doc: Document, title: str, icon: str) {
+    let name = store_label(mut doc, title)
+    let glyph = store_label(mut doc, icon)
+    let close = store_label(mut doc, "Fechar painel  ·  Esc")
+    doc.header = BoardHeader { title: name, icon: glyph, close }
+}
+
+priv fn caption(mut doc: Document, text: str) {
+    let label = store_label(mut doc, text)
+    doc.rows.push(BoardRow { widget: 1, label })
+}
+
+priv fn paragraph(mut doc: Document, text: str) {
+    let label = store_label(mut doc, text)
+    doc.rows.push(BoardRow { widget: 2, label })
+}
+
+priv fn choice(mut doc: Document, route: VisualRoute, icon: str, text: str, height: f32, selected: bool) {
+    let label = store_label(mut doc, text)
+    let glyph = store_label(mut doc, icon)
+    doc.rows.push(BoardRow { widget: 3, action: route.code, argument: route.arg, label, icon: glyph, height, style: if selected { 1 } else { 0 } })
+}
+
+priv fn button(mut doc: Document, action: u32, text: str) {
+    let label = store_label(mut doc, text)
+    doc.rows.push(BoardRow { widget: 4, action, label })
+}
+
+priv fn rule(mut doc: Document) {
+    doc.rows.push(BoardRow { widget: 5 })
+}
+
+priv fn gap(mut doc: Document, height: f32) {
+    doc.rows.push(BoardRow { widget: 6, height })
+}
+
+priv fn editor(mut doc: Document, field: u32, key: str, hint: str, lines: bool) {
+    let id = store_label(mut doc, key)
+    let label = store_label(mut doc, hint)
+    doc.rows.push(BoardRow { widget: 7, action: field, label, other: id, style: if lines { 1 } else { 0 } })
+}
+
+priv fn host_text(mut doc: Document, source: u32) {
+    doc.rows.push(BoardRow { widget: 8, action: source })
+}
+
+priv fn heading_value(mut doc: Document, kind: u32, height: f32, text: str) {
+    let label = store_label(mut doc, text)
+    doc.rows.push(BoardRow { widget: 9, label, style: kind, height })
+}
+
+priv fn options_board(mut doc: Document, state: BoardState, version: str) {
+    heading(mut doc, "Menu", "sliders")
+    choice(mut doc, visual_open_panel(9), "search", "Buscar no Walden", 35.0, false)
+    if state.presentation == 0 {
+        choice(mut doc, visual_open_panel(LOCATE_PANEL), "search", "Localizar na página  ·  Ctrl+F", 35.0, false)
+    }
+    choice(mut doc, visual_open_panel(6), "profile", "Trocar de espaço", 35.0, false)
+    choice(mut doc, visual_open_panel(8), "meter", "Recursos e abas  ·  Shift+Esc", 35.0, false)
+    let status = if state.update.ready != 0 { "Atualização pronta" } else { "Atualizações" }
+    choice(mut doc, visual_open_panel(10), "download", status, 35.0, false)
+    choice(mut doc, domain_bind(8), "focus", "Modo foco  ·  F11", 35.0, false)
+    let privacy = if state.presentation == 0 { "Modo apresentação" } else { "Sair da apresentação" }
+    choice(mut doc, domain_bind(9), "privacy", privacy, 35.0, false)
+    rule(mut doc)
+    caption(mut doc, "Picture-in-Picture")
+    paragraph(mut doc, "Clique com o botão direito sobre um vídeo e escolha Abrir em Picture-in-Picture.")
+    choice(mut doc, VisualRoute { code: 34, arg: 1 }, "play", "Órbita baixa", 36.0, false)
+    choice(mut doc, VisualRoute { code: 34, arg: 2 }, "play", "Os anéis de Saturno", 36.0, false)
+    rule(mut doc)
+    caption(mut doc, "Walden $version  ·  Alpha")
+    paragraph(mut doc, "Versão experimental. Use apenas páginas de confiança. O salvamento de senhas está desativado.")
+}
+
+priv fn update_heading(stage: u32, report: str, next: str) -> str {
+    if stage == 1 { return "Verificando a versão…" }
+    match report {
+        "ready" => "Versão $next pronta",
+        "current" => "Walden atualizado",
+        "recovered" => "Versão anterior restaurada",
+        "error" => "Verificação interrompida",
+        "empty" => "Sem pacote disponível",
+        _ => "Atualizações assinadas",
+    }
+}
+
+// The menu can show a badge, but only a visible update panel can
+// advertise a check or restart. The launcher still verifies its receipt.
+priv fn update_stage(state: BoardState) -> u32 {
+    let input = state.update
+    if state.panel != 10 || state.presentation != 0 || input.installed != 1 { return 0 }
+    if input.busy != 0 { return 1 }
+    if input.ready != 1 { return 2 }
+    if input.confirmed == 1 { 4 } else { 3 }
+}
+
+priv fn updates_board(mut doc: Document, state: BoardState, version: str, report: str, next: str) {
+    heading(mut doc, "Atualizações", "download")
+    if state.presentation != 0 {
+        paragraph(mut doc, "Saia do modo apresentação para ver as atualizações.")
+        return
+    }
+    heading_value(mut doc, 1, 36.0, "Walden")
+    caption(mut doc, "Versão $version  ·  Alpha  ·  Windows x64")
+    rule(mut doc)
+    let stage = update_stage(state)
+    if stage == 0 {
+        paragraph(mut doc, "As atualizações estão disponíveis no pacote portátil com o perfil gravável. Abra o Walden.exe da pasta principal.")
+        return
+    }
+    if stage >= 3 && (state.has_report == 0 || report != "ready" || next.is_empty()) {
+        paragraph(mut doc, "Não foi possível confirmar a versão preparada.")
+        return
+    }
+    caption(mut doc, "Canal de atualização")
+    if state.has_channel != 0 {
+        host_text(mut doc, 4)
+    } else {
+        paragraph(mut doc, if state.remote != 0 { "GitHub Releases" } else { "Pasta local" })
+    }
+    gap(mut doc, 5.0)
+    heading_value(mut doc, 2, 29.0, update_heading(stage, report, next))
+    if stage == 1 {
+        paragraph(mut doc, "Você pode continuar navegando. O Walden confere os arquivos antes de preparar a instalação.")
+    } else {
+        if state.has_report != 0 {
+            host_text(mut doc, 5)
+        } else {
+            paragraph(mut doc, "Uma nova versão é preparada em segundo plano e testada quando você reabre o Walden.")
+        }
+        gap(mut doc, 4.0)
+        match stage {
+            2 => button(mut doc, 35, "Verificar agora"),
+            3 => button(mut doc, 36, "Reiniciar e atualizar"),
+            4 => {
+                paragraph(mut doc, "O navegador fechará as abas. Guarde sessões, formulários e notas em edição antes de continuar.")
+                button(mut doc, 37, "Confirmar e reiniciar")
+                let cancel = store_label(mut doc, "Continuar navegando")
+                doc.rows.push(BoardRow { widget: 10, action: 36, argument: 1, label: cancel })
+            },
+            _ => {},
+        }
+    }
+    rule(mut doc)
+    let label = store_label(mut doc, "Baixar atualizações automaticamente")
+    doc.rows.push(BoardRow { widget: 11, label, style: state.update.automatic })
+    if state.update.automatic != 0 {
+        paragraph(mut doc, "O Walden verifica o canal a cada 12 horas enquanto está aberto.")
+    } else {
+        paragraph(mut doc, "A verificação fica a seu critério. Uma versão já preparada será aplicada na próxima abertura.")
+    }
+    if state.remote == 0 {
+        gap(mut doc, 7.0)
+        paragraph(mut doc, "Para usar o GitHub Releases, coloque o canal.json assinado junto ao Walden.exe e reabra o navegador.")
+    }
+}
+
+priv fn spaces_board(mut doc: Document, space: u32) {
+    heading(mut doc, "Espaços", "profile")
+    paragraph(mut doc, "Cada espaço separa abas, notas, sessões e favoritos. Os sites compartilham a mesma sessão de navegação.")
+    gap(mut doc, 6.0)
+    choice(mut doc, VisualRoute { code: 4, arg: 1 }, "profile", "Pessoal", 41.0, space == 1)
+    choice(mut doc, VisualRoute { code: 4, arg: 2 }, "bag", "Trabalho", 41.0, space == 2)
+    choice(mut doc, VisualRoute { code: 4, arg: 3 }, "book", "Estudos", 41.0, space == 3)
+}
+
+priv fn notes_board(mut doc: Document, state: BoardState) {
+    heading(mut doc, "Notas rápidas", "note")
+    let space = state.space
+    let target = state.sheet.editing
+    if target != 0 { caption(mut doc, "Editando nota salva") }
+    let key = if target == 0 { "draft-$space" } else { "entry-$space-$target" }
+    editor(mut doc, 1, key, "Anote uma ideia…", true)
+    note_link_controls(mut doc, state)
+    note_controls(mut doc, state)
+    rule(mut doc)
+    doc.rows.push(BoardRow { widget: 12, action: 1 })
+}
+
+@derive(Copy)
+priv struct AgentOffer {
+    selection: u32 = 0
+    send: bool = false
+    answer: bool = false
+}
+
+// This only offers controls. A read still requires an explicit grant and
+// a matching document at delivery; no excerpt crosses this interface.
+priv fn agent_offer(state: BoardState) -> AgentOffer {
+    if state.panel != 2 || state.presentation != 0 || state.active == 0 { return AgentOffer {} }
+    let idle = state.agent_pending == 0
+    let selection: u32 = if state.selection != 0 { 2 }
+        else if state.has_page != 0 && state.grant == 0 && idle { 1 } else { 0 }
+    AgentOffer { selection, send: idle, answer: state.answer != 0 }
+}
+
+priv fn assistant_board(mut doc: Document, state: BoardState) {
+    heading(mut doc, "Agente local", "spark")
+    if state.presentation != 0 {
+        paragraph(mut doc, "Saia do modo apresentação para conversar com o agente.")
+        return
+    }
+    caption(mut doc, "Ollama  ·  neste computador")
+    editor(mut doc, 2, "model", "Nome do modelo instalado", false)
+    paragraph(mut doc, "O agente recebe a pergunta e o trecho que você escolher. Ele não pode executar ações na página.")
+    let space = state.space
+    editor(mut doc, 3, "prompt-$space", "O que você quer perguntar?", true)
+    let offer = agent_offer(state)
+    if offer.selection == 1 {
+        button(mut doc, READ_SELECTION, "Permitir ler a seleção uma vez")
+    } else if offer.selection == 2 {
+        caption(mut doc, "Trecho que será enviado")
+        host_text(mut doc, 2)
+        choice(mut doc, domain_bind(END_EXCHANGE), "close", "Remover seleção", 29.0, false)
+    }
+    if state.agent_notice != 0 { paragraph(mut doc, chat_notice(state.agent_notice)) }
+    if !offer.send {
+        let reading = state.agent_pending == READING
+        paragraph(mut doc, if reading { "Lendo a seleção…" } else { "Aguardando resposta do modelo…" })
+        button(mut doc, END_EXCHANGE, if reading { "Cancelar leitura" } else { "Parar de aguardar" })
+    } else {
+        button(mut doc, ASK_LOCAL, "Enviar ao modelo local")
+    }
+    if offer.answer {
+        rule(mut doc)
+        host_text(mut doc, 3)
+    }
+}
+
+priv fn shield_board(mut doc: Document, state: BoardState) {
+    heading(mut doc, "Proteção", "shield")
+    if state.presentation != 0 || state.site == 0 {
+        paragraph(mut doc, "Abra uma página para ver os bloqueios e ajustar a proteção deste site.")
+        return
+    }
+    host_text(mut doc, 6)
+    let blocked = state.blocked
+    heading_value(mut doc, 3, 52.0, "$blocked")
+    paragraph(mut doc, "Requisições bloqueadas nesta página")
+    rule(mut doc)
+    let action = if state.excepted != 0 { "Ativar neste site" } else { "Desativar neste site" }
+    button(mut doc, 41, action)
+    paragraph(mut doc, "O ajuste recarrega esta página. O filtro de rede usa a biblioteca do Brave com uma lista local reduzida.")
+    rule(mut doc)
+    paragraph(mut doc, "Câmera, microfone e localização ficam bloqueados nesta versão.")
+}
+
+priv fn library_board(mut doc: Document, state: BoardState) {
+    let panel = state.panel
+    if panel == 5 {
+        heading(mut doc, "Sessões", "layers")
+        journal_board(mut doc, state)
+        editor(mut doc, 4, "session", "Nome da sessão", false)
+        button(mut doc, 42, "Guardar abas deste espaço")
+        paragraph(mut doc, "As sessões guardam os endereços e a posição de leitura. Ao restaurar, as páginas carregam conforme você abre as abas.")
+        rule(mut doc)
+    } else {
+        if panel == 9 {
+            heading(mut doc, "Buscar no Walden", "search")
+        } else {
+            heading(mut doc, "Favoritos", "bookmark")
+        }
+        editor(mut doc, 5, "find", "Pesquisar neste espaço", false)
+        search_help(mut doc, panel)
+    }
+    doc.rows.push(BoardRow { widget: 12, action: panel })
+}
+
+// No partially published documents. Both buffers belong to the host. The
+// updater's status message has a separate 4 KiB bound at the IPC boundary.
+// Both requirements describe the same document. On a short loan neither
+// output is touched and only the requirements are returned.
+@repr(C) @derive(Copy)
+pub struct BoardPublication {
+    head: BoardHeader = BoardHeader {}
+    needed_rows: u64 = 0
+    needed_bytes: u64 = 0
+}
+
+@export("walden_board_v18")
+pub fn publish_board(state: BoardState, version: [u8], report: [u8], next: [u8], mut tasks: [BoardTask],
+                     reviews: [SleepReview], candidates: [Candidate], mut rows: [BoardRow], mut text: [u8]) -> BoardPublication {
+    if tasks.len() > 262144 || reviews.len() > 262144 || candidates.len() > 262144 { return BoardPublication {} }
+    if state.panel == RESOURCES && !resource_tasks(state.sweep, mut tasks, reviews, candidates) { return BoardPublication {} }
+    build_board(state, version, report, next, tasks, mut rows, mut text)
+}
+
+priv fn build_board(state: BoardState, version: [u8], report: [u8], next: [u8], tasks: [BoardTask], mut rows: [BoardRow], mut text: [u8]) -> BoardPublication {
+    if state.panel == 0 || (state.panel > 10 && state.panel != LEAVE_PANEL && state.panel != LOCATE_PANEL) || version.len() > 128 || report.len() > 4096 || next.len() > 4096 {
+        return BoardPublication {}
+    }
+    let doc = Document {
+        panel: state.panel, header: BoardHeader {},
+        rows: Vec.with_capacity<BoardRow>(24),
+        text: std.bytes.Bytes.with_capacity(1024)
+    }
+    match state.panel {
+        1 => notes_board(mut doc, state),
+        2 => assistant_board(mut doc, state),
+        3 => shield_board(mut doc, state),
+        4 | 5 | 9 => library_board(mut doc, state),
+        6 => spaces_board(mut doc, state.space),
+        7 => options_board(mut doc, state, std.bytes.to_str(version) ?? ""),
+        LEAVE_PANEL => leave_board(mut doc, state.pending),
+        LOCATE_PANEL => locate_board(mut doc, state),
+        8 => resources_board(mut doc, state, tasks),
+        10 => updates_board(mut doc, state, std.bytes.to_str(version) ?? "", std.bytes.to_str(report) ?? "", std.bytes.to_str(next) ?? ""),
+        _ => return BoardPublication {},
+    }
+    let result = BoardPublication { needed_rows: doc.rows.len(), needed_bytes: doc.text.len() }
+    result.head = publish_doc(mut doc, mut rows, mut text)
+    result
+}
+
+priv fn publish_doc(mut doc: Document, mut rows: [BoardRow], mut text: [u8]) -> BoardHeader {
+    if doc.rows.len() > rows.len() || doc.text.len() > text.len() { return BoardHeader {} }
+    if doc.rows.len() > 4294967295 || doc.text.len() > 4294967295 { return BoardHeader {} }
+    // Build the scroll index during publication, with no second walk or
+    // side allocation. Only global search gives a caption a fixed height.
+    let start: u64 = 0
+    for i in 0..doc.rows.len() {
+        let row = doc.rows[i]
+        rows[i] = if doc.panel == 0 { row } else { widget_row(doc.panel, row) }
+        let list = match row.widget { 1 | 15 | 17 | 18 | 19 => row.height > 0.0, _ => false }
+        if !list {
+            start = i + 1
+            continue
+        }
+        let grouped = rows[start].widget == 1 && (row.widget == 1 || row.widget == 18)
+        if i == start || (!grouped && (rows[start].widget != row.widget ||
+            (row.widget != 17 && rows[start].height != row.height))) {
+            start = i
+        } else {
+            let last = rows[i - 1]
+            rows[i].offset = last.offset + (last.height - rows[start].height)
+        }
+        rows[start].run = (i - start + 1).to_u32()
+    }
+    let bytes = doc.text.view_of()
+    for i in 0..bytes.len() { text[i] = bytes[i] }
+    doc.header.rows = doc.rows.len().to_u32()
+    doc.header.bytes = bytes.len().to_u32()
+    doc.header
+}

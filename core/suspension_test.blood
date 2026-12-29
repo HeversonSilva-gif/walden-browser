@@ -1,0 +1,95 @@
+namespace walden
+
+priv fn review_request() -> InspectEvent {
+    InspectEvent { id: 2, kind: SLEEP_REQUEST, generation: 9, ticket: 1, now_ns: 100 }
+}
+
+test "only a live background tab may start a single review" {
+    let state = Session { active: 1 }
+    let tabs = [Tab { id: 1, space: 1 }, Tab { id: 2, space: 1 }]
+    let rows = [SleepReview {}, SleepReview {}]
+    let ask = review_request()
+    ask.id = 1
+    assert sleep_event(state, tabs, mut rows, ask).probe == 0
+    ask.id = 2
+    tabs[1].floating = 1
+    assert sleep_event(state, tabs, mut rows, ask).probe == 0
+    tabs[1].floating = 0
+    tabs[1].sleeping = 1
+    assert sleep_event(state, tabs, mut rows, ask).probe == 0
+    tabs[1].sleeping = 0
+    state.presentation = 1
+    assert sleep_event(state, tabs, mut rows, ask).probe == 0
+    state.presentation = 0
+    assert sleep_event(state, tabs, mut rows, ask).probe == 1
+    ask.ticket = 5
+    assert sleep_event(state, tabs, mut rows, ask).probe == 0
+    ask.kind = SLEEP_REPORT
+    assert sleep_event(state, tabs, mut rows, ask).pause == 0
+    ask.ticket = 1
+    let finish = sleep_event(state, tabs, mut rows, ask)
+    assert finish.pause == 1 && finish.remember == 1 && finish.review == 0
+    assert sleep_event(state, tabs, mut rows, ask).pause == 0
+}
+
+test "every reported risk needs explicit consent, never a second menu click" {
+    let tabs = [Tab { id: 2, space: 1 }]
+    for risk in 1..10 {
+        let state = Session { active: 1 }
+        let rows = [SleepReview {}]
+        let ask = review_request()
+        assert sleep_event(state, tabs, mut rows, ask).probe == 1
+        ask.kind = SLEEP_REPORT
+        ask.risk = risk.to_u32()
+        let held = sleep_event(state, tabs, mut rows, ask)
+        assert held.pause == 0 && held.review == 1
+        assert !sleep_warning(rows[0].risk).is_empty()
+        ask.kind = SLEEP_REQUEST
+        assert sleep_event(state, tabs, mut rows, ask).pause == 0
+        ask.kind = SLEEP_CONSENT
+        assert sleep_event(state, tabs, mut rows, ask).pause == 0
+        state.panel = RESOURCES
+        assert sleep_event(state, tabs, mut rows, ask).pause == 1
+        assert rows[0].id == 0
+    }
+}
+
+test "a stalled renderer keeps its tab and an expired prompt cannot be used" {
+    let state = Session { active: 1, panel: RESOURCES }
+    let tabs = [Tab { id: 2, space: 1 }]
+    let rows = [SleepReview {}]
+    let frames = Vec.new<PendingFrame>()
+    let ask = review_request()
+    assert sleep_event(state, tabs, mut rows, ask).probe == 1
+    let clock = Deadlines { now_ns: ask.now_ns }
+    assert next_wake(state, tabs, clock, mut frames, mut rows).next_ns == PROBE_NS
+    clock.now_ns = ask.now_ns + PROBE_NS
+    let late = next_wake(state, tabs, clock, mut frames, mut rows)
+    assert late.next_ns == CONSENT_NS && rows[0].risk == UNVERIFIED && late.review == 0
+    ask.kind = SLEEP_REPORT
+    ask.now_ns = clock.now_ns + 1
+    assert sleep_event(state, tabs, mut rows, ask).pause == 0
+    ask.kind = SLEEP_CONSENT
+    ask.now_ns = clock.now_ns + CONSENT_NS
+    assert sleep_event(state, tabs, mut rows, ask).pause == 0 && rows[0].id == 0
+}
+
+test "navigation, cancellation and tab activation invalidate outstanding requests" {
+    let state = Session { active: 1, panel: RESOURCES }
+    let tabs = [Tab { id: 2, space: 1 }]
+    let rows = [SleepReview {}]
+    let ask = review_request()
+    assert sleep_event(state, tabs, mut rows, ask).probe == 1
+    ask.kind = SLEEP_REPORT
+    ask.generation = 12
+    assert sleep_event(state, tabs, mut rows, ask).pause == 0 && rows[0].id == 0
+    ask = review_request()
+    assert sleep_event(state, tabs, mut rows, ask).probe == 1
+    ask.kind = SLEEP_KEEP
+    assert sleep_event(state, tabs, mut rows, ask).pause == 0 && rows[0].id == 0
+    assert sleep_event(state, tabs, mut rows, review_request()).probe == 1
+    state.active = 2
+    let wake = WakePlan {}
+    review_deadlines(mut wake, state, tabs, 900, mut rows)
+    assert rows[0].id == 0 && wake.redraw == 1
+}

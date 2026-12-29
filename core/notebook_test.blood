@@ -1,0 +1,101 @@
+namespace walden
+
+test "a saved note never replaces a draft or another edit without confirmation" {
+    let state = Session { space: 2, panel: 1 }
+    let sheets = Vec.filled<NoteSheet>(3, NoteSheet {})
+    let event = NoteEvent { kind: EDIT_ENTRY, index: 8, owner: 2, written: 1 }
+    assert notebook(state, mut sheets, event).load == 0 && sheets[1].notice == SAVE_DRAFT_FIRST
+    event.written = 0
+    event.owner = 1
+    assert notebook(state, mut sheets, event).load == 0 && sheets[1].notice == NOTE_MISSING
+    event.owner = 2
+    assert notebook(state, mut sheets, event).load == 1
+    assert sheets[1].editing == 9 && sheets[1].binding == DETACHED_NOTE
+    event.written = 1
+    assert notebook(state, mut sheets, event).load == 0
+    event.index = 2
+    assert notebook(state, mut sheets, event).load == 0 && sheets[1].editing == 9
+    event.kind = CONFIRM_CANCEL
+    assert notebook(state, mut sheets, event).clear == 0
+    event.kind = CANCEL_EDIT
+    assert notebook(state, mut sheets, event).clear == 0 && sheets[1].confirm == 1
+    event.kind = CONTINUE_EDIT
+    assert notebook(state, mut sheets, event).focus == 1 && sheets[1].confirm == 0
+    event.kind = CANCEL_EDIT
+    assert notebook(state, mut sheets, event).clear == 0
+    event.kind = CONFIRM_CANCEL
+    assert notebook(state, mut sheets, event).clear == 1 && sheets[1].editing == 0
+}
+
+test "saved text can be detached or relinked but never across spaces" {
+    let state = Session { space: 3, panel: 1 }
+    let sheets = Vec.filled<NoteSheet>(3, NoteSheet {})
+    let event = NoteEvent { kind: EDIT_ENTRY, index: 0, owner: 3, linked: 1, page_space: 1 }
+    assert notebook(state, mut sheets, event).load == 0
+    event.page_space = 3
+    assert notebook(state, mut sheets, event).load == 1 && sheets[2].binding == PINNED_NOTE
+    event.kind = UNLINK_NOTE
+    assert notebook(state, mut sheets, event).unlink == 1 && sheets[2].binding == DETACHED_NOTE
+    event.kind = LINK_NOTE
+    assert notebook(state, mut sheets, event).capture == 0 && sheets[2].notice == NEED_NOTE_SOURCE
+    event.available = 1
+    assert notebook(state, mut sheets, event).capture == 1 && sheets[2].binding == PINNED_NOTE
+    state.presentation = 1
+    event.kind = NOTE_WRITTEN
+    assert notebook(state, mut sheets, event).clear == 0
+    state.presentation = 0
+    assert notebook(state, mut sheets, event).clear == 1 && sheets[2].binding == 0
+}
+
+test "only a committed removal moves other workspaces' pending edits" {
+    let state = Session { panel: 1 }
+    let sheets = [NoteSheet { editing: 2 }, NoteSheet { editing: 6 }, NoteSheet {}]
+    let out = Vec.filled<u8>(192, 0)
+    let rows = Vec.new<DomainSessionRow>()
+    let remove = LibraryFacts { kind: REMOVE_NOTE, index: 1, owner: 1, editing: 2 }
+    assert library(state, remove, rows, mut out).bytes != 0
+    let save = LibraryFacts { kind: 29, editing: 2, owner: 1 }
+    assert library_note(state, save, mut out).accepted == 1
+    save.owner = 2
+    assert library_note(state, save, mut out).accepted == 0
+    save.owner = 1
+    save.source = 2
+    assert library_note(state, save, mut out).accepted == 0
+    assert notebook(state, mut sheets, NoteEvent { kind: NOTE_REMOVED, index: 2 }).clear == 0
+    assert sheets[0].editing == 2 && sheets[1].editing == 5 && sheets[2].editing == 0
+}
+
+test "a missing or out-of-range edit cannot become an append" {
+    let state = Session { space: 2, panel: 1 }
+    let out = Vec.filled<u8>(192, 0)
+    let save = LibraryFacts { kind: 29, editing: 1 }
+    assert library_note(state, save, mut out).accepted == 0
+    save.owner = 2
+    save.editing = 4294967296
+    assert library_note(state, save, mut out).accepted == 0
+    save.editing = 4294967295
+    assert library_note(state, save, mut out).accepted == 1
+}
+
+test "the editor shows only actions compatible with its captured source and revision" {
+    let state = BoardState { panel: 1, space: 1, source_space: 1, has_page: 1, note_same: 1, sheet: NoteSheet { editing: 8 } }
+    let rows = Vec.filled<BoardRow>(40, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(8192, 0)
+    let empty = Vec.new<u8>()
+    let tasks = Vec.new<BoardTask>()
+    let head = board(state, empty, empty, empty, tasks, mut rows, mut bytes)
+    let unbind = false
+    let refresh = false
+    let save = false
+    for i in 0..head.rows.to_u64() {
+        if rows[i].action == UNLINK_NOTE { unbind = true }
+        if rows[i].action == LINK_NOTE { refresh = true }
+        if rows[i].action == KEY_SAVE_NOTE { save = read_label(bytes, rows[i].label) == "Salvar alterações" }
+    }
+    assert unbind && refresh && save
+    state.waiting = 1
+    let blocked = board(state, empty, empty, empty, tasks, mut rows, mut bytes)
+    for i in 0..blocked.rows.to_u64() {
+        assert rows[i].action != KEY_SAVE_NOTE && rows[i].action != LINK_NOTE
+    }
+}

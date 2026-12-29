@@ -1,0 +1,161 @@
+namespace walden
+
+// A slot is owned by a workspace, even when the user visits another one.
+// Zero means a new draft. Database indices are one-based here, zero-based
+// only at the boundary that addresses the native vector.
+priv const EDIT_ENTRY: u32 = 43
+priv const CANCEL_EDIT: u32 = 44
+priv const CONFIRM_CANCEL: u32 = 45
+priv const CONTINUE_EDIT: u32 = 46
+priv const UNLINK_NOTE: u32 = 47
+priv const LINK_NOTE: u32 = 48
+priv const NOTE_WRITTEN: u32 = 49
+priv const NOTE_REMOVED: u32 = 50
+
+priv const SAVE_DRAFT_FIRST: u32 = 1
+priv const NOTE_MISSING: u32 = 2
+priv const NEED_NOTE_SOURCE: u32 = 3
+priv const DETACHED_NOTE: u32 = 1
+priv const PINNED_NOTE: u32 = 2
+
+@repr(C) @derive(Copy)
+pub struct NoteSheet {
+    editing: u64 = 0
+    binding: u32 = 0
+    confirm: u32 = 0
+    notice: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct NoteEvent {
+    kind: u32
+    index: u64 = 0
+    owner: u32 = 0
+    written: u32 = 0
+    linked: u32 = 0
+    page_space: u32 = 0
+    available: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct NoteEffect {
+    load: u32 = 0
+    clear: u32 = 0
+    capture: u32 = 0
+    unlink: u32 = 0
+    focus: u32 = 0
+}
+
+priv fn open_entry(mut sheet: NoteSheet, space: u32, event: NoteEvent) -> NoteEffect {
+    if event.owner != space || event.index >= 4294967295 || (event.linked != 0 && event.page_space != space) {
+        sheet.notice = NOTE_MISSING
+        return NoteEffect {}
+    }
+    let key = event.index + 1
+    if key == sheet.editing { return NoteEffect { focus: 1 } }
+    if sheet.editing != 0 || event.written != 0 {
+        sheet.notice = SAVE_DRAFT_FIRST
+        return NoteEffect {}
+    }
+    sheet = NoteSheet {
+        editing: key, binding: if event.linked == 0 { DETACHED_NOTE } else { PINNED_NOTE }
+    }
+    NoteEffect { load: 1, focus: 1 }
+}
+
+priv fn edit_note(mut sheet: NoteSheet, space: u32, event: NoteEvent) -> NoteEffect {
+    sheet.notice = 0
+    if event.kind == EDIT_ENTRY { return open_entry(mut sheet, space, event) }
+    if event.kind == CANCEL_EDIT && sheet.editing != 0 {
+        sheet.confirm = 1
+        return NoteEffect {}
+    }
+    if event.kind == CONTINUE_EDIT {
+        sheet.confirm = 0
+        return NoteEffect { focus: 1 }
+    }
+    if event.kind == CONFIRM_CANCEL {
+        if sheet.confirm == 0 || sheet.editing == 0 { return NoteEffect {} }
+        sheet = NoteSheet {}
+        return NoteEffect { clear: 1, capture: 1 }
+    }
+    if event.kind == NOTE_WRITTEN {
+        sheet = NoteSheet {}
+        return NoteEffect { clear: 1, capture: 1, focus: 1 }
+    }
+    if event.kind == UNLINK_NOTE {
+        sheet.confirm = 0
+        sheet.binding = DETACHED_NOTE
+        return NoteEffect { unlink: 1, focus: 1 }
+    }
+    if event.kind == LINK_NOTE {
+        if event.available == 0 {
+            sheet.notice = NEED_NOTE_SOURCE
+            return NoteEffect {}
+        }
+        sheet.confirm = 0
+        sheet.binding = PINNED_NOTE
+        return NoteEffect { capture: 1, focus: 1 }
+    }
+    NoteEffect {}
+}
+
+// Only an acknowledged deletion moves indices. This includes sheets that
+// belong to other workspaces: all notes live in the same encrypted vector.
+@export("walden_notebook_v1")
+pub fn notebook(state: Session, mut sheets: [NoteSheet], event: NoteEvent) -> NoteEffect {
+    if !library_space(state.space) || sheets.len() != 3 { return NoteEffect {} }
+    if event.kind == NOTE_REMOVED {
+        if event.index >= 4294967295 { return NoteEffect {} }
+        let key = event.index + 1
+        for sheet in mut sheets {
+            if sheet.editing > key { sheet.editing = sheet.editing - 1 }
+        }
+        return NoteEffect {}
+    }
+    if state.presentation != 0 || state.panel != 1 { return NoteEffect {} }
+    edit_note(mut sheets[state.space.to_u64() - 1], state.space, event)
+}
+
+priv fn note_notice(code: u32) -> str {
+    match code {
+        SAVE_DRAFT_FIRST => "Salve a nota em edição antes de abrir outra.",
+        NOTE_MISSING => "Essa nota já não está disponível neste espaço.",
+        NEED_NOTE_SOURCE => "Abra a página que deseja associar à nota.",
+        _ => "",
+    }
+}
+
+priv fn note_link_controls(mut doc: Document, state: BoardState) {
+    let linked = state.source_space == state.space && library_space(state.space)
+    if linked {
+        let time = if state.source_seconds == std.u64.MAX { "" } else { reading_time(state.source_seconds) }
+        let label = store_label(mut doc, time)
+        doc.rows.push(BoardRow { widget: 8, action: 1, label })
+        choice(mut doc, domain_bind(UNLINK_NOTE), "close", "Remover vínculo da nota", 28.0, false)
+    } else {
+        caption(mut doc, "Nota sem página")
+    }
+    if state.has_page != 0 && state.waiting == 0 {
+        let label = if linked && state.note_same != 0 { "Atualizar posição" } else { "Vincular à página atual" }
+        choice(mut doc, domain_bind(LINK_NOTE), "link", label, 28.0, false)
+    }
+}
+
+priv fn note_controls(mut doc: Document, state: BoardState) {
+    let edit = state.sheet.editing != 0
+    if state.sheet.notice != 0 { paragraph(mut doc, note_notice(state.sheet.notice)) }
+    if state.waiting != 0 {
+        button(mut doc, 0, "Lendo posição da página…")
+    } else {
+        button(mut doc, KEY_SAVE_NOTE, if edit { "Salvar alterações" } else { "Salvar nota" })
+    }
+    if !edit { return }
+    if state.sheet.confirm == 0 {
+        choice(mut doc, domain_bind(CANCEL_EDIT), "close", "Cancelar edição", 30.0, false)
+    } else {
+        paragraph(mut doc, "Descartar as alterações? A versão salva será mantida.")
+        button(mut doc, CONTINUE_EDIT, "Continuar editando")
+        choice(mut doc, domain_bind(CONFIRM_CANCEL), "close", "Descartar alterações", 30.0, false)
+    }
+}

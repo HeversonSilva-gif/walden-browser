@@ -1,0 +1,541 @@
+namespace walden
+
+test "browser effects only follow accepted model transitions" {
+    let state = Session { active: 1, presentation: 1 }
+    let denied = domain_effects(state, state, DomainAction { command: 7, arg: 8 }, 0)
+    assert denied.warn_panel == 1
+    assert denied.focus_shell == 0 && denied.revoke == 0
+    let failed = domain_effects(state, state, DomainAction { command: 2, arg: 1 }, 0)
+    assert failed.drop_view == 0 && failed.drop_page == 0
+    let close = domain_effects(state, Session { active: 2 }, DomainAction { command: 2, arg: 1 }, 1)
+    assert close.drop_view == 1 && close.drop_page == 1 && close.switched == 1
+    let sleep = domain_effects(state, state, DomainAction { command: 12, arg: 7 }, 1)
+    assert sleep.drop_view == 7 && sleep.drop_page == 0
+}
+
+test "real steps respect presentation, agent revocation, drafts and focus" {
+    let tabs = [Tab { id: 1, space: 1, selected: 1 }, Tab { id: 2, space: 1 }]
+    let state = Session { active: 1, last_id: 2, panel: 2 }
+    let before = state
+    assert step(mut state, mut tabs, 9, 0) == 1
+    let present = domain_effects(before, state, DomainAction { command: 9 }, 1)
+    assert present.mask_titles == 1 && present.revoke == 1
+    assert step(mut state, mut tabs, 9, 0) == 1
+    assert step(mut state, mut tabs, 7, 1) == 1
+    let notes = domain_effects(before, state, DomainAction { command: 7, arg: 1, note_empty: 1 }, 1)
+    assert next_editor(before, state, DomainAction { command: 7 }).target == NOTE_EDITOR
+    assert notes.capture_note == 1 && notes.revoke == 1
+    let draft = domain_effects(before, state, DomainAction { command: 7, arg: 1, testing: 1 }, 1)
+    assert draft.capture_note == 0 && draft.focus_shell == 0
+    let focused = Session { active: 1, focus: 1 }
+    let click = domain_effects(focused, focused, DomainAction { command: 3, arg: 1 }, 1)
+    assert click.dismiss_panel == 1 && click.fullscreen_changed == 1 && click.switched == 0
+    let hidden = domain_effects(focused, focused, DomainAction { command: 4, arg: 1, testing: 1 }, 1)
+    assert hidden.fullscreen_changed == 0
+}
+
+test "activation scrolls within a space and only reloads a dormant page" {
+    let rows = [Tab { id: 1, space: 1 }, Tab { id: 9, space: 2 }, Tab { id: 2, space: 1 }, Tab { id: 3, space: 1 }]
+    let state = Session { active: 3 }
+    let view = DomainActivation { width: 850, height: 289.0 }
+    let dormant = domain_activate(state, rows, view)
+    assert dormant.rail_start == 1 && dormant.reload == 1 && dormant.focus_page == 1
+    assert domain_activate(state, rows, DomainActivation { kind: TIME_RESUME }).rail_start == 2
+    assert domain_activate(state, rows, DomainActivation { failed: 1 }).reload == 0
+    assert domain_activate(state, rows, DomainActivation { home: 1 }).focus_shell == 1
+    assert domain_activate(state, rows, DomainActivation { generation: 1, floating: 1 }).focus_page == 0
+    assert domain_activate(state, rows, DomainActivation { generation: 1, testing: 1 }).focus_page == 0
+    assert domain_activate(state, rows, DomainActivation { rail_start: std.u64.MAX }).rail_start == 2
+    assert domain_activate(Session { active: 9 }, rows, view).reload == 0
+}
+
+test "travel does not navigate a PiP or reload on a history miss" {
+    let state = Session { active: 2 }
+    let open = DomainActivation { kind: TIME_OPEN, timed: 1, views: 3 }
+    let fresh = domain_activate(state, [], open)
+    assert fresh.resume == 1 && fresh.share_graphics == 0 && fresh.measure == TIME_OPEN
+    open.timed = 0
+    open.scroll = 5
+    open.views = 4
+    assert domain_activate(state, [], open).share_graphics == 1
+    open.generation = 10
+    assert domain_activate(state, [], open).share_graphics == 0
+    open.floating = 1
+    assert domain_activate(state, [], open).new_tab == 1
+    let dormant_tab = LeavePage { id: 77 }
+    let owner = Session { active: 77 }
+    assert leave_allowed(owner, dormant_tab, LEAVE_RELOAD)
+    assert !leave_allowed(owner, LeavePage { floating: 1, ..dormant_tab }, LEAVE_RELOAD)
+    assert !leave_allowed(owner, dormant_tab, LEAVE_BACK)
+    assert !leave_allowed(owner, dormant_tab, 0)
+    assert domain_zoom(0.4, 2) == 0.4 && domain_zoom(3.0, 1) == 3.0
+    assert domain_zoom(0.4, 0) == 1.0 && domain_zoom(0.7, 99) == 0.7
+    assert domain_zoom(1.0, 1) > 1.0 && domain_zoom(1.0, 2) < 1.0
+}
+
+test "Shift Escape suppresses repeats and Escape respects focus precedence" {
+    let state = Session { focus: 1, panel: 1, presentation: 1 }
+    let key = DomainKey { editing: 1, shift: 1, shift_only: 1 }
+    let esc = std.bytes.of_str("Escape")
+    assert domain_shortcut(state, key, esc).arg == 8
+    assert domain_shortcut(state, DomainKey { repeated: 1, ..key }, esc).code == KEY_HANDLED
+    key.shift_only = 0
+    assert domain_shortcut(state, key, esc).code == 8
+    state.focus = 0
+    assert domain_shortcut(state, key, esc).code == KEY_DISMISS_ADDRESS
+    key.editing = 0
+    assert domain_shortcut(state, key, esc).code == 7
+    state.panel = 0
+    assert domain_shortcut(state, key, esc).code == 9
+    assert domain_shortcut(Session {}, key, esc).code == 0
+}
+
+test "shortcuts distinguish Home, notes, history and the detached player" {
+    let state = Session {}
+    let key = DomainKey { control: 1, home: 1 }
+    assert domain_shortcut(state, key, std.bytes.of_str("K")).code == KEY_HOME
+    assert domain_shortcut(state, key, std.bytes.of_str("L")).code == KEY_ADDRESS
+    assert domain_shortcut(state, key, std.bytes.of_str("Enter")).code == 0
+    assert domain_shortcut(Session { panel: 1 }, key, std.bytes.of_str("Enter")).code == KEY_SAVE_NOTE
+    assert domain_shortcut(state, DomainKey { alt: 1 }, std.bytes.of_str("Left")).code == LEAVE_BACK
+    key.shift = 1
+    assert domain_shortcut(state, key, std.bytes.of_str("K")).arg == 9
+    assert domain_shortcut(state, key, std.bytes.of_str("T")).code == KEY_REOPEN
+    assert domain_shortcut(state, key, std.bytes.of_str("Tab")).arg == 1
+    key.floating = 1
+    assert domain_shortcut(state, key, std.bytes.of_str("W")).code == 0
+    assert domain_shortcut(state, key, std.bytes.of_str("Space")).code == KEY_PLAY
+    assert domain_shortcut(state, key, std.bytes.of_str("Escape")).code == KEY_RETURN
+}
+
+test "tab menu needs a live suspendable tab and keeps reopen scoped to its space" {
+    let items: [u32; 5] = [0, 0, 0, 0, 0]
+    let tab = DomainMenu { tab_menu: 1, can_reopen: 1 }
+    assert domain_menu(tab, mut items) == 2
+    assert items[0] == MENU_CLOSE && items[1] == MENU_REOPEN
+    tab.suspendable = 1
+    assert domain_menu(tab, mut items) == 2
+    tab.live = 1
+    assert domain_menu(tab, mut items) == 3
+    assert items[0] == MENU_CLOSE && items[1] == MENU_SLEEP && items[2] == MENU_REOPEN
+    tab.suspendable = 0
+    assert domain_menu(tab, mut items) == 2
+    tab.floating = 1
+    assert domain_menu(tab, mut items) == 3
+    assert items[0] == MENU_RETURN && items[1] == MENU_CLOSE && items[2] == MENU_REOPEN
+}
+
+test "video menu has bounded output and preserves playback order" {
+    let empty: [u32; 1] = [123]
+    let menu = DomainMenu { live: 1, video: 1 }
+    assert domain_menu(menu, mut empty) == 0 && empty[0] == 123
+    let items: [u32; 5] = [0, 0, 0, 0, 0]
+    assert domain_menu(menu, mut items) == 5
+    assert items[0] == MENU_PIP && items[1] == MENU_PLAY && items[2] == MENU_MUTE
+    assert items[3] == MENU_NOTE && items[4] == MENU_COPY
+    menu.floating = 1
+    assert domain_menu(menu, mut items) == 5 && items[0] == MENU_RETURN
+    menu.video = 0
+    assert domain_menu(menu, mut items) == 4 && items[0] == MENU_NOTE && items[1] == MENU_BACK
+    assert items[2] == MENU_RELOAD && items[3] == MENU_COPY
+}
+
+test "context notes preserve a draft and select before capturing a different page" {
+    let state = Session { active: 1, panel: 1 }
+    let menu = DomainContext { chosen: MENU_NOTE, id: 2, draft: 1 }
+    let draft = domain_context(state, menu)
+    assert draft.keep_draft == 1 && draft.select_tab == 0 && draft.capture == 0 && draft.open_notes == 0
+    menu.draft = 0
+    let other = domain_context(state, menu)
+    assert other.select_tab == 1 && other.open_notes == 1 && other.capture == 0
+    menu.id = 1
+    assert domain_context(state, menu).capture == 1
+    menu.video = 1
+    menu.chosen = MENU_PIP
+    assert domain_context(state, menu).pip_full == 1
+    menu.slots = 1
+    assert domain_context(state, menu).begin_pip == 1
+    assert domain_float(state, 1, 0, 0).revert == 1
+    assert domain_float(state, 1, 1, 0).offset == 24
+    assert domain_float(state, 1, 1, 25).revert == 1
+    assert domain_float(Session { presentation: 1 }, 1, 1, 24).mask_title == 1
+}
+
+test "window routes preserve occlusion, minimized state and input focus" {
+    let event = DomainWindow { target: MAIN_WINDOW, event: WINDOW_RESIZE, minimized: 1 }
+    let hidden = domain_window(event)
+    assert hidden.hidden == 1 && hidden.sync == 1 && hidden.redraw == 0
+    event.was_hidden = 1
+    assert domain_window(event).sync == 0
+    event.minimized = 0
+    assert domain_window(event).sync == 1 && domain_window(event).redraw == 1
+    event.target = VIDEO_WINDOW
+    event.event = WINDOW_SCALE
+    assert domain_window(event).hidden == 1
+    event.event = WINDOW_CLOSE
+    assert domain_window(event).return_video == 1 && domain_window(event).exit_app == 0
+    event.target = PAGE_WINDOW
+    event.event = WINDOW_LEFT
+    assert domain_window(event).focus == 1 && domain_window(event).forward == 1
+    event.event = WINDOW_CONTEXT
+    assert domain_window(event).context == 1 && domain_window(event).forward == 0
+    event.event = WINDOW_RESIZE
+    assert domain_window(event).resize == 1
+    event.hidden = 1
+    assert domain_window(event).resize == 0 && domain_window(event).forward == 1
+}
+
+test "reading uses a single grant and page events require a current view" {
+    let state = Session { active: 3, panel: 2 }
+    let tabs = [Tab { id: 3, space: 1 }]
+    assert step(mut state, mut tabs, 13, 3) == 1
+    assert step(mut state, mut tabs, 14, 3) == 1
+    assert step(mut state, mut tabs, 14, 3) == 0
+    let reply = DomainReply { id: 3, live: 1 }
+    assert domain_delivery(state, reply).page == 1
+    reply.generation = 2
+    assert domain_delivery(state, reply).page == 0
+    reply.current_generation = 2
+    reply.live = 0
+    assert domain_delivery(state, reply).page == 0
+}
+
+test "a late note cannot overwrite or release its successor" {
+    let state = Session { active: 4, panel: 1 }
+    let reply = DomainReply { id: 4, live: 1 }
+    let note = DomainCapture { kind: CAPTURE_NOTE }
+    let stale = capture_page(state, reply, note)
+    assert stale.update_position == 0 && stale.release_note == 0 && stale.bind_note == 0
+    note.same_request = 1
+    note.note_expired = 1
+    let late = capture_page(state, reply, note)
+    assert late.release_note == 0 && late.bind_note == 0 && late.update_position == 0
+    note.note_expired = 0
+    assert capture_page(state, reply, note).bind_note == 1
+    reply.current_generation = 1
+    let moved = capture_page(state, reply, note)
+    assert moved.update_position == 0 && moved.release_note == 1 && moved.bind_note == 0
+    assert domain_note(state, 1, 1, 0).waiting == 1
+    assert domain_note(state, 0, 1, 0).empty == 1
+    assert domain_note(state, 0, 0, 0).space == 1
+    assert domain_note(state, 0, 0, 3).space == 3
+}
+
+test "bookmarks honor generation and document readiness" {
+    let state = Session { active: 1 }
+    let reply = DomainReply { id: 2, live: 1 }
+    let mark = DomainCapture { kind: CAPTURE_FAVORITE, source_space: 1, owner: 1 }
+    let facts = LibraryFacts { kind: KEY_BOOKMARK, source: 1, owner: 1, count: 1 }
+    assert domain_bookmark(state, facts).edit == LIBRARY_REMOVE
+    facts.count = 0
+    facts.ready = 1
+    assert domain_bookmark(state, facts).edit == 0
+    facts.live = 1
+    assert domain_bookmark(state, facts).edit == LIBRARY_CAPTURE
+    let superseded = capture_page(state, reply, mark)
+    assert superseded.add_favorite == 0 && superseded.update_position == 0
+    mark.same_request = 1
+    assert capture_page(state, reply, mark).add_favorite == 1
+    mark.unsettled = 1
+    assert capture_page(state, reply, mark).add_favorite == 0
+    mark.unsettled = 0
+    assert capture_page(state, reply, mark).update_position == 1
+    reply.current_generation = 1
+    let late = capture_page(state, reply, mark)
+    assert late.update_position == 0 && late.add_favorite == 0
+    assert capture_page(state, reply, DomainCapture { kind: 1 }).update_position == 0
+}
+
+test "session save handles missing views, stale serials and repeated results" {
+    let state = Session { active: 5 }
+    let rows = [DomainSessionRow { id: 3, space: 1 }, DomainSessionRow { id: 5, space: 1, live: 1 },
+                DomainSessionRow { id: 6, space: 1, live: 1 }]
+    assert session_plan(state, [], 10, 1).serial == 0
+    assert session_plan(state, rows, 0, 1).serial == 0
+    assert session_plan(state, rows, std.u64.MAX, 1).serial == std.u64.MAX
+    let save = session_plan(state, rows, 7, 1)
+    assert save.pending == 2 && save.selected == 1 && save.serial == 7 && save.default_label == 1
+    let capture = DomainCapture { kind: CAPTURE_SESSION, serial: 6, index: 2, source_space: 1 }
+    let reply = DomainReply { id: 6, live: 1 }
+    let stale = domain_capture(state, reply, capture, mut save, mut rows)
+    assert save.pending == 2 && stale.update_position == 0
+    capture.serial = 7
+    capture.index = std.u64.MAX
+    assert domain_capture(state, reply, capture, mut save, mut rows).update_position == 0
+    capture.index = 1
+    assert domain_capture(state, reply, capture, mut save, mut rows).update_position == 0
+    assert save.pending == 2 && rows[1].live == 1
+    capture.index = 2
+    let first = domain_capture(state, reply, capture, mut save, mut rows)
+    assert first.update_position == 1 && rows[2].live == 0 && save.pending == 1
+    let duplicate = domain_capture(state, reply, capture, mut save, mut rows)
+    assert duplicate.commit == 0 && duplicate.update_position == 0 && save.pending == 1
+    capture.index = 1
+    reply.id = 5
+    reply.live = 0
+    let last = domain_capture(state, reply, capture, mut save, mut rows)
+    assert last.commit == 1 && save.pending == 0 && last.update_position == 0
+    assert domain_capture(state, reply, capture, mut save, mut rows).commit == 0
+}
+
+test "updates keep manual errors visible except during presentation" {
+    let state = Session {}
+    let error = domain_update(state, 1, 0, 1)
+    assert error.record_check == 0 && error.notify == 1
+    assert domain_update(state, 0, 0, 0).notify == 0
+    assert domain_restart(state, 1, 1) == 0
+    state.panel = 10
+    assert domain_update(state, 1, 0, 0).notify == 0
+    assert domain_restart(state, 1, 0) == 0
+    assert domain_restart(state, 1, 1) == 1
+    state.presentation = 1
+    assert domain_update(state, 1, 1, 0).notify == 0
+}
+
+test "manual choices differ from cycling while a note or bookmark search is open" {
+    let before = Session { active: 7, panel: 1 }
+    let after = Session { active: 8, panel: 1 }
+    let click = domain_effects(before, after, DomainAction { command: 3, arg: 8, note_empty: 1 }, 1)
+    let cycle = domain_effects(before, after, DomainAction { command: 5, note_empty: 1 }, 1)
+    assert click.dismiss_panel == 1 && click.capture_note == 0
+    assert cycle.dismiss_panel == 0 && cycle.capture_note == 1
+    let search = domain_effects(before, Session { active: 7, panel: 4 }, DomainAction { command: 7, arg: 4 }, 1)
+    assert search.edit_panel == 1
+    assert next_editor(before, Session { active: 7, panel: 4 }, DomainAction { command: 7 }).target == SEARCH_EDITOR
+    let change = domain_effects(before, after, DomainAction { command: 4, arg: 2, has_context: 1 }, 1)
+    assert change.switched == 1 && change.revoke == 1 && change.dismiss_panel == 1
+}
+
+test "keyboard command coverage includes tab actions, zoom and panel actions" {
+    let state = Session { active: 10 }
+    let ctrl = DomainKey { control: 1 }
+    assert domain_shortcut(state, ctrl, std.bytes.of_str("T")).code == 1
+    assert domain_shortcut(state, ctrl, std.bytes.of_str("W")).code == 2
+    assert domain_shortcut(state, ctrl, std.bytes.of_str("B")).arg == 1
+    assert domain_shortcut(state, ctrl, std.bytes.of_str("D")).code == KEY_BOOKMARK
+    assert domain_shortcut(state, ctrl, std.bytes.of_str("R")).code == LEAVE_RELOAD
+    assert domain_shortcut(state, ctrl, std.bytes.of_str("+")).arg == 1
+    assert domain_shortcut(state, ctrl, std.bytes.of_str("=")).arg == 1
+    assert domain_shortcut(state, ctrl, std.bytes.of_str("-")).arg == 2
+    assert domain_shortcut(state, ctrl, std.bytes.of_str("0")).code == KEY_ZOOM
+    assert domain_shortcut(state, ctrl, std.bytes.of_str("Z")).code == 0
+    assert domain_shortcut(state, DomainKey {}, std.bytes.of_str("F5")).code == LEAVE_RELOAD
+    assert domain_shortcut(state, DomainKey {}, std.bytes.of_str("F11")).code == 8
+    ctrl.shift = 1
+    assert domain_shortcut(state, ctrl, std.bytes.of_str("N")).arg == 1
+    assert domain_shortcut(state, ctrl, std.bytes.of_str("A")).arg == 2
+}
+
+test "dispatch rejects private panels atomically and applies choice effects before returning" {
+    let state = Session { active: 1, last_id: 2, panel: 2, grant: 1 }
+    let tabs = [Tab { id: 1, space: 1, selected: 1 }, Tab { id: 2, space: 1, sleeping: 1 }]
+    let recent = Vec.filled<ClosedTab>(24, ClosedTab {})
+    let select = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 3, arg: 2, has_context: 1 })
+    assert select.accepted == 1 && select.switched == 1 && select.revoke == 1
+    assert state.grant == 0 && state.active == 2 && state.panel == 0
+    assert tabs[0].suspendable == 1 && tabs[1].sleeping == 0
+    let present = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 9 })
+    assert present.accepted == 1 && present.mask_titles == 1
+    let blocked = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 7, arg: 1 })
+    assert blocked.accepted == 0 && blocked.warn_panel == 1 && blocked.editor.target == 0
+    assert state.panel == 0 && state.presentation == 1 && state.active == 2
+    let missing = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 2, arg: 100 })
+    assert missing.accepted == 0 && missing.drop_page == 0 && state.last_id == 2
+}
+
+test "native video menu labels share the same complete bounded result as their actions" {
+    let menu = DomainMenu { live: 1, video: 1 }
+    let rows = Vec.filled<BoardRow>(5, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(256, 0)
+    let result = menu_document(menu, mut rows, mut bytes)
+    assert result.rows == 5 && result.bytes <= 256
+    assert rows[0].action == MENU_PIP && read_label(bytes, rows[0].label) == "Abrir em Picture-in-Picture"
+    assert rows[3].action == MENU_NOTE && read_label(bytes, rows[3].label) == "Anotar este momento"
+    let short = Vec.filled<u8>(2, 11)
+    menu.floating = 1
+    assert menu_document(menu, mut rows, mut short).rows == 0
+    assert rows[0].action == MENU_PIP && short[0] == 11 && short[1] == 11
+}
+
+test "context actions belong to a visible source and captures require the matching document" {
+    let state = Session { active: 2 }
+    let previous = DomainReply { id: 1, live: 1, visible: 1, generation: 10, current_generation: 10 }
+    assert domain_delivery(state, previous).context == 0
+    previous.player = 1
+    assert domain_delivery(state, previous).context == 1
+    previous.visible = 0
+    assert domain_delivery(state, previous).context == 0
+    previous.id = 2
+    assert domain_delivery(state, previous).context == 0
+    previous.visible = 1
+    assert domain_delivery(state, previous).context == 1
+    previous.current_generation = 12
+    assert domain_delivery(state, previous).context == 0
+    previous.generation = 12
+    let rows = [DomainSessionRow { id: 2, live: 1, space: 1 }]
+    let data = DomainCapture { kind: CAPTURE_SESSION, serial: 3, source_space: 1, unsettled: 1 }
+    let plan = DomainSave { serial: 3, space: 1, pending: 1 }
+    let save = domain_capture(state, previous, data, mut plan, mut rows)
+    assert save.commit == 1 && save.update_position == 0 && rows[0].live == 0
+}
+
+test "rejected actions never invalidate pending work and accepted changes share one invalidation policy" {
+    let state = Session { space: 1, active: 1, last_id: 1, panel: 5 }
+    let tabs = [Tab { id: 1, space: 1, selected: 1 }, Tab { id: 0, space: 0 }]
+    let recent = Vec.filled<ClosedTab>(24, ClosedTab {})
+    let stale = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 2, arg: 9 })
+    assert stale.accepted == 0 && stale.stop_scan == 0 && stale.checkpoint == 0
+    assert stale.clear_reviews == 0 && stale.clear_restore == 0 && stale.draft.changed == 0
+    let rail = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 6, arg: 1 })
+    assert rail.accepted == 1 && rail.stop_scan == 0 && rail.clear_restore == 0 && rail.checkpoint == 0
+    let moved = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 4, arg: 2, note_space: 1 })
+    assert moved.accepted == 1 && moved.left == 1 && moved.checkpoint == 1
+    assert moved.draft.save == 1 && moved.draft.restore == 2 && moved.draft.keep_page == 1
+    assert moved.clear_reviews == 1 && moved.clear_restore == 1 && moved.editor.address == 0 && moved.editor.target == HOME_EDITOR
+    let back = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 4, arg: 1, note_space: 3 })
+    assert back.draft.save == 2 && back.draft.restore == 1 && back.draft.keep_page == 0
+}
+
+test "a status-only return cannot close the open panel or create a navigation checkpoint" {
+    let state = Session { space: 1, active: 1, last_id: 1, panel: 8 }
+    let tabs = [Tab { id: 1, space: 1, floating: 1, selected: 1 }]
+    let closed = Vec.new<ClosedTab>()
+    let effects = dispatch(mut state, mut tabs, mut closed, DomainAction { command: 11, arg: 1, model_only: 1 })
+    assert effects.accepted == 1 && effects.clear_reviews == 0 && effects.checkpoint == 0
+    assert tabs[0].floating == 0 && state.panel == 8
+}
+
+test "activation reveals the same last row as the actual narrow and wide rail" {
+    let rows = Vec.new<Tab>()
+    for i in 1..19 { rows.push(Tab { id: i.to_u32(), space: 1 }) }
+    let state = Session { expanded: 1, active: 13 }
+    let view = DomainActivation { width: 900, height: 720.0 }
+    let input = VisualInput { width: 900.0, height: 720.0, count: 18 }
+    assert visual_plan(state, input).rail.visible == 11
+    assert domain_activate(state, rows, view).rail_start == 2
+    state.panel = 1
+    assert visual_plan(state, input).rail.visible == 13
+    assert domain_activate(state, rows, view).rail_start == 0
+    state.active = 14
+    assert domain_activate(state, rows, view).rail_start == 1
+    view.height = 0.0
+    assert domain_activate(state, rows, view).rail_start == 13
+}
+
+test "activation only times a visible page with the right rendered generation" {
+    let state = Session { active: 2 }
+    let tabs = [Tab { id: 2, space: 1 }]
+    let view = DomainActivation { generation: 26, completed: 25 }
+    let old = domain_activate(state, tabs, view)
+    assert old.measure == TIME_CANCEL && old.subject == 0 && old.reload == 0
+    view.completed = 26
+    let switch = domain_activate(state, tabs, view)
+    assert switch.measure == TIME_SWITCH && switch.generation == 26 && switch.subject == 2
+    view.hidden = 1
+    assert domain_activate(state, tabs, view).subject == 0
+    view.hidden = 0
+    view.floating = 1
+    let player = domain_activate(state, tabs, view)
+    assert player.subject == 0 && player.focus_shell == 1 && player.reload == 0
+    view.kind = TIME_OPEN
+    view.floating = 0
+    let reuse = domain_activate(state, tabs, view)
+    assert reuse.subject == 0 && reuse.reload == 1 && reuse.new_tab == 0
+}
+
+test "restoring a dormant tab requests its own saved position and never retries a failed switch" {
+    let state = Session { active: 6 }
+    let tabs = [Tab { id: 5, space: 1 }, Tab { id: 6, space: 1 }]
+    let view = DomainActivation { kind: TIME_RESUME, timed: 1, views: 4 }
+    let active = domain_activate(state, tabs, view)
+    assert active.reload == 1 && active.measure == TIME_RESUME && active.subject == 6
+    assert active.resume == 1 && active.rail_start == 1 && active.share_graphics == 1
+    view.kind = TIME_SWITCH
+    view.failed = 1
+    let failed = domain_activate(state, tabs, view)
+    assert failed.reload == 0 && failed.resume == 0 && failed.measure == TIME_CANCEL
+    view.kind = TIME_OPEN
+    view.hidden = 1
+    let retry = domain_activate(state, tabs, view)
+    assert retry.reload == 1 && retry.measure == TIME_CANCEL
+}
+
+test "editor handoff discards obsolete requests without disturbing the owner of an IME session" {
+    let state = Session { active: 1, space: 1 }
+    let tabs = [Tab { id: 1, space: 1, selected: 1 }, Tab { id: 2, space: 1 }]
+    let recent = Vec.filled<ClosedTab>(24, ClosedTab {})
+    let typing = Editor { address: 1 }
+    let steady = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 6, editor: typing })
+    assert steady.editor.address == 1 && steady.editor.target == 0
+    let locate = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 7, arg: LOCATE_PANEL, editor: typing })
+    assert locate.editor.address == 0 && locate.editor.target == SEARCH_EDITOR
+    let selected = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 3, arg: 2, editor: locate.editor })
+    assert selected.editor.target == HOME_EDITOR && selected.editor.address == 0
+    let masked = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 9, editor: typing })
+    assert masked.editor.target == 0 && masked.editor.address == 0
+}
+
+test "a crashed background tab retires only its own requests and releases the native video slot" {
+    let state = Session { active: 1, grant: 1, last_id: 2, panel: LOCATE_PANEL }
+    let tabs = [Tab { id: 1, space: 1, selected: 1 }, Tab { id: 2, space: 1, floating: 1 }]
+    let recent = Vec.filled<ClosedTab>(24, ClosedTab {})
+    let reviews = [SleepReview { id: 1, ticket: 81 }, SleepReview { id: 2, ticket: 82 }]
+    let players = [PendingPlayer { id: 2, ticket: 42, generation: 62 }, PendingPlayer { id: 1, ticket: 41, generation: 61 }]
+    let input = DomainAction { command: REVOKE_DOCUMENT, arg: 2, model_only: 1, crash: 1, find_owner: 1 }
+    let plan = handle_command(mut state, mut tabs, mut recent, mut reviews, mut players, input)
+    assert plan.retired == 2 && plan.drop_view == 2 && plan.drop_page == 0 && plan.retire_players == 1
+    assert plan.clear_find == 0 && plan.revoke == 0 && state.grant == 1 && state.active == 1
+    assert tabs[1].floating == 0 && tabs[1].suspendable == 1
+    assert reviews[1].id == 0 && reviews[0].ticket == 81
+    assert players[0].expired == 1 && players[1].expired == 0 && players[1].ticket == 41
+    let reply = DomainReply { id: 2, live: 1, generation: 62, current_generation: 62 }
+    let late = player_event(mut state, mut tabs, mut players, PlayerEvent { kind: PLAYER_ATTACH, reply, ticket: 42, compatible: 1 })
+    assert late.player.revert == 1 && tabs[1].floating == 0
+    input.arg = 9
+    let stale = handle_command(mut state, mut tabs, mut recent, mut reviews, mut players, input)
+    assert stale.accepted == 0 && stale.retired == 0 && players[1].expired == 0
+    input.arg = 1
+    input.crash = 0
+    let load = handle_command(mut state, mut tabs, mut recent, mut reviews, mut players, input)
+    assert load.clear_find == 1 && load.revoke == 1 && state.grant == 0 && load.drop_view == 0
+}
+
+test "a rejected close cannot cancel the video operation on a pinned tab" {
+    let state = Session { active: 1, last_id: 2 }
+    let tabs = [Tab { id: 1, space: 1, selected: 1 }, Tab { id: 2, space: 1, pinned: 1 }]
+    let recent = Vec.filled<ClosedTab>(24, ClosedTab {})
+    let reviews = [SleepReview { id: 2, ticket: 6 }]
+    let players = [PendingPlayer { id: 2, ticket: 7 }]
+    let action = DomainAction { command: 2, arg: 2 }
+    let denied = handle_command(mut state, mut tabs, mut recent, mut reviews, mut players, action)
+    assert denied.accepted == 0 && reviews[0].id == 2 && players[0].expired == 0
+    tabs[1].pinned = 0
+    let closed = handle_command(mut state, mut tabs, mut recent, mut reviews, mut players, action)
+    assert closed.retired == 2 && closed.drop_page == 2 && reviews[0].id == 0 && players[0].expired == 1
+}
+
+test "the same departure verb is issued by every navigation gesture" {
+    let state = Session { active: 3 }
+    let back = domain_context(state, DomainContext { id: 3, chosen: MENU_BACK })
+    let reload = domain_context(state, DomainContext { id: 3, chosen: MENU_RELOAD })
+    assert back.travel == LEAVE_BACK && reload.travel == LEAVE_RELOAD
+    assert domain_context(state, DomainContext { id: 3, chosen: MENU_BACK, video: 1 }).travel == 0
+    let alt = DomainKey { alt: 1 }
+    assert domain_shortcut(state, alt, std.bytes.of_str("Left")).code == back.travel
+    assert domain_shortcut(state, DomainKey {}, std.bytes.of_str("F5")).code == reload.travel
+    assert domain_window(DomainWindow { target: PAGE_WINDOW, event: WINDOW_BACK }).travel == back.travel
+}
+
+test "dismissing a catalogue also drops its cached fields, resizing and rejected actions do not" {
+    let state = Session { active: 1, last_id: 2, panel: 9 }
+    let tabs = [Tab { id: 1, space: 1, selected: 1 }, Tab { id: 2, space: 1 }]
+    let recent = Vec.filled<ClosedTab>(24, ClosedTab {})
+    let expand = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 6, arg: 1 })
+    assert expand.clear_catalog == 0 && expand.clear_home == 0
+    let invalid = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 3, arg: 42 })
+    assert invalid.clear_catalog == 0 && state.panel == 9
+    let select = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 3, arg: 2 })
+    assert select.clear_catalog == 1 && select.clear_home == 1 && state.panel == 0
+    let masked = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 9 })
+    assert masked.clear_catalog == 1 && masked.clear_home == 1
+}

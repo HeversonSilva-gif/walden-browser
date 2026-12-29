@@ -1,0 +1,318 @@
+namespace walden
+
+// The model owns the transition. This layer plans effects from its result.
+// No URL, selection text, saved page or native resource crosses this boundary.
+priv fn domain_flag(value: bool) -> u32 {
+    if value { 1 } else { 0 }
+}
+
+@repr(C) @derive(Copy)
+pub struct DomainAction {
+    command: u32
+    arg: u32 = 0
+    has_context: u32 = 0
+    note_empty: u32 = 0
+    testing: u32 = 0
+    has_link: u32 = 0
+    note_space: u32 = 0
+    model_only: u32 = 0
+    crash: u32 = 0
+    find_owner: u32 = 0
+    editor: Editor = Editor {}
+    first: u64 = 0
+    visible: u64 = 0
+}
+
+@repr(C)
+pub struct DomainEffects {
+    accepted: u32 = 0
+    warn_panel: u32 = 0
+    drop_view: u32 = 0
+    drop_page: u32 = 0
+    retired: u32 = 0
+    clear_find: u32 = 0
+    retire_players: u32 = 0
+    remember: u32 = 0
+    erased: u32 = 0
+    restored: u32 = 0
+    reveal: u64 = 0
+    dismiss_panel: u32 = 0
+    present: u32 = 0
+    mask_titles: u32 = 0
+    edit_panel: u32 = 0
+    editor: Editor = Editor {}
+    focus_shell: u32 = 0
+    capture_note: u32 = 0
+    save_expansion: u32 = 0
+    revoke: u32 = 0
+    fullscreen_changed: u32 = 0
+    switched: u32 = 0
+    left: u32 = 0
+    stop_scan: u32 = 0
+    clear_reviews: u32 = 0
+    clear_restore: u32 = 0
+    checkpoint: u32 = 0
+    reindex: u32 = 0
+    clear_catalog: u32 = 0
+    clear_home: u32 = 0
+    draft: VisualDraft = VisualDraft {}
+}
+
+// Commands and panels follow Action.command and Panel in model.rs.
+priv fn domain_effects(before: Session, after: Session, action: DomainAction, accepted: u32) -> DomainEffects {
+    if accepted == 0 {
+        return DomainEffects { warn_panel: domain_flag(action.command == 7 && after.presentation != 0) }
+    }
+    let plan = DomainEffects { accepted: 1 }
+    let panel = after.panel
+    let focus = after.focus
+    match action.command {
+        2 => {
+            plan.drop_view = action.arg
+            plan.drop_page = action.arg
+        },
+        3 | 4 => {
+            // Explicit tab/space choices dismiss the panel even on re-selection.
+            // Applying Panel(None) also leaves focus mode.
+            plan.dismiss_panel = 1
+            panel = 0
+            focus = 0
+        },
+        6 => { plan.save_expansion = 1 },
+        7 => {
+            plan.edit_panel = 1
+            plan.focus_shell = domain_flag(action.testing == 0)
+        },
+        9 => {
+            plan.present = 1
+            plan.mask_titles = domain_flag(after.presentation != 0)
+        },
+        12 => { plan.drop_view = action.arg },
+        _ => (),
+    }
+    plan.switched = domain_flag(before.active != after.active || before.space != after.space)
+    plan.revoke = domain_flag(plan.present != 0 || (panel != 2 && (plan.edit_panel != 0 || action.has_context != 0)))
+    plan.capture_note = domain_flag(panel == 1 && action.note_empty != 0 && (plan.edit_panel != 0 || plan.switched != 0))
+    plan.fullscreen_changed = domain_flag(before.focus != focus && action.testing == 0)
+    plan
+}
+
+// Finalize only after every branch (including pin, move and recovery) has
+// committed. A stale click cannot invalidate an unrelated review or save.
+// Opening an editor wins over a delayed request from the last surface.
+// A panel kept open by Ctrl+Tab retains native focus. When returning to
+// a blank tab the visual plan can offer the home field instead.
+priv fn next_editor(before: Session, state: Session, action: DomainAction) -> Editor {
+    if before.presentation != state.presentation || state.panel == LEAVE_PANEL {
+        return Editor {}
+    }
+    let next = panel_editor(state.panel)
+    if action.command == 7 && next != 0 { return Editor { target: next } }
+    if before.active != state.active || before.space != state.space {
+        return if state.panel == 0 { Editor { target: HOME_EDITOR } } else { Editor {} }
+    }
+    let current = action.editor
+    if current.address != 0 {
+        return if state.focus == 0 { current } else { Editor {} }
+    }
+    if current.target == HOME_EDITOR || current.target == next { return current }
+    Editor {}
+}
+
+priv const REVOKE_DOCUMENT: u32 = 15
+
+// Navigation keeps the renderer. A crash drops it but keeps the tab and its
+// URL. A close or suspension already decided which native view to discard.
+// Unwind only operations owned by that document. Pending session captures
+// keep their slots and fall back to their saved positions on timeout.
+@export("walden_dispatch_v9")
+pub fn handle_command(mut state: Session, mut tabs: [Tab], mut recent: [ClosedTab],
+                      mut reviews: [SleepReview], mut players: [PendingPlayer], input: DomainAction) -> DomainEffects {
+    let before = state
+    let plan = dispatch(mut state, mut tabs, mut recent, input)
+    if plan.accepted == 0 { return plan }
+    let id = if input.command == REVOKE_DOCUMENT { input.arg } else { plan.drop_view }
+    if id == 0 { return plan }
+    if input.command == REVOKE_DOCUMENT {
+        plan.revoke = domain_flag(state.active == id)
+        if input.crash != 0 {
+            // The renderer is gone, so its floating window cannot return.
+            step(mut state, mut tabs, 11, id)
+            plan.drop_view = id
+        }
+    }
+    plan.retired = id
+    plan.clear_find = domain_flag(input.find_owner == id ||
+        (before.active == id && before.panel == LOCATE_PANEL))
+    if plan.clear_reviews == 0 {
+        for review in mut reviews {
+            if review.id == id { review = SleepReview {} }
+        }
+    }
+    for player in mut players {
+        if player.id == id {
+            player.expired = 1
+            plan.retire_players = 1
+        }
+    }
+    plan
+}
+
+priv fn dispatch(mut state: Session, mut tabs: [Tab], mut recent: [ClosedTab], input: DomainAction) -> DomainEffects {
+    let before = state
+    let plan = if input.model_only == 0 {
+        shell_action(mut state, mut tabs, mut recent, input)
+    } else {
+        DomainEffects { accepted: step(mut state, mut tabs, input.command, input.arg) }
+    }
+    if plan.accepted == 0 { return plan }
+    let selected = before.active != state.active
+    let moved = before.space != state.space
+    let changed = moved || selected || before.presentation != state.presentation
+    let command = input.command
+    let reordered = command >= TAB_FIRST && command <= TAB_PIN && command != TAB_NUMBER
+    plan.clear_restore = domain_flag(moved || state.panel != 5 || state.focus != 0 || state.presentation != 0)
+    plan.clear_reviews = domain_flag(changed || (before.panel == 8 && state.panel != 8))
+    plan.stop_scan = domain_flag(command != 6 && command != 12)
+    plan.checkpoint = domain_flag(selected || moved || command == 2 || reordered)
+    // A background transfer can change membership without changing space,
+    // active ID, total length or any currently painted row.
+    plan.reindex = domain_flag(command >= TO_PERSONAL && command <= TO_STUDY)
+    // The catalogue is scoped to one visible panel and one workspace.
+    // Selecting another tab may dismiss it without an explicit panel action.
+    plan.clear_catalog = domain_flag(moved || plan.present != 0 || plan.edit_panel != 0 ||
+        state.panel != before.panel || state.focus != before.focus)
+    plan.clear_home = domain_flag(changed)
+    if selected { plan.left = before.active }
+    if moved { plan.draft = visual_draft(before.space, state.space, domain_flag(input.note_empty == 0), input.note_space) }
+    plan.editor = next_editor(before, state, input)
+    plan
+}
+
+priv fn shell_action(mut state: Session, mut tabs: [Tab], mut recent: [ClosedTab], input: DomainAction) -> DomainEffects {
+    let action = input
+    if action.command == TAB_NUMBER {
+        let id = tab_by_number(tabs, state.space, action.arg)
+        if id == 0 { return DomainEffects {} }
+        action.command = 3
+        action.arg = id
+    }
+    if action.command == TAB_PIN { return toggle_pin(mut state, mut tabs, action) }
+    if action.command >= TAB_FIRST && action.command <= TO_STUDY {
+        return arrange(mut state, mut tabs, action)
+    }
+    if action.command == REOPEN_TAB || action.command == FORGET_TAB {
+        return recover(mut state, mut tabs, mut recent, action)
+    }
+    let place = if action.command == 2 && action.has_link != 0 { closing_place(tabs, action.arg) }
+        else { ClosedTab {} }
+    let before = state
+    let ok = step(mut state, mut tabs, action.command, action.arg)
+    let plan = domain_effects(before, state, action, ok)
+    if ok != 0 && place.id != 0 { remember_tab(mut recent, place, mut plan) }
+    if plan.dismiss_panel != 0 {
+        transition(mut state, mut tabs, 7, 0)
+    }
+    if plan.revoke != 0 { state.grant = 0 }
+    plan
+}
+
+// A view is live iff its renderer has a nonzero generation. A completed
+// generation can still be stale after an intervening navigation request.
+@repr(C) @derive(Copy)
+pub struct DomainActivation {
+    rail_start: u64 = 0
+    views: u64 = 0
+    generation: u64 = 0
+    completed: u64 = 0
+    kind: u32 = TIME_SWITCH
+    width: u32 = 0
+    height: f32 = 0.0
+    scroll: u32 = 0
+    timed: u8 = 0
+    home: u8 = 0
+    failed: u8 = 0
+    floating: u8 = 0
+    testing: u8 = 0
+    hidden: u8 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct DomainPlacement {
+    rail_start: u64 = 0
+    reload: u32 = 0
+    focus_page: u32 = 0
+    focus_shell: u32 = 0
+    new_tab: u32 = 0
+    resume: u32 = 0
+    share_graphics: u32 = 0
+    measure: u32 = 0
+    subject: u32 = 0
+    generation: u64 = 0
+}
+
+priv fn reveal_view(state: Session, tabs: [Tab], view: DomainActivation) -> u64 {
+    let index: u64 = 0
+    for tab in tabs {
+        if tab.space != state.space || tab.id == 0 { continue }
+        if tab.id == state.active { break }
+        index = index + 1
+    } else {
+        return std.u64.MAX
+    }
+    if view.kind == TIME_RESUME { return index }
+    let wide = layout(state, view.width).rail > 60
+    let visible = rail_capacity(view.height, wide)
+    if index >= view.rail_start && index - view.rail_start < visible { return view.rail_start }
+    if index < visible { 0 } else { index - (visible - 1) }
+}
+
+// Open, select and restore produce a single plan. A restore only materialises
+// the selected page. A navigation in a detached player leaves it playing.
+@export("walden_domain_activate_v4")
+pub fn domain_activate(state: Session, tabs: [Tab], view: DomainActivation) -> DomainPlacement {
+    if state.active == 0 || view.kind < TIME_OPEN || view.kind > TIME_RESUME { return DomainPlacement {} }
+    let opening = view.kind == TIME_OPEN
+    let restoring = view.kind == TIME_RESUME
+    let live = view.generation != 0
+    let floating = view.floating != 0
+    let start = if opening { view.rail_start } else { reveal_view(state, tabs, view) }
+    if start == std.u64.MAX { return DomainPlacement {} }
+    if opening && floating { return DomainPlacement { rail_start: start, new_tab: 1 } }
+    let load = !floating && (opening || (!live && view.home == 0 && view.failed == 0))
+    let focus = view.testing == 0 && !restoring
+    let page = load || (live && !floating)
+    let plan = DomainPlacement {
+        rail_start: start,
+        reload: domain_flag(load),
+        focus_page: domain_flag(focus && page),
+        focus_shell: domain_flag(focus && !page),
+        resume: domain_flag(load && (view.scroll > 0 || view.timed != 0)),
+        share_graphics: domain_flag(load && !live && view.views >= 4)
+    }
+    // A hidden surface or a reused renderer can emit an old first frame.
+    // The empty measurement cancels the previous attempt in both cases.
+    if view.hidden != 0 || floating { return plan }
+    if load && !live {
+        plan.measure = if opening { TIME_OPEN } else { TIME_RESUME }
+        plan.subject = state.active
+    } else if !load && live && view.completed == view.generation {
+        plan.measure = TIME_SWITCH
+        plan.subject = state.active
+        plan.generation = view.generation
+    }
+    plan
+}
+
+@export("walden_domain_zoom_v2")
+pub fn domain_zoom(current: f32, direction: u32) -> f32 {
+    let next = match direction {
+        0 => return 1.0,
+        1 => current + 0.1,
+        2 => current - 0.1,
+        _ => return current,
+    }
+    if next < 0.4 { return 0.4 }
+    if next > 3.0 { return 3.0 }
+    next
+}

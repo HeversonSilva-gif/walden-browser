@@ -1,0 +1,73 @@
+namespace walden
+
+priv fn locate_option(mut doc: Document, action: u32, text: str, checked: u32) {
+    let label = store_label(mut doc, text)
+    doc.rows.push(BoardRow { widget: 11, action, label, style: checked })
+}
+
+priv fn locate_status(mut doc: Document, search: Locate) {
+    match search.phase {
+        LOCATE_READING => caption(mut doc, "Procurando no texto da página…"),
+        LOCATE_SHOWING => caption(mut doc, "Localizando o trecho…"),
+        LOCATE_READY => {
+            let n = search.selected + 1
+            let count = search.count
+            heading_value(mut doc, 2, 29.0, "Ocorrência $n de $count")
+            if search.wrapped == 1 { caption(mut doc, "Voltou ao início da página.") }
+            if search.wrapped == 2 { caption(mut doc, "Voltou ao fim da página.") }
+            host_text(mut doc, 7)
+            if search.scrolled != 0 {
+                caption(mut doc, "Trecho à vista. Seleção anterior mantida.")
+            }
+        },
+        LOCATE_EMPTY => paragraph(mut doc, "Nenhuma ocorrência no texto examinado."),
+        LOCATE_RETRY => paragraph(mut doc, "A página não respondeu. Tente novamente."),
+        LOCATE_CHANGED => paragraph(mut doc, "O texto mudou. Faça uma nova busca."),
+        LOCATE_OFFLINE => paragraph(mut doc, "Aguarde uma página carregada na aba principal."),
+        LOCATE_BLANK => caption(mut doc, "Digite o texto que deseja localizar."),
+        LOCATE_INVALID => caption(mut doc, "Use um trecho de até 180 caracteres."),
+        _ => paragraph(mut doc, "Pressione Enter para buscar. Use Shift+Enter para voltar."),
+    }
+    if search.limited != 0 {
+        paragraph(mut doc, "Resultado parcial. A busca atingiu o limite de texto ou de ocorrências.")
+    }
+}
+
+priv fn locate_board(mut doc: Document, state: BoardState) {
+    heading(mut doc, "Localizar na página", "search")
+    if state.presentation != 0 { return }
+    let search = state.find
+    editor(mut doc, 6, "locate", "Texto nesta página", false)
+    let pending = search.phase == LOCATE_READING || search.phase == LOCATE_SHOWING
+    if !pending {
+        if search.phase == LOCATE_READY {
+            button(mut doc, LOCATE_NEXT, "Próxima  ·  F3")
+            button(mut doc, LOCATE_PREVIOUS, "Anterior  ·  Shift+F3")
+        } else {
+            button(mut doc, LOCATE_NEXT, "Localizar")
+        }
+    }
+    locate_status(mut doc, search)
+    rule(mut doc)
+    locate_option(mut doc, LOCATE_CASE, "Diferenciar maiúsculas", search.exact_case)
+    locate_option(mut doc, LOCATE_MARKS, "Diferenciar acentos", search.exact_marks)
+    locate_option(mut doc, LOCATE_WORD, "Somente palavras inteiras", search.whole)
+    if search.phase == LOCATE_READY {
+        gap(mut doc, 4.0)
+        button(mut doc, LOCATE_REFRESH, "Atualizar resultados")
+    }
+    rule(mut doc)
+    paragraph(mut doc, "Busca local no texto da página principal. Campos de edição e quadros incorporados ficam de fora.")
+}
+
+priv fn locate_route(row: BoardRow, slot: u32) -> VisualRoute {
+    if slot == 0 {
+        if row.widget == 4 && row.action >= LOCATE_NEXT && row.action <= LOCATE_REFRESH {
+            return domain_bind(row.action)
+        }
+        if row.widget == 11 && row.action >= LOCATE_CASE && row.action <= LOCATE_WORD {
+            return domain_bind(row.action)
+        }
+    }
+    VisualRoute {}
+}

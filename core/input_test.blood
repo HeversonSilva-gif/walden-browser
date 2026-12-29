@@ -1,0 +1,141 @@
+namespace walden
+
+test "input detached player consumes repeats without retriggering or leaking browser shortcuts" {
+    let state = Session { active: 4, panel: 1, focus: 1 }
+    let player = DomainKey { floating: 1, control: 1, shift: 1 }
+    let space = std.bytes.of_str("Space")
+    let escape = std.bytes.of_str("Escape")
+    assert domain_shortcut(state, player, space).code == KEY_PLAY
+    assert domain_shortcut(state, player, escape).code == KEY_RETURN
+    player.repeated = 1
+    assert domain_shortcut(state, player, space).code == KEY_HANDLED
+    assert domain_shortcut(state, player, escape).code == KEY_HANDLED
+    for key in ["Tab", "Enter", "T", "W", "F5", "F11", "Left", "Right"] {
+        assert domain_shortcut(state, player, std.bytes.of_str(key)).code == 0
+    }
+    assert domain_shortcut(state, DomainKey {}, space).code == 0
+}
+
+test "input AltGr text cannot trigger Ctrl actions and Alt arrows retain their direction" {
+    let state = Session { panel: 1 }
+    let altgr = DomainKey { control: 1, alt: 1, shift: 1 }
+    for key in ["T", "K", "N", "A", "L", "+", "0", "=", "D", "R", "W", "B", "-", "á", "日"] {
+        assert domain_shortcut(state, altgr, std.bytes.of_str(key)).code == 0
+    }
+    let alt = DomainKey { alt: 1 }
+    let back = domain_shortcut(state, alt, std.bytes.of_str("Left"))
+    let next = domain_shortcut(state, alt, std.bytes.of_str("Right"))
+    assert back.code == LEAVE_BACK
+    assert next.code == LEAVE_FORWARD
+    let ctrl = DomainKey { control: 1, repeated: 1 }
+    assert domain_shortcut(state, ctrl, std.bytes.of_str("+")).arg == 1
+    assert domain_shortcut(state, ctrl, std.bytes.of_str("Tab")).code == 5
+    assert domain_shortcut(state, ctrl, std.bytes.of_str("Enter")).code == KEY_HANDLED
+    ctrl.repeated = 0
+    assert domain_shortcut(state, ctrl, std.bytes.of_str("Enter")).code == KEY_SAVE_NOTE
+    assert domain_shortcut(state, ctrl, [255]).code == 0
+    assert domain_shortcut(state, ctrl, []).code == 0
+    assert domain_shortcut(state, ctrl, std.bytes.of_str("EscapeEscape")).code == 0
+}
+
+test "input context belongs to the page on release and cannot focus the video frame" {
+    let event = DomainWindow { target: PAGE_WINDOW, event: WINDOW_RIGHT }
+    let down = domain_window(event)
+    assert down.context == 0 && down.forward == 0 && down.focus == 0
+    event.event = WINDOW_CONTEXT
+    let context = domain_window(event)
+    assert context.context == 1 && context.forward == 0 && context.focus == 0
+    event.target = MAIN_WINDOW
+    let shell = domain_window(event)
+    assert shell.context == 0 && shell.forward == 1 && shell.focus == 0
+    for kind in [WINDOW_LEFT, WINDOW_PRESS, WINDOW_RIGHT] {
+        event.event = kind
+        let click = domain_window(event)
+        assert click.focus == 1 && click.forward == 1 && click.context == 0
+    }
+    event.target = VIDEO_WINDOW
+    for kind in [WINDOW_LEFT, WINDOW_PRESS, WINDOW_RIGHT, WINDOW_CONTEXT] {
+        event.event = kind
+        let route = domain_window(event)
+        assert route.forward == 0 && route.focus == 0 && route.context == 0
+    }
+}
+
+test "input unknown targets and out of range events have no effect" {
+    for target in [0u32, MAIN_WINDOW, PAGE_WINDOW, VIDEO_WINDOW, 4294967295] {
+        for kind in [0u32, WINDOW_FORWARD + 1, 4294967295] {
+            let route = domain_window(DomainWindow { target, event: kind })
+            assert route.forward == 0 && route.focus == 0 && route.context == 0
+            assert route.exit_app == 0 && route.return_video == 0 && route.redraw == 0
+            assert route.sync == 0 && route.resize == 0 && route.travel == 0 && route.binding.code == 0
+        }
+    }
+    for target in [0u32, 4, 4294967295] {
+        let close = domain_window(DomainWindow { target, event: WINDOW_CLOSE })
+        assert close.exit_app == 0 && close.return_video == 0 && close.forward == 0
+        assert domain_window(DomainWindow { target, event: WINDOW_LEFT }).focus == 0
+    }
+}
+
+test "input side history only visits an available entry on a live attached page" {
+    let state = Session { active: 3 }
+    let page = LeavePage { id: 3, generation: 8 }
+    for verb in [LEAVE_BACK, LEAVE_FORWARD] {
+        assert !leave_allowed(state, page, verb)
+        let allowed = LeavePage { back: 1, forward: 1, ..page }
+        assert leave_allowed(state, allowed, verb)
+        assert !leave_allowed(state, LeavePage { generation: 0, ..allowed }, verb)
+        assert !leave_allowed(state, LeavePage { floating: 1, ..allowed }, verb)
+        assert !leave_allowed(state, LeavePage { id: 4, ..allowed }, verb)
+        let one = LeavePage { back: domain_flag(verb == LEAVE_BACK), forward: domain_flag(verb == LEAVE_FORWARD), ..page }
+        assert leave_allowed(state, one, LEAVE_BACK) == (verb == LEAVE_BACK)
+        assert leave_allowed(state, one, LEAVE_FORWARD) == (verb == LEAVE_FORWARD)
+    }
+}
+
+test "input zero area resize and occlusion keep shell and floating video independent" {
+    let resize = DomainWindow { target: MAIN_WINDOW, event: WINDOW_RESIZE, hidden: 1 }
+    let hide = domain_window(resize)
+    assert hide.hidden == 1 && hide.sync == 1 && hide.redraw == 0
+    resize.was_hidden = 1
+    assert domain_window(resize).sync == 0
+    resize.hidden = 0
+    let visible = domain_window(resize)
+    assert visible.hidden == 0 && visible.sync == 1 && visible.redraw == 1
+    resize.target = VIDEO_WINDOW
+    resize.minimized = 1
+    let video = domain_window(resize)
+    assert video.sync == 1 && video.hidden == 0 && video.redraw == 0
+    resize.event = WINDOW_OCCLUDED
+    resize.hidden = 1
+    assert domain_window(resize).hidden == 1
+    resize.target = PAGE_WINDOW
+    resize.event = WINDOW_RESIZE
+    assert domain_window(resize).resize == 0
+    resize.hidden = 0
+    assert domain_window(resize).resize == 1
+}
+
+test "hotkeys target the actual active or floating tab and never repeat destructive actions" {
+    let state = Session { active: 4294967295 }
+    let key = DomainKey { control: 1 }
+    let close = domain_shortcut(state, key, std.bytes.of_str("W"))
+    assert close.code == 2 && close.arg == state.active
+    key.repeated = 1
+    for name in ["W", "T", "B", "D", "F11"] {
+        assert domain_shortcut(state, key, std.bytes.of_str(name)).code == KEY_HANDLED
+    }
+    key.repeated = 0
+    key.floating = 12
+    let play = domain_shortcut(state, key, std.bytes.of_str("Space"))
+    assert play.code == KEY_PLAY && play.arg == 12
+}
+
+test "one held Escape cannot both dismiss the menu and reveal the presentation" {
+    let state = Session { active: 1, presentation: 1, panel: 7 }
+    let esc = std.bytes.of_str("Escape")
+    assert domain_shortcut(state, DomainKey {}, esc).code == 7
+    state.panel = 0
+    assert domain_shortcut(state, DomainKey { repeated: 1 }, esc).code == KEY_HANDLED
+    assert domain_shortcut(state, DomainKey {}, esc).code == 9
+}

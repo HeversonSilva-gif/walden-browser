@@ -1,0 +1,297 @@
+namespace walden
+
+test "toolbar Tab order follows the visible controls from left to right" {
+    let state = Session { active: 1, space: 1 }
+    let input = VisualInput { width: 1220.0, height: 754.0, back: 1, forward: 1 }
+    let tabs = Vec.new<VisualTab>()
+    let nodes = Vec.filled<VisualNode>(96, VisualNode {})
+    let text = Vec.filled<u8>(1536, 0)
+    let batch = visual_scene(state, input, visual_plan(state, input), tabs, mut nodes, mut text)
+    let previous: f32 = 0.0
+    let count: u32 = 0
+    for i in batch.rail_end..batch.toolbar_end {
+        let node = nodes[i]
+        if node.kind != 10 && node.kind != 12 { continue }
+        assert node.bounds.x > previous
+        previous = node.bounds.x
+        count = count + 1
+    }
+    assert count == 10
+}
+
+test "scene stops skip paint, unavailable history and drag handles, and wrap both ways" {
+    let state = Session { active: 9, space: 1 }
+    let input = VisualInput { width: 1220.0, height: 754.0, count: 1, home: 1 }
+    let tabs = [VisualTab { id: 9, home: 1 }]
+    let nodes = Vec.filled<VisualNode>(100, VisualNode {})
+    let text = Vec.filled<u8>(2048, 0)
+    let batch = visual_scene(state, input, visual_plan(state, input), tabs, mut nodes, mut text)
+    assert batch.ok == 1
+    let list = nodes[0..batch.count]
+    let next = VisualKey { code: 1 }
+    let prev = VisualKey { code: 1, shift: 1 }
+    let start = visual_navigate(list, 0, next)
+    let end = visual_navigate(list, 0, prev)
+    assert start > 0 && end > start
+    assert visual_string(text, list[start - 1].key) == "brand"
+    assert visual_string(text, list[end - 1].key) == "preferences"
+    assert visual_navigate(list, end, next) == start
+    assert visual_navigate(list, start, prev) == end
+    let at = start
+    let visited: u32 = 0
+    for i in 0..batch.count {
+        let item = list[i]
+        if item.kind == 14 { assert item.role == 0 }
+        if item.role == 0 || item.enabled == 0 { continue }
+        assert at == i + 1
+        visited = visited + 1
+        at = visual_navigate(list, at, next)
+    }
+    assert at == start && visited == 15
+    assert visual_navigate(list, batch.count + 1, next) == 0
+    assert visual_navigate(list, start, VisualKey { code: 1, modified: 1 }) == 0
+    assert visual_navigate(list, start, VisualKey { code: 1, ime: 1 }) == 0
+    assert visual_navigate(list, start, VisualKey { code: 1, blurred: 1 }) == 0
+}
+
+test "presentation exposes names and selected tabs without resolving private text" {
+    let state = Session { active: 70, space: 1, expanded: 1, presentation: 1 }
+    let input = VisualInput { width: 1220.0, height: 754.0, count: 2, home: 1 }
+    let tabs = [VisualTab { id: 32, favicon: 1 }, VisualTab { id: 70 }]
+    let nodes = Vec.filled<VisualNode>(120, VisualNode {})
+    let text = Vec.filled<u8>(2048, 0)
+    let batch = visual_scene(state, input, visual_plan(state, input), tabs, mut nodes, mut text)
+    assert batch.ok == 1
+    let found: u32 = 0
+    for i in 0..batch.count {
+        let item = nodes[i]
+        if item.role == 0 { continue }
+        assert item.source != 1 && item.source != 2
+        assert item.label.end > item.label.start || item.name.end > item.name.start || item.source == 3
+        if item.role == 3 {
+            assert item.active == visual_flag(item.route.arg == 70)
+            let expected = if item.active == 1 { "Aba 2" } else { "Aba 1" }
+            assert visual_string(text, item.label) == expected
+            found = found + 1
+        } else if item.route.code == 2 {
+            assert visual_string(text, item.name) == "Fechar aba 2"
+            assert visual_string(text, item.label) == "Fechar aba"
+            found = found + 1
+        } else if item.route.code == 21 {
+            assert visual_string(text, item.name) == "Editar endereço" && item.label.end == 0
+            found = found + 1
+        } else if item.kind == 12 && item.route.arg == 6 && i >= batch.toolbar_end {
+            assert visual_string(text, item.name) == "Espaços de trabalho" && item.label.end == 0
+            found = found + 1
+        } else if item.kind == 16 {
+            assert item.role == 4 && visual_string(text, item.name) == "Pesquisar ou digitar endereço"
+            found = found + 1
+        }
+    }
+    assert found == 6
+}
+
+test "keyboard activation follows the focused action and protects the editor and reserved keys" {
+    let tab = VisualNode { kind: 13, role: 3, route: VisualRoute { code: 3, arg: 7 } }
+    let hit = VisualGesture { select: 1, key: VisualKey { code: 2 } }
+    assert visual_event(tab, hit).code == 3
+    hit.key.code = 3
+    let button = VisualNode { kind: 17, role: 1, route: VisualRoute { code: 20, arg: 7 } }
+    assert visual_event(button, hit).code == 20 && visual_event(button, hit).arg == 7
+    hit.key.repeated = 1
+    assert visual_event(button, hit).code == 0
+    hit.key = VisualKey { code: 2, modified: 1 }
+    assert visual_event(button, hit).code == 0
+    hit.key = VisualKey { code: 3, blurred: 1 }
+    assert visual_event(tab, hit).code == 0
+    hit.key = VisualKey { code: 2, ime: 1 }
+    assert visual_event(tab, hit).code == 0
+    let edit = VisualNode { kind: 16, role: 4, route: VisualRoute { code: 22 } }
+    assert visual_event(edit, hit).code == 0
+    hit.key = VisualKey { code: 2 }
+    assert visual_event(edit, hit).code == 22
+    hit.key.code = 3
+    assert visual_event(edit, hit).code == 0
+    hit.key = VisualKey { code: 5, shift: 1 }
+    assert visual_event(tab, hit).code == 24 && visual_event(tab, hit).arg == 7
+    hit.key = VisualKey { code: 4 }
+    assert visual_event(tab, hit).code == 2 && visual_event(tab, hit).arg == 7
+    assert visual_event(button, hit).code == 0
+    hit.key.modified = 1
+    assert visual_event(tab, hit).code == 0
+    hit.close = 1
+    hit.menu = 1
+    assert visual_event(tab, hit).code == 2
+    tab.enabled = 0
+    assert visual_event(tab, hit).code == 0
+}
+
+test "a focused inactive tab reveals its own close target and a web page has no phantom stops" {
+    let state = Session { active: 8, space: 1, expanded: 1, presentation: 1 }
+    let input = VisualInput { width: 1220.0, height: 754.0, count: 2 }
+    let tabs = [VisualTab { id: 4, focused: 1 }, VisualTab { id: 8 }]
+    let nodes = Vec.filled<VisualNode>(120, VisualNode {})
+    let text = Vec.filled<u8>(2048, 0)
+    let scene = visual_scene(state, input, visual_plan(state, input), tabs, mut nodes, mut text)
+    assert scene.ok == 1
+    let list = nodes[0..scene.count]
+    let next = VisualKey { code: 1 }
+    let found = false
+    for i in 0..scene.rail_end {
+        let tab = list[i]
+        if tab.role != 3 || tab.route.arg != 4 { continue }
+        assert tab.active == 0
+        let close = visual_navigate(list, i + 1, next)
+        assert close > 0
+        let target = list[close - 1]
+        assert target.route.code == 2 && target.route.arg == 4
+        assert visual_string(text, target.name) == "Fechar aba 1"
+        assert visual_navigate(list, close, VisualKey { code: 1, shift: 1 }) == i + 1
+        found = true
+    }
+    assert found
+    let page = Session { active: 8, space: 1, focus: 1 }
+    let none = Vec.new<VisualTab>()
+    let blank = visual_scene(page, input, visual_plan(page, input), none, mut nodes, mut text)
+    assert blank.ok == 1 && blank.toolbar_end == blank.rail_end && blank.capture_tab == 0
+    assert visual_navigate(nodes[0..blank.count], 0, next) == 0
+}
+
+test "tab navigation reveals just the requested workspace row without selecting it" {
+    let state = Session { active: 14 }
+    let input = VisualInput { width: 1220.0, height: 300.0, count: 40, first: 17 }
+    let frame = visual_plan(state, input)
+    assert frame.rail.visible == 2 && frame.rail.total == 40
+    let tabs = [VisualTab { id: 42 }, VisualTab { id: 77 }]
+    let nodes = Vec.filled<VisualNode>(96, VisualNode {})
+    let text = Vec.filled<u8>(2048, 0)
+    let scene = visual_scene(state, input, frame, tabs, mut nodes, mut text)
+    assert scene.ok == 1 && scene.capture_tab == 1
+    let list = nodes[0..scene.count]
+    let first: u64 = 0
+    let last: u64 = 0
+    for i in 0..scene.rail_end {
+        if list[i].role != 3 { continue }
+        if first == 0 { first = i + 1 }
+        last = i + 1
+    }
+    assert first > 0 && first < last
+    let keys = [VisualGesture { key: VisualKey { code: 6 } }]
+    let prev = visual_interact(list, frame, first, keys)
+    assert prev.tab == 17 && prev.first == 16 && prev.route.code == 0
+    keys[0] = VisualGesture { key: VisualKey { code: 7 } }
+    let next = visual_interact(list, frame, last, keys)
+    assert next.tab == 20 && next.first == 18 && next.stop == 1
+    assert visual_interact(list, frame, first, keys).first == 17
+    keys[0] = VisualGesture { key: VisualKey { code: 8 } }
+    let home = visual_interact(list, frame, last, keys)
+    assert home.tab == 1 && home.first == 0
+    keys[0] = VisualGesture { key: VisualKey { code: 9 } }
+    let end = visual_interact(list, frame, first, keys)
+    assert end.tab == 40 && end.first == 38 && end.route.code == 0
+    assert visual_interact(list, frame, 0, keys).tab == 0
+    assert visual_interact(list, frame, scene.count + 1, keys).tab == 0
+    keys[0] = VisualGesture { key: VisualKey { code: 9, modified: 1 } }
+    assert visual_interact(list, frame, last, keys).tab == 0
+    keys[0] = VisualGesture { key: VisualKey { code: 6, ime: 1 } }
+    assert visual_interact(list, frame, last, keys).tab == 0
+}
+
+test "one interaction batch arbitrates native editing, buffered keys, menus and close" {
+    let state = Session { active: 7 }
+    let input = VisualInput { width: 1220.0, height: 754.0, home: 1, count: 1 }
+    let frame = visual_plan(state, input)
+    let tabs = [VisualTab { id: 7 }]
+    let nodes = Vec.filled<VisualNode>(96, VisualNode {})
+    let text = Vec.filled<u8>(2048, 0)
+    let scene = visual_scene(state, input, frame, tabs, mut nodes, mut text)
+    let list = nodes[0..scene.count]
+    let editor: u64 = 0
+    let tab: u64 = 0
+    for i in 0..scene.count {
+        if list[i].kind == 16 { editor = i + 1 }
+        if list[i].role == 3 { tab = i + 1 }
+    }
+    assert editor > 0 && tab > 0
+    let enter = VisualGesture { key: VisualKey { code: 2 } }
+    let send = [enter]
+    let result = visual_interact(list, frame, editor, send)
+    assert result.route.code == 22 && result.release == 1
+    send[0].blank = 1
+    assert visual_interact(list, frame, editor, send).route.code == 0
+    send[0] = VisualGesture { key: VisualKey { code: 8 } }
+    let caret = visual_interact(list, frame, editor, send)
+    assert caret.stop == 0 && caret.tab == 0 && caret.release == 0
+    let typed = [send[0], enter]
+    assert visual_interact(list, frame, editor, typed).route.code == 22
+    let step_key = VisualGesture { key: VisualKey { code: 1 } }
+    let buffered = [step_key, enter]
+    let focus = visual_interact(list, frame, editor, buffered)
+    assert focus.route.code == 0 && focus.focus > editor && focus.keyboard == 1
+    let menu = VisualGesture { node: tab, menu: 1, x: 17.0, y: 55.0 }
+    let select = VisualGesture { node: focus.focus, select: 1 }
+    let stale = VisualGesture { node: scene.count + 1, select: 1 }
+    let mixed = [enter, menu, select, stale]
+    let context = visual_interact(list, frame, editor, mixed)
+    assert context.route.code == 24 && context.x == 17.0 && context.y == 55.0
+    mixed[3] = VisualGesture { node: tab, close: 1 }
+    let closed = visual_interact(list, frame, editor, mixed)
+    assert closed.route.code == 2 && closed.route.arg == 7 && closed.release == 0
+}
+
+test "stable shell keys distinguish the same destinations and a pin rejects stale close gestures" {
+    let state = Session { active: 9, space: 1, expanded: 1 }
+    let input = VisualInput { count: 2, width: 1200.0, height: 750.0, home: 1 }
+    let tabs = [VisualTab { id: 7, hovered: 1, pinned: 1 }, VisualTab { id: 9 }]
+    let nodes = Vec.filled<VisualNode>(128, VisualNode {})
+    let text = Vec.filled<u8>(2048, 0)
+    let batch = visual_scene(state, input, visual_plan(state, input), tabs, mut nodes, mut text)
+    assert batch.ok == 1
+    let checked = false
+    for i in 0..batch.count {
+        let node = nodes[i]
+        if node.role == 0 { continue }
+        let name = visual_string(text, node.key)
+        assert !name.is_empty()
+        for j in 0..i {
+            if nodes[j].role != 0 && nodes[j].owner == node.owner {
+                assert visual_string(text, nodes[j].key) != name
+            }
+        }
+        if node.owner != 7 { continue }
+        assert name == "tab" && node.pinned == 1
+        assert visual_event(node, VisualGesture { close: 1 }).code == 0
+        assert visual_event(node, VisualGesture { key: VisualKey { code: 4 } }).code == 0
+        assert visual_event(node, VisualGesture { menu: 1 }).code == 24
+        assert visual_event(node, VisualGesture { select: 1 }).arg == 7
+        checked = true
+    }
+    assert checked
+}
+
+test "a tab keeps its own menu coordinates and closing wins even across input sources" {
+    let input = VisualInput { width: 1200.0, height: 750.0, count: 2 }
+    let frame = visual_plan(Session { active: 7, space: 1 }, input)
+    let nodes = [
+        VisualNode { kind: 13, role: 3, route: VisualRoute { code: 3, arg: 7 } },
+        VisualNode { kind: 13, role: 3, route: VisualRoute { code: 3, arg: 8 } }
+    ]
+    let menu = VisualGesture { node: 2, menu: 1, select: 1, x: 31.0, y: 46.0 }
+    let other = VisualGesture { node: 1, menu: 1, x: 15.0, y: 19.0 }
+    let enter = VisualGesture { key: VisualKey { code: 2 } }
+    let remove = VisualGesture { key: VisualKey { code: 4 } }
+    let shortcut = VisualGesture { key: VisualKey { code: 5, shift: 1 } }
+    let hits = [enter, menu, other]
+    let shown = visual_interact(nodes, frame, 1, hits)
+    assert shown.route.code == 24 && shown.route.arg == 8 && shown.x == 31.0 && shown.y == 46.0
+    let keys = [enter, shortcut, remove, enter]
+    let closed = visual_interact(nodes, frame, 1, keys)
+    assert closed.route.code == 2 && closed.route.arg == 7 && closed.keyboard == 1
+    let mixed = [menu, remove, other]
+    assert visual_interact(nodes, frame, 1, mixed).route.code == 2
+    mixed[1] = VisualGesture { key: VisualKey { code: 4, repeated: 1 } }
+    assert visual_interact(nodes, frame, 1, mixed).route.code == 24
+    mixed[2] = VisualGesture { node: 1, select: 1, menu: 1, close: 1 }
+    let explicit = visual_interact(nodes, frame, 1, mixed)
+    assert explicit.route.code == 2 && explicit.route.arg == 7 && explicit.keyboard == 0
+}

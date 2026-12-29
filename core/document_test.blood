@@ -1,0 +1,103 @@
+namespace walden
+
+test "recreated views ignore all events from the previous instance including a crash" {
+    let incoming = WebNews { crashed: 1, location: 1, status: 1 }
+    let view = WebSnapshot { posted: 3, current: 9, complete: 1, resume: 1, floating: 1 }
+    let stale = web_update(view, incoming)
+    assert stale.consume == 0 && stale.signal.failed == 0 && stale.close_video == 0 && stale.seek == 0
+    view.posted = view.current
+    let failed = web_update(view, incoming)
+    assert failed.consume == 1 && failed.signal.failed == 1 && failed.signal.revoke == 1
+    assert failed.read_icon == 0 && failed.load == 0 && failed.seek == 0
+}
+
+test "coalesced navigation revokes, refreshes, returns PiP and seeks once" {
+    let view = WebSnapshot { posted: 7, current: 7, ready: 1, resume: 1, floating: 1, have_icon: 1 }
+    let start = WebNews { location: 1, started: 1, status: 1, blocked: 1 }
+    let pending = web_update(view, start)
+    assert pending.signal.revoke == 1 && pending.close_video == 1
+    assert pending.load == 1 && pending.signal.ready == 0 && pending.seek == 0
+    assert pending.forget_icon == 1 && pending.read_icon == 1 && pending.read_blocks == 1
+    view.complete = 1
+    let combined = web_update(view, start)
+    assert combined.signal.ready == 1 && combined.seek == 1 && combined.history == 1
+    let status = WebNews { status: 1 }
+    let again = web_update(view, status)
+    assert again.seek == 0 && again.close_video == 0 && again.forget_icon == 0
+    view.ready = 0
+    assert web_update(view, status).seek == 1
+}
+
+test "late blocks, title and icon updates do not consume a pending resume" {
+    let state = WebSnapshot { posted: 1, current: 1, complete: 1, resume: 1, have_icon: 1 }
+    let shield = web_update(state, WebNews { blocked: 1 })
+    assert shield.read_blocks == 1 && shield.seek == 0 && shield.read_icon == 0 && shield.load == 0
+    let icon = web_update(state, WebNews { favicon: 1, title: 1 })
+    assert icon.read_icon == 1 && icon.title == 1 && icon.signal.revoke == 0 && icon.history == 0
+    let history = web_update(state, WebNews { history: 1 })
+    assert history.history == 1 && history.url == 1 && history.seek == 0
+}
+
+test "an intermediate URL neither consumes a position nor applies it to the final redirect" {
+    let view = WebSnapshot { posted: 9, current: 9, resume: 1, different_page: 1 }
+    let start = web_update(view, WebNews { location: 1 })
+    assert start.seek == 0 && start.forget_resume == 0
+    view.complete = 1
+    let redirect = web_update(view, WebNews { status: 1 })
+    assert redirect.seek == 0 && redirect.forget_resume == 1
+    view.different_page = 0
+    let correct = web_update(view, WebNews { status: 1 })
+    assert correct.seek == 1 && correct.forget_resume == 0
+}
+
+test "a committed blank document forgets the last web identity while retaining history controls" {
+    let view = WebSnapshot { posted: 4, current: 4, opaque: 1, complete: 1, resume: 1 }
+    let news = WebNews { location: 1, title: 1, favicon: 1, status: 1 }
+    let plan = web_update(view, news)
+    assert plan.signal.blank == 1 && plan.history == 1 && plan.title == 0 && plan.url == 0 && plan.signal.revoke == 1
+    assert plan.read_icon == 0 && plan.forget_icon == 1 && plan.seek == 0 && plan.forget_resume == 1
+    view.complete = 0
+    assert web_update(view, news).signal.blank == 0
+}
+
+test "completion before history preserves the requested URL and pending position" {
+    let view = WebSnapshot { posted: 1, current: 1, complete: 1, unpublished: 1, resume: 1 }
+    let early = web_update(view, WebNews { status: 1, title: 1, favicon: 1 })
+    assert early.consume == 1 && early.load == 1 && early.signal.ready == 0 && early.signal.blank == 0
+    assert early.title == 0 && early.url == 0 && early.read_icon == 0
+    assert early.forget_resume == 0 && early.seek == 0
+    assert web_update(view, WebNews { crashed: 1 }).signal.failed == 1
+    view.unpublished = 0
+    let actual = web_update(view, WebNews { location: 1, history: 1 })
+    assert actual.signal.ready == 1 && actual.url == 1 && actual.signal.blank == 0 && actual.seek == 1
+}
+
+test "a history-only redirect drops the old title, seek, icon and permission but not the new identity" {
+    let view = WebSnapshot { posted: 71, current: 71, tab: 9, generation: 105, changed: 1,
+        have_icon: 1, ready: 1, resume: 1, different_page: 1, floating: 1 }
+    let pending = web_update(view, WebNews { history: 1 })
+    assert pending.url == 1 && pending.reset_position == 1 && pending.title == 0
+    assert pending.close_video == 1 && pending.forget_icon == 1 && pending.signal.revoke == 1
+    assert pending.signal.kind == TIME_DOCUMENT && pending.signal.id == 9
+    assert pending.ready_generation == 0 && pending.journal == 1 && pending.forget_resume == 0
+    view.changed = 0
+    view.ready = 0
+    view.complete = 1
+    let done = web_update(view, WebNews { status: 1 })
+    assert done.seek == 0 && done.forget_resume == 1 && done.ready_generation == 105
+    assert done.signal.generation == 105 && done.signal.ready == 1
+    let title = web_update(view, WebNews { title: 1 })
+    assert title.signal.kind == 0 && title.reset_position == 0 && title.journal == 0
+}
+
+test "opaque and unpublished views never supply the completed generation for timing" {
+    let view = WebSnapshot { posted: 3, current: 3, generation: 7, tab: 5, complete: 1, opaque: 1, resume: 1 }
+    let news = WebNews { status: 1, started: 1, title: 1 }
+    let blank = web_update(view, news)
+    assert blank.signal.blank == 1 && blank.ready_generation == 0 && blank.title == 0
+    view.opaque = 0
+    view.unpublished = 1
+    let waiting = web_update(view, news)
+    assert waiting.ready_generation == 0 && waiting.signal.ready == 0 && waiting.signal.id == 5
+    assert waiting.journal == 0 && waiting.load == 1 && waiting.forget_resume == 0
+}

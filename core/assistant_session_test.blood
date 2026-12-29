@@ -1,0 +1,137 @@
+namespace walden
+
+priv fn example_read() -> LocalEvent {
+    LocalEvent { id: 3, kind: READ_SELECTION, ticket: 41, generation: 9, ready: 1, now_ns: 1 }
+}
+
+test "a read is one-shot and a selection cannot overtake an active question" {
+    let state = Session { panel: 2, active: 3 }
+    let tabs = [Tab { id: 3, space: 1 }]
+    let chat = Conversation {}
+    let event = example_read()
+    assert assist(mut state, mut tabs, mut chat, event).read == 1
+    assert state.grant == 0 && chat.pending == READING
+    assert assist(mut state, mut tabs, mut chat, event).read == 0
+    event.kind = ASK_LOCAL
+    event.valid_model = 1
+    assert assist(mut state, mut tabs, mut chat, event).submit == 0
+    event.kind = SELECTION_READY
+    assert assist(mut state, mut tabs, mut chat, event).preview == 1
+    assert assist(mut state, mut tabs, mut chat, event).preview == 0
+    event.kind = ASK_LOCAL
+    event.ticket = 42
+    let send = assist(mut state, mut tabs, mut chat, event)
+    assert send.submit == 1 && send.include_excerpt == 1
+    assert chat.pending == ASKING && chat.has_excerpt == 0
+    let late = example_read()
+    assert assist(mut state, mut tabs, mut chat, late).read == 0
+    late.kind = SELECTION_READY
+    assert assist(mut state, mut tabs, mut chat, late).preview == 0
+    event.kind = LOCAL_ANSWER
+    event.ticket = 41
+    assert assist(mut state, mut tabs, mut chat, event).show == 0
+    event.ticket = 42
+    assert assist(mut state, mut tabs, mut chat, event).show == 1
+    assert assist(mut state, mut tabs, mut chat, event).show == 0
+    assert chat.pending == 0
+}
+
+test "the local prompt refuses invalid requests and does not lose a selected passage" {
+    let state = Session { active: 3, panel: 2 }
+    let tabs = [Tab { id: 3, space: 1 }]
+    let chat = Conversation { owner: 3, generation: 9, has_excerpt: 1 }
+    let event = example_read()
+    event.kind = ASK_LOCAL
+    assert assist(mut state, mut tabs, mut chat, event).submit == 0 && chat.notice == NEED_PROMPT
+    event.valid_model = 1
+    event.empty = 1
+    assert assist(mut state, mut tabs, mut chat, event).submit == 0
+    event.empty = 0
+    event.occupied = 1
+    assert assist(mut state, mut tabs, mut chat, event).submit == 0
+    assert chat.notice == LOCAL_DRAINING && chat.has_excerpt == 1
+    event.occupied = 0
+    event.generation = 12
+    let old = assist(mut state, mut tabs, mut chat, event)
+    assert old.submit == 0 && old.clear == 1 && chat.notice == STALE_SELECTION
+    event.generation = 0
+    event.ready = 0
+    let fresh = assist(mut state, mut tabs, mut chat, event)
+    assert fresh.submit == 1 && fresh.include_excerpt == 0
+    event.kind = LOCAL_ANSWER
+    event.failed = 1
+    assert assist(mut state, mut tabs, mut chat, event).show == 0
+    assert chat.pending == 0 && chat.notice == MODEL_UNAVAILABLE
+}
+
+test "only a current loaded document can supply the passage" {
+    let state = Session { active: 3, panel: 2, presentation: 1 }
+    let tabs = [Tab { id: 3, space: 1 }]
+    let chat = Conversation {}
+    let event = example_read()
+    assert assist(mut state, mut tabs, mut chat, event).read == 0
+    state.presentation = 0
+    event.id = 5
+    assert assist(mut state, mut tabs, mut chat, event).read == 0
+    event.id = 3
+    event.ready = 0
+    assert assist(mut state, mut tabs, mut chat, event).read == 0 && chat.notice == NO_DOCUMENT
+    event.ready = 1
+    assert assist(mut state, mut tabs, mut chat, event).read == 1
+    event.generation = 15
+    event.kind = SELECTION_READY
+    assert assist(mut state, mut tabs, mut chat, event).preview == 0 && chat.notice == STALE_SELECTION
+    event.kind = READ_SELECTION
+    event.ticket = 46
+    assert assist(mut state, mut tabs, mut chat, event).read == 1
+    event.empty = 1
+    event.kind = SELECTION_READY
+    assert assist(mut state, mut tabs, mut chat, event).preview == 0 && chat.notice == EMPTY_SELECTION
+    assert chat.has_excerpt == 0 && state.grant == 0
+}
+
+test "a cancelled or timed out request never paints a late answer" {
+    let state = Session { active: 3, panel: 2 }
+    let tabs = [Tab { id: 3, space: 1 }]
+    let chat = Conversation {}
+    let event = example_read()
+    event.kind = ASK_LOCAL
+    event.valid_model = 1
+    assert assist(mut state, mut tabs, mut chat, event).submit == 1
+    event.kind = END_EXCHANGE
+    assert assist(mut state, mut tabs, mut chat, event).clear == 1 && chat.notice == LOCAL_CANCELLED
+    event.kind = LOCAL_ANSWER
+    assert assist(mut state, mut tabs, mut chat, event).show == 0
+    event.kind = ASK_LOCAL
+    event.ticket = 43
+    assert assist(mut state, mut tabs, mut chat, event).submit == 1
+    event.now_ns = chat.until_ns
+    event.kind = LOCAL_ANSWER
+    assert assist(mut state, mut tabs, mut chat, event).show == 0 && chat.notice == LOCAL_TIMEOUT
+    assert chat.pending == 0 && chat.ticket == 0
+}
+
+test "chat deadlines share the scheduler and respect earlier redraw times" {
+    let state = Session { active: 3, panel: 2 }
+    let tabs = [Tab { id: 3, space: 1 }]
+    let chat = Conversation {}
+    let frames = Vec.new<PendingFrame>()
+    let reviews = Vec.new<SleepReview>()
+    let players = Vec.new<PendingPlayer>()
+    let event = example_read()
+    let clock = Deadlines { now_ns: 1, ui_ns: 99 }
+    assert assist(mut state, mut tabs, mut chat, event).read == 1
+    let batch = Sweep {}
+    let journal = Journal {}
+    assert scheduled(state, tabs, clock, mut frames, mut reviews, mut chat, mut players, mut batch, Leave {}, mut journal).next_ns == 99
+    clock.ui_ns = std.u64.MAX
+    assert scheduled(state, tabs, clock, mut frames, mut reviews, mut chat, mut players, mut batch, Leave {}, mut journal).next_ns == READ_TIMEOUT_NS
+    clock.now_ns = chat.until_ns
+    let wake = scheduled(state, tabs, clock, mut frames, mut reviews, mut chat, mut players, mut batch, Leave {}, mut journal)
+    assert wake.stop_chat == 1 && wake.redraw == 1 && chat.notice == SELECTION_TIMEOUT
+    assert scheduled(state, tabs, clock, mut frames, mut reviews, mut chat, mut players, mut batch, Leave {}, mut journal).stop_chat == 0
+    assert assist(mut state, mut tabs, mut chat, event).read == 1
+    state.panel = 0
+    assert scheduled(state, tabs, clock, mut frames, mut reviews, mut chat, mut players, mut batch, Leave {}, mut journal).stop_chat == 1
+    assert chat.notice == 0 && chat.pending == 0
+}

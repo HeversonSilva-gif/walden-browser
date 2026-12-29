@@ -1,0 +1,125 @@
+namespace walden
+
+test "a rejected close and a blank page never displace a saved page" {
+    let state = Session { active: 1, last_id: 1 }
+    let tabs = [Tab { id: 1, space: 1, selected: 1 }]
+    let recent = [ClosedTab { id: 8, space: 2 }]
+    let action = DomainAction { command: 2, arg: 9, has_link: 1 }
+    assert dispatch(mut state, mut tabs, mut recent, action).remember == 0
+    action.arg = 1
+    action.has_link = 0
+    assert dispatch(mut state, mut tabs, mut recent, action).erased == 0
+    assert recent[0].id == 8 && state.active == 2
+    action.arg = 2
+    action.has_link = 1
+    let result = dispatch(mut state, mut tabs, mut recent, action)
+    assert result.erased == 8 && result.remember == 2
+    assert recent[0].id == 2 && state.active == 3
+}
+
+test "a tab recovers its position by neighbour and never reuses the old document identity" {
+    let state = Session { active: 3, last_id: 5 }
+    let tabs = [
+        Tab { id: 1, space: 1 }, Tab { id: 5, space: 2, selected: 1 },
+        Tab { id: 2, space: 1 }, Tab { id: 3, space: 1, selected: 1 },
+        Tab { id: 4, space: 1 }
+    ]
+    let recent = Vec.filled<ClosedTab>(24, ClosedTab {})
+    let close = DomainAction { command: 2, arg: 2, has_link: 1 }
+    assert dispatch(mut state, mut tabs, mut recent, close).remember == 2
+    assert recent[0].left == 1 && recent[0].right == 3 && recent[0].ordinal == 1
+    close.arg = 3
+    assert dispatch(mut state, mut tabs, mut recent, close).remember == 3
+    assert state.active == 4 && recent[1].id == 2
+    let packed = [tabs[0], tabs[1], tabs[4], Tab { id: 0, space: 0 }]
+    let open = DomainAction { command: REOPEN_TAB }
+    let undo = dispatch(mut state, mut packed, mut recent, open)
+    assert undo.restored == 3 && undo.switched == 1 && state.active == 6
+    assert packed[2].id == 6 && packed[2].selected == 1 && packed[2].suspendable == 0
+    assert packed[1].id == 5 && packed[1].selected == 1 && packed[3].id == 4
+    assert recent[0].right == 6 && recent[1].id == 0
+    let expanded = [packed[0], packed[1], packed[2], packed[3], Tab { id: 0, space: 0 }]
+    assert dispatch(mut state, mut expanded, mut recent, open).restored == 2
+    assert expanded[2].id == 7 && expanded[3].id == 6 && expanded[4].id == 4
+    assert recent[0].id == 0 && state.active == 7
+}
+
+test "failed creation, wrong workspace and a stale panel cannot consume the entry" {
+    let state = Session { active: 3, last_id: 3 }
+    let tabs = [Tab { id: 3, space: 1, selected: 1 }, Tab { id: 0, space: 0 }]
+    let recent = [ClosedTab { id: 2, space: 2 }, ClosedTab { id: 1, space: 1 }]
+    let action = DomainAction { command: REOPEN_TAB, arg: 1 }
+    assert dispatch(mut state, mut tabs, mut recent, action).accepted == 0
+    state.panel = 5
+    action.arg = 2
+    assert dispatch(mut state, mut tabs, mut recent, action).accepted == 0
+    action.arg = 0
+    state.presentation = 1
+    assert dispatch(mut state, mut tabs, mut recent, action).accepted == 0
+    state.presentation = 0
+    state.last_id = 4294967295
+    assert dispatch(mut state, mut tabs, mut recent, action).accepted == 0
+    assert recent[1].id == 1 && recent[0].id == 2 && state.active == 3
+    state.last_id = 3
+    action.arg = 1
+    action.command = FORGET_TAB
+    let result = dispatch(mut state, mut tabs, mut recent, action)
+    assert result.erased == 1 && result.restored == 0
+    assert recent[0].id == 2 && recent[1].id == 0 && state.panel == 5
+    assert dispatch(mut state, mut tabs, mut recent, action).accepted == 0
+}
+
+test "recent list has a hard bound and no field from another space" {
+    let recent = Vec.filled<ClosedTab>(28, ClosedTab {})
+    let result = DomainEffects {}
+    for i in 1..26 {
+        remember_tab(mut recent, ClosedTab { id: i.to_u32(), space: 1 }, mut result)
+    }
+    assert result.erased == 1 && recent[0].id == 25 && recent[23].id == 2 && recent[24].id == 0
+    let state = Session { active: 26, panel: 5 }
+    let items = [
+        BoardEntry { kind: 11, index: 25, space: 2 },
+        BoardEntry { kind: 11, index: 3, space: 1 },
+        BoardEntry { kind: 5, index: 0, space: 1, pages: 12 }
+    ]
+    let rows = Vec.filled<BoardRow>(7, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(512, 0)
+    let head = board_items(state, items, mut rows, mut bytes)
+    assert head.rows == 6
+    assert rows[2].widget == 19 && rows[2].action == 3
+    assert rows[5].widget == 17 && rows[5].action == 0
+    state.presentation = 1
+    assert board_items(state, items, mut rows, mut bytes).rows == 0
+}
+
+test "opening B before C after closing both to the right of A preserves A B C" {
+    let state = Session { active: 1, last_id: 3, panel: 5 }
+    let tabs = [Tab { id: 1, space: 1, selected: 1 }, Tab { id: 2, space: 1 }, Tab { id: 3, space: 1 }]
+    let recent = Vec.filled<ClosedTab>(24, ClosedTab {})
+    for id in [2u32, 3u32] {
+        let close = DomainAction { command: 2, arg: id, has_link: 1 }
+        assert dispatch(mut state, mut tabs, mut recent, close).remember == id
+    }
+    assert recent[0].left == 2 && recent[1].right == 3
+    let request = DomainAction { command: REOPEN_TAB, arg: 2 }
+    let first = [tabs[0], Tab { id: 0, space: 0 }]
+    assert dispatch(mut state, mut first, mut recent, request).restored == 2
+    assert recent[0].left == 4
+    state.panel = 5
+    request.arg = 3
+    let next = [first[0], first[1], Tab { id: 0, space: 0 }]
+    assert dispatch(mut state, mut next, mut recent, request).restored == 3
+    assert next[0].id == 1 && next[1].id == 4 && next[2].id == 5
+}
+
+test "forgetting a hidden middle page preserves anchors of both adjacent records" {
+    let recent = [
+        ClosedTab { id: 3, space: 1, left: 2, right: 4 },
+        ClosedTab { id: 2, space: 1, left: 1, right: 3 },
+        ClosedTab { id: 4, space: 1, left: 3, right: 5 }
+    ]
+    forget_tab(mut recent, 0, 0)
+    assert recent[0].right == 4 && recent[1].left == 2
+    assert rail_anchor(Session {}, recent, 4, false) == 1
+    assert rail_anchor(Session {}, recent, 2, true) == 5
+}

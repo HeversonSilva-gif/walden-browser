@@ -1,5 +1,6 @@
 //! Local profile, encrypted for the current Windows user. There is no credentials schema.
 use crate::dpapi::protect;
+pub(crate) mod checkpoint;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -16,6 +17,9 @@ pub struct Link {
     pub scroll: u32,
     #[serde(default)]
     pub seconds: Option<f64>,
+    // DOM ordinal only. A media URL may contain temporary signed parameters.
+    #[serde(default)]
+    pub video: Option<u32>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -25,12 +29,14 @@ pub struct Note {
     pub space: u32,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct Research {
     pub label: String,
     pub space: u32,
     #[serde(default)]
     pub selected: usize,
+    #[serde(default)]
+    pub pinned: usize,
     pub pages: Vec<Link>,
 }
 
@@ -55,7 +61,13 @@ pub struct Storage {
     pub error: Option<String>,
 }
 
-const MAX_FILE: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_FILE: u64 = 16 * 1024 * 1024;
+
+pub(crate) enum Edit<T> {
+    Append { record: T },
+    Replace { index: usize, record: T },
+    Remove { indices: Vec<usize> },
+}
 
 impl Storage {
     pub fn open(folder: Option<PathBuf>) -> Self {
@@ -94,6 +106,54 @@ impl Storage {
         }
     }
 
+    // Apply just one collection edit. Keep the removed values until the
+    // encrypted replacement succeeds, without cloning the rest of the profile.
+    pub(crate) fn commit<T>(
+        &mut self,
+        collection: fn(&mut Profile) -> &mut Vec<T>,
+        edit: Edit<T>,
+    ) -> io::Result<()> {
+        let items = collection(&mut self.profile);
+        match edit {
+            Edit::Append { record } => {
+                items.push(record);
+                self.save().inspect_err(|_| {
+                    collection(&mut self.profile).pop();
+                })
+            }
+            Edit::Replace { index, record } => {
+                let Some(item) = items.get_mut(index) else {
+                    return Err(io::Error::other("índice inválido"));
+                };
+                let previous = std::mem::replace(item, record);
+                self.save()
+                    .inspect_err(|_| collection(&mut self.profile)[index] = previous)
+            }
+            Edit::Remove { indices } => {
+                if indices.last().is_none_or(|&i| i >= items.len())
+                    || indices.windows(2).any(|pair| pair[0] >= pair[1])
+                {
+                    return Err(io::Error::other("índices inválidos"));
+                }
+                let mut next = indices.iter().copied().peekable();
+                let mut index = indices[0];
+                let removed: Vec<_> = items
+                    .extract_if(index.., |_| {
+                        let remove = next.next_if_eq(&index).is_some();
+                        index += 1;
+                        remove
+                    })
+                    .collect();
+                self.save().inspect_err(|_| {
+                    let items = collection(&mut self.profile);
+                    for (i, record) in indices.into_iter().zip(removed) {
+                        items.insert(i, record);
+                    }
+                })
+            }
+        }
+    }
+
     pub fn save(&mut self) -> io::Result<()> {
         let Some(path) = &self.path else {
             if self.error.is_some() {
@@ -101,28 +161,36 @@ impl Storage {
             }
             return Ok(());
         };
-        let bytes = protect(&serde_json::to_vec(&self.profile)?, true)?;
-        if bytes.len() as u64 > MAX_FILE {
-            return Err(io::Error::other("perfil cheio"));
-        }
-        fs::create_dir_all(path.parent().unwrap())?;
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-        let mut file = fs::File::create(&tmp)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(tmp, path)
+        write_protected(path, &self.profile)
     }
 }
 
+fn write_protected(path: &std::path::Path, value: &impl Serialize) -> io::Result<()> {
+    let bytes = protect(&serde_json::to_vec(value)?, true)?;
+    if bytes.len() as u64 > MAX_FILE {
+        return Err(io::Error::other("perfil cheio"));
+    }
+    fs::create_dir_all(path.parent().unwrap())?;
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut file = fs::File::create(&tmp)?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(tmp, path)
+}
+
 fn read_profile(path: &std::path::Path) -> io::Result<Profile> {
+    Ok(read_protected(path)?.unwrap_or_default())
+}
+
+fn read_protected<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> io::Result<Option<T>> {
     match fs::metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Profile::default()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Ok(meta) if meta.len() <= MAX_FILE => (),
         _ => return Err(io::Error::other("arquivo inválido")),
     }
     let clear = protect(&fs::read(path)?, false)?;
-    Ok(serde_json::from_slice(&clear)?)
+    Ok(Some(serde_json::from_slice(&clear)?))
 }
 
 #[cfg(test)]
@@ -135,6 +203,85 @@ mod tests {
         assert!(old.expanded && old.agent_model == "local");
         assert!(!old.manual_updates && old.last_update_check == 0);
     }
+
+    #[test]
+    fn old_library_records_keep_their_wire_defaults() {
+        let profile: Profile = serde_json::from_str(r#"{
+            "sessions":[{"label":"Ação","space":2,"pages":[{"title":"🦉","url":"https://local.invalid/","space":2}]}],
+            "notes":[{"text":"日本語","space":1}],"exceptions":["local.invalid"]
+        }"#).unwrap();
+        let saved = &profile.sessions[0];
+        let page = &saved.pages[0];
+        assert_eq!(
+            (saved.selected, page.scroll, page.seconds, page.video),
+            (0, 0, None, None)
+        );
+        assert_eq!(page.title, "🦉");
+        assert!(profile.notes[0].page.is_none());
+        assert_eq!(profile.exceptions, ["local.invalid"]);
+    }
+
+    #[test]
+    fn failed_or_malformed_library_edits_leave_records_in_their_original_order() {
+        let mut store = Storage::open(None);
+        store.profile.exceptions = ["a", "b", "c", "d", "e"].map(String::from).into();
+        fn sites(profile: &mut Profile) -> &mut Vec<String> {
+            &mut profile.exceptions
+        }
+        for indices in [vec![], vec![0, 5], vec![2, 2], vec![3, 1]] {
+            assert!(store.commit(sites, Edit::Remove { indices }).is_err());
+        }
+        assert!(
+            store
+                .commit(
+                    sites,
+                    Edit::Replace {
+                        index: 5,
+                        record: "x".into()
+                    }
+                )
+                .is_err()
+        );
+        store.error = Some("falha simulada".into());
+        assert!(
+            store
+                .commit(
+                    sites,
+                    Edit::Replace {
+                        index: 1,
+                        record: "x".into()
+                    }
+                )
+                .is_err()
+        );
+        assert!(
+            store
+                .commit(sites, Edit::Append { record: "f".into() })
+                .is_err()
+        );
+        assert!(
+            store
+                .commit(
+                    sites,
+                    Edit::Remove {
+                        indices: vec![1, 3]
+                    }
+                )
+                .is_err()
+        );
+        assert_eq!(store.profile.exceptions, ["a", "b", "c", "d", "e"]);
+        store.error = None;
+        store
+            .commit(
+                sites,
+                Edit::Remove {
+                    indices: vec![1, 3],
+                },
+            )
+            .unwrap();
+        assert_eq!(store.profile.exceptions, ["a", "c", "e"]);
+    }
+
     #[test]
     fn roundtrip_profile_and_preserve_corrupt_original() {
         let dir = std::env::temp_dir().join(format!(

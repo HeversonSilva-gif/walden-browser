@@ -8,12 +8,7 @@ fn main() {
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let profile = out.ancestors().nth(3).unwrap();
-    for item in fs::read_dir(root.join("core")).unwrap() {
-        let path = item.unwrap().path();
-        if path.extension().is_some_and(|ext| ext == "blood") {
-            println!("cargo:rerun-if-changed={}", path.display());
-        }
-    }
+    println!("cargo:rerun-if-changed=core");
     for asset in ["walden", "icons"] {
         println!("cargo:rerun-if-changed=assets/{asset}.svg");
         rasterize(asset, &out);
@@ -50,6 +45,7 @@ fn main() {
         .allowlist_function("walden_.*|blood_last_trap_code")
         .allowlist_type("walden_.*")
         .derive_default(true)
+        .derive_partialeq(true)
         .generate()
         .expect("libclang necessário para a ABI do Blood")
         .write_to_file(out.join("blood.rs"))

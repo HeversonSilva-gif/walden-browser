@@ -1,0 +1,50 @@
+namespace walden
+
+// Never include a page title, a URL, a note or a field value. Even a
+// presentation can safely display the generic loss-of-work warning.
+priv fn leave_label(verb: u32) -> str {
+    match verb {
+        LEAVE_CLOSE => "Fechar aba",
+        LEAVE_RELOAD => "Recarregar página",
+        LEAVE_BACK => "Voltar à página anterior",
+        LEAVE_FORWARD => "Avançar no histórico",
+        LEAVE_URL => "Abrir o novo endereço",
+        LEAVE_EXIT => "Fechar o Walden",
+        LEAVE_RESTART => "Reiniciar o Walden",
+        _ => "",
+    }
+}
+
+priv fn leave_board(mut doc: Document, pending: Leave) {
+    heading(mut doc, "Antes de sair", "shield")
+    if pending.confirm == 0 {
+        caption(mut doc, "Esta solicitação expirou.")
+        return
+    }
+    let action = leave_label(pending.verb)
+    if action.is_empty() { return }
+    if pending.presentation != 0 {
+        paragraph(mut doc, "Continuar pode interromper uma atividade ou apagar alterações não salvas.")
+    } else {
+        if pending.drafts != 0 {
+            let n = pending.drafts
+            if n == 1 { paragraph(mut doc, "Há uma nota não salva. Se continuar, o rascunho será perdido.") }
+            else { paragraph(mut doc, "Há $n rascunhos de notas não salvos. Se continuar, eles serão perdidos.") }
+        }
+        if pending.edits != 0 {
+            paragraph(mut doc, "Há campos de edição. Confira se salvou seu trabalho antes de continuar.")
+        }
+        if pending.media != 0 {
+            paragraph(mut doc, "Uma reprodução ou chamada pode ser interrompida.")
+        }
+        if pending.frames != 0 {
+            paragraph(mut doc, "Há conteúdo incorporado que o Walden não pode verificar.")
+        }
+        if pending.unknown != 0 {
+            paragraph(mut doc, "Não foi possível verificar todo o conteúdo. As alterações não salvas podem se perder.")
+        }
+    }
+    rule(mut doc)
+    button(mut doc, LEAVE_CANCEL, "Cancelar")
+    button(mut doc, LEAVE_ACCEPT, action)
+}

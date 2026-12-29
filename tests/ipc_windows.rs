@@ -11,6 +11,70 @@ use windows_sys::Win32::System::{
 static EXCLUSIVE: Mutex<()> = Mutex::new(());
 
 #[test]
+fn large_display_lists_cross_processes_without_retaining_handles() {
+    use ipc_channel::ipc::IpcOneShotServer;
+    use std::process::Command;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    const SERVER: &str = "WALDEN_TEST_DISPLAY_PIPE";
+    const ROUNDS: u8 = 64;
+    const BYTES: usize = 384 * 1024;
+    let _lock = EXCLUSIVE.lock().unwrap();
+
+    // Run the producer in a different process. A same-process channel will
+    // miss handle ownership errors when endpoints change processes.
+    if let Ok(name) = std::env::var(SERVER) {
+        let sender = IpcSender::<IpcSharedMemory>::connect(name).unwrap();
+        let send = |id| sender.send(IpcSharedMemory::from_byte(id, BYTES)).unwrap();
+        send(0);
+        let before = resources().0;
+        for id in 1..=ROUNDS {
+            send(id);
+        }
+        let after = resources().0;
+        assert!(after <= before + 8, "sender handles: {before} -> {after}");
+        return;
+    }
+
+    let before = resources().0;
+    let (server, name) = IpcOneShotServer::<IpcSharedMemory>::new().unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "large_display_lists_cross_processes_without_retaining_handles",
+        ])
+        .env(SERVER, name)
+        .spawn()
+        .unwrap();
+    let (done, finished) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let (receiver, first) = server.accept().unwrap();
+        assert_eq!(first.len(), BYTES);
+        for id in 1..=ROUNDS {
+            let bytes = receiver.recv().unwrap();
+            assert_eq!(bytes.len(), BYTES);
+            // Discard alternating frames just as the compositor can do for
+            // closed tabs. Validate data integrity on the remaining frames.
+            if id % 2 == 1 {
+                assert!(bytes.iter().all(|b| *b == id));
+            }
+        }
+        done.send(()).unwrap();
+    });
+    if finished.recv_timeout(Duration::from_secs(15)).is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("a transferência de desenhos não terminou");
+    }
+    reader.join().unwrap();
+    assert!(child.wait().unwrap().success());
+    drop(child);
+    let after = resources().0;
+    assert!(after <= before + 8, "receiver handles: {before} -> {after}");
+}
+
+#[test]
 fn closing_a_session_with_pending_and_completed_reads() {
     // A completed read may still have a notification in the completion port.
     let _lock = EXCLUSIVE.lock().unwrap();

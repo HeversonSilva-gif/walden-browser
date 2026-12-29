@@ -1,0 +1,152 @@
+namespace walden
+
+// Receives named keys only. Text, IME candidates and page data stay in egui.
+// 1 Tab, 2 Enter, 3 Space, 4 Delete, 5 F10, 6/7 Up/Down, 8/9 Home/End, 10/11 Left/Right.
+// Zero is a pointer or assistive action.
+@repr(C) @derive(Copy)
+pub struct VisualKey {
+    code: u32 = 0
+    shift: u32 = 0
+    modified: u32 = 0
+    repeated: u32 = 0
+    ime: u32 = 0
+    blurred: u32 = 0
+}
+
+// Buttons, toggles, tabs, native editors and the button that opens an editor.
+// The grip has a keyboard equivalent on the toolbar and stays out of traversal.
+priv fn visual_role(node: VisualNode) -> u8 {
+    if node.bounds.w <= 0.0 || node.bounds.h <= 0.0 { return 0 }
+    if node.kind == 15 || node.kind == 16 { return 4 }
+    if node.kind == 13 && node.route.arg != 0 { return 3 }
+    if node.kind == 10 || node.kind == 11 || node.kind == 12 || node.kind == 17 {
+        let code = node.route.code
+        if code == KEY_ADDRESS { return 5 }
+        if code == 6 || code == 19 || (code == 7 && node.route.arg != 6 && node.kind != 12) { return 2 }
+        if code != 0 { return 1 }
+    }
+    0
+}
+
+priv fn visual_unavailable(key: VisualKey) -> bool {
+    key.blurred != 0 || key.ime != 0 || key.modified != 0
+}
+
+// A position is one-based in the current display list. Zero means no owner
+// on entry, or no focus transfer on return. Never save an index across frames.
+priv fn visual_navigate(nodes: [VisualNode], current: u64, key: VisualKey) -> u64 {
+    if key.code != 1 || visual_unavailable(key) || current > nodes.len() { return 0 }
+    let at = current
+    for _ in 0..nodes.len() {
+        if key.shift != 0 {
+            at = if at <= 1 { nodes.len() } else { at - 1 }
+        } else {
+            at = if at >= nodes.len() { 1 } else { at + 1 }
+        }
+        if nodes[at - 1].role != 0 && nodes[at - 1].enabled != 0 { return at }
+    }
+    0
+}
+
+// Only one of focus (one-based scene position) and tab (one-based workspace
+// ordinal) can be set. Off-screen rows never have to enter the display list.
+@repr(C) @derive(Copy)
+pub struct VisualDecision {
+    route: VisualRoute = VisualRoute {}
+    focus: u64 = 0
+    tab: u64 = 0
+    first: u64 = 0
+    x: f32 = 0.0
+    y: f32 = 0.0
+    stop: u32 = 0
+    keyboard: u32 = 0
+    release: u32 = 0
+}
+
+priv fn visual_move_tab(nodes: [VisualNode], current: u64, rail: VisualRail, key: VisualKey) -> VisualDecision {
+    if key.modified != 0 || key.shift != 0 { return VisualDecision {} }
+    let result = VisualDecision { stop: 1 }
+    if key.ime != 0 || key.blurred != 0 || rail.visible == 0 || rail.first >= rail.total { return result }
+    if rail.visible > rail.total - rail.first { return result }
+    let row: u64 = 0
+    let before = current - 1
+    for i in 0..before {
+        if nodes[i].role == 3 { row = row + 1 }
+    }
+    if row >= rail.visible { return result }
+    let at = rail.first + row
+    if (key.code == 6 || key.code == 10) && at > 0 { at = at - 1 }
+    if (key.code == 7 || key.code == 11) && at + 1 < rail.total { at = at + 1 }
+    if key.code == 8 { at = 0 }
+    if key.code == 9 { at = rail.total - 1 }
+    result.first = rail.first
+    if at < rail.first { result.first = at }
+    else if at - rail.first >= rail.visible { result.first = at + 1 - rail.visible }
+    result.tab = at + 1
+    result.keyboard = 1
+    result
+}
+
+priv fn visual_key_action(nodes: [VisualNode], frame: VisualPlan, current: u64, press: VisualGesture) -> VisualDecision {
+    let key = press.key
+    let none = VisualDecision {}
+    if key.code == 0 || current > nodes.len() || frame.focus != 0 { return none }
+    if key.code == 1 {
+        if frame.shell.panel != 0 || visual_unavailable(key) { return none }
+        let focus = visual_navigate(nodes, current, key)
+        if focus == 0 { return none }
+        let leave = current > 0 && focus != current && nodes[current - 1].kind == 15
+        return VisualDecision { focus, keyboard: 1, stop: 1, release: visual_flag(leave) }
+    }
+    if current == 0 { return none }
+    let owner = nodes[current - 1]
+    if owner.role == 0 || owner.enabled == 0 { return none }
+    if owner.role == 3 && key.code >= 6 && key.code <= 11 {
+        return visual_move_tab(nodes, current, frame.rail, key)
+    }
+    let route = visual_event(owner, press)
+    if route.code == 0 { return none }
+    let r = owner.bounds
+    VisualDecision {
+        route, x: r.x + r.w / 2.0, y: r.y + r.h / 2.0,
+        keyboard: 1, release: visual_flag(owner.role == 4)
+    }
+}
+
+// Within one input source, closing a tab beats its menu, then selection.
+// Ordinary keys keep the first command. Hits follow paint order unless a
+// menu already owns the pointer position. A focus transfer is handled first.
+priv fn visual_wins(next: u32, previous: u32, hit: bool) -> bool {
+    if next == 0 { return false }
+    if next == 2 || previous == 0 { return true }
+    if previous == 2 { return false }
+    if hit { return previous != 24 }
+    next == 24
+}
+
+// One pass over actual hits and named key presses. A raw key never activates
+// a widget that just received focus. Close wins across all paint sections.
+@export("walden_visual_interact_v4")
+pub fn visual_interact(nodes: [VisualNode], frame: VisualPlan, current: u64, events: [VisualGesture]) -> VisualDecision {
+    let hit = VisualDecision {}
+    let keyboard = VisualDecision {}
+    for event in events {
+        if event.node == 0 {
+            // Only a focus transfer blocks following keys. Moving the caret in
+            // an editor does not cancel a genuine Enter in the same pass.
+            if keyboard.stop != 0 { continue }
+            let next = visual_key_action(nodes, frame, current, event)
+            if next.stop != 0 || visual_wins(next.route.code, keyboard.route.code, false) { keyboard = next }
+            continue
+        }
+        if event.node > nodes.len() || event.key.code != 0 { continue }
+        let node = nodes[event.node - 1]
+        if node.role == 0 && node.kind != 14 { continue }
+        let route = visual_event(node, event)
+        if !visual_wins(route.code, hit.route.code, true) { continue }
+        if route.code == 2 { return VisualDecision { route } }
+        hit = VisualDecision { route, x: event.x, y: event.y }
+    }
+    if hit.route.code == 0 || keyboard.route.code == 2 { return keyboard }
+    hit
+}

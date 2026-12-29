@@ -1,0 +1,218 @@
+namespace walden
+
+// The scene translates the selected or hovered row and the idle rows from
+// two templates, independent of how many tabs exist outside the viewport.
+@repr(C)
+pub struct VisualTabParts {
+    hit: VisualRect = VisualRect {}
+    close: VisualRect = VisualRect {}
+    label: VisualRect = VisualRect {}
+    video_label: VisualRect = VisualRect {}
+    pip: VisualRect = VisualRect {}
+}
+
+priv const TAB_STRIDE: f32 = 36.0
+
+@repr(C)
+pub struct VisualRail {
+    wide: u32 = 0
+    first: u64 = 0
+    visible: u64 = 0
+    total: u64 = 0
+    // The scroll area includes the gaps between tabs and the side margins.
+    scroll: VisualRect = VisualRect {}
+    stride: f32 = TAB_STRIDE
+    brand: VisualRect = VisualRect {}
+    workspace: VisualRect = VisualRect {}
+    tabs: VisualRect = VisualRect {}
+    idle: VisualTabParts = VisualTabParts {}
+    hot: VisualTabParts = VisualTabParts {}
+    divider: VisualRect = VisualRect {}
+    new_tab: VisualRect = VisualRect {}
+    sessions: VisualRect = VisualRect {}
+    bookmarks: VisualRect = VisualRect {}
+    profile: VisualRect = VisualRect {}
+    grip: VisualRect = VisualRect {}
+}
+
+priv fn visual_tab_parts(row: VisualRect, wide: bool, hot: bool) -> VisualTabParts {
+    let parts = VisualTabParts { hit: row }
+    if !wide {
+        parts.pip = visual_rect(row.x + row.w - 13.0, row.y + row.h - 13.0, 12.0, 12.0)
+        return parts
+    }
+    let reserve: f32 = if hot { 30.0 } else { 4.0 }
+    let right = row.x + row.w - reserve
+    if hot {
+        parts.hit.w = right - row.x
+        parts.close = visual_rect(right, row.y + 3.0, 27.0, 28.0)
+    }
+    parts.label = visual_rect(row.x + 37.0, row.y, right - row.x - 38.0, row.h)
+    parts.video_label = visual_rect(row.x + 37.0, row.y, right - row.x - 58.0, row.h)
+    parts.pip = visual_rect(right - 16.0, row.y + row.h / 2.0 - 6.0, 12.0, 12.0)
+    parts
+}
+
+priv fn rail_contains(r: VisualRect, input: VisualInput) -> bool {
+    r.w > 0.0 && r.h > 0.0 &&
+    input.pointer_x >= r.x && input.pointer_x <= r.x + r.w &&
+    input.pointer_y >= r.y && input.pointer_y <= r.y + r.h
+}
+
+priv fn visual_first(input: VisualInput, rail: VisualRail) -> u64 {
+    if rail.visible == 0 || rail.visible >= rail.total { return 0 }
+    let limit = rail.total - rail.visible
+    let first = input.first
+    if input.wheel != 0.0 && rail_contains(rail.scroll, input) {
+        if input.wheel < 0.0 && first < limit { first = first + 1 }
+        if input.wheel > 0.0 && first > 0 { first = first - 1 }
+    }
+    if first > limit { limit } else { first }
+}
+
+// Hover is a one-based position in the visible slice, focus a stable tab ID.
+// Neither pointer coordinates nor wheel impulses belong in the geometry key.
+@repr(C) @derive(Copy)
+pub struct VisualRailHit {
+    first: u64 = 0
+    hovered: u64 = 0
+    focused: u32 = 0
+}
+
+priv fn visual_rail_hit(rail: VisualRail, input: VisualInput, focused: u32) -> VisualRailHit {
+    let result = VisualRailHit { first: visual_first(input, rail) }
+    if rail.visible == 0 { return result }
+    if rail.wide != 0 { result.focused = focused }
+    let y = input.pointer_y - rail.tabs.y
+    if y >= 0.0 && y < rail.stride * rail.visible.to_f32() {
+        let row = (y / rail.stride).to_u64()
+        if row < rail.visible && rail_contains(visual_shift(rail.tabs, row.to_f32() * rail.stride), input) {
+            result.hovered = row + 1
+        }
+    }
+    result
+}
+
+// Caller-owned slots map workspace ordinals to physical tab positions.
+// A reordered workspace keeps its physical slots, even with other spaces
+// interleaved.
+@repr(C) @derive(Copy)
+pub struct VisualRailIndex {
+    length: u64 = 0
+    count: u64 = 0
+    active: u64 = 0
+    space: u32 = 0
+    last_id: u32 = 0
+    indexed: u8 = 0
+    layout: u8 = 0
+    floating: u8 = 0
+    hit: VisualRailHit = VisualRailHit {}
+}
+
+// A workspace menu can move a visible tab without changing the ID counter.
+// Validate the outgoing and incoming rows, including jumps by Home or End.
+priv fn rail_slots(state: Session, tabs: [Tab], slots: [u64], first: u64, visible: u64, mut next: VisualRailIndex) -> bool {
+    if first > next.count || visible > next.count - first { return false }
+    for i in first..(first + visible) {
+        let slot = slots[i]
+        if slot >= tabs.len() || tabs[slot].space != state.space { return false }
+        if tabs[slot].id == state.active { next.active = slot }
+    }
+    true
+}
+
+priv fn rail_index(state: Session, tabs: [Tab], mut slots: [u64], rail: VisualRail,
+                   old: VisualRailIndex, hit: VisualRailHit) -> VisualRailIndex {
+    let next = VisualRailIndex {
+        length: tabs.len(), space: state.space, last_id: state.last_id, count: old.count, active: old.active, hit
+    }
+    if old.length == tabs.len() && old.last_id == state.last_id && old.space == state.space &&
+       old.count <= slots.len() && rail_slots(state, tabs, slots, rail.first, rail.visible, mut next) &&
+       (hit.first == rail.first || rail_slots(state, tabs, slots, hit.first, rail.visible, mut next)) &&
+       next.active < tabs.len() && tabs[next.active].id == state.active && tabs[next.active].space == state.space {
+        return next
+    }
+    next.indexed = 1
+    next.count = 0
+    next.active = tabs.len()
+    for i in 0..tabs.len() {
+        if tabs[i].space != state.space { continue }
+        if tabs[i].id == state.active { next.active = i }
+        slots[next.count] = i
+        next.count = next.count + 1
+    }
+    next
+}
+
+// Read the interaction before turning the borrowed input into the geometry
+// cache key. Only a changed layout needs a second hit on the new viewport.
+priv fn visual_rail_index(state: Session, tabs: [Tab], mut slots: [u64], rail: VisualRail,
+                         old: VisualRailIndex, mut key: VisualInput, focused: u32) -> VisualRailIndex {
+    if slots.len() < tabs.len() { return VisualRailIndex {} }
+    let hit = visual_rail_hit(rail, key, focused)
+    let next = rail_index(state, tabs, mut slots, rail, old, hit)
+    key.floating = if next.active < tabs.len() { tabs[next.active].floating } else { 0 }
+    key.count = if state.focus == 0 { next.count } else { 0 }
+    key.first = 0
+    key.wheel = 0.0
+    key.pointer_x = 0.0
+    key.pointer_y = 0.0
+    next
+}
+
+// Indexing, pointer interpretation and layout share one synchronous call.
+// A new structural key recomputes the geometry before applying any wheel
+// impulse. Scrolling alone does not disturb the caller's scene cache key.
+@export("walden_visual_plan_v4")
+pub fn visual_frame(state: Session, tabs: [Tab], mut slots: [u64], old: VisualRailIndex,
+                    mut plan: VisualPlan, mut key: VisualInput, focused: u32, changed: u32) -> VisualRailIndex {
+    let original = key
+    let next = visual_rail_index(state, tabs, mut slots, plan.rail, old, mut key, focused)
+    next.floating = visual_flag(key.floating != 0).to_u8()
+    if changed != 0 || old.space != next.space || old.count != next.count || old.floating != next.floating {
+        plan = visual_plan(state, key)
+        next.hit = visual_rail_hit(plan.rail, original, focused)
+        next.layout = 1
+    }
+    plan.rail.first = next.hit.first
+    next
+}
+
+priv fn rail_top(wide: bool) -> f32 {
+    if wide { 125.0 } else { 50.0 }
+}
+
+// Drawing and activation use the same logical viewport, including the
+// automatic collapse of a wide rail when a side panel opens.
+priv fn rail_capacity(height: f32, wide: bool) -> u64 {
+    let room = visual_extent(height) - rail_top(wide) - 167.0
+    if room > TAB_STRIDE { (room / TAB_STRIDE).to_u64() } else { 1 }
+}
+
+priv fn visual_rail(width: f32, height: f32, input: VisualInput) -> VisualRail {
+    if width == 0.0 { return VisualRail {} }
+    let wide = width > 60.0
+    let left: f32 = if wide { 10.0 } else { 5.0 }
+    let w = width - 2.0 * left
+    let top = rail_top(wide)
+    let rail = VisualRail { wide: visual_flag(wide) }
+    let capacity = rail_capacity(height, wide)
+    let visible = if input.count < capacity { input.count } else { capacity }
+    rail.visible = visible
+    rail.total = input.count
+    if visible < input.count { rail.scroll = visual_rect(0.0, top, width, height - 110.0 - top) }
+    rail.first = visual_first(input, rail)
+    rail.brand = visual_rect(left, 7.0, w, 34.0)
+    if wide { rail.workspace = visual_rect(left, 50.0, w, 34.0) }
+    rail.tabs = visual_rect(left, top, w, 34.0)
+    rail.idle = visual_tab_parts(rail.tabs, wide, false)
+    rail.hot = visual_tab_parts(rail.tabs, wide, true)
+    let bottom = top + visible.to_f32() * rail.stride + 7.0
+    rail.divider = visual_rect(left + 3.0, bottom, w - 6.0, 1.0)
+    rail.new_tab = visual_rect(left, bottom + 8.0, w, 34.0)
+    rail.sessions = visual_rect(left, height - 113.0, w, 34.0)
+    rail.bookmarks = visual_rect(left, height - 77.0, w, 34.0)
+    rail.profile = visual_rect(left, height - 41.0, w, 34.0)
+    rail.grip = visual_rect(width - 2.0, 0.0, 6.0, height)
+    rail
+}

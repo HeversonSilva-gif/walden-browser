@@ -2,7 +2,13 @@
 
 A alpha para Windows x64 é destinada a testes. Experimente os exemplos locais antes de abrir sites. Evite contas reais, senhas e dados pessoais. Leia os [limites de segurança](../SECURITY.md).
 
-O repositório oferece o [código para compilar](DESENVOLVIMENTO.md). Ainda não há instalador público. Se você já tem o portátil de uma fonte confiável, extraia a pasta inteira em um local gravável pela sua conta e abra **Walden.exe** na raiz. Mantenha a pasta `versoes` ao lado dele. O Walden não altera o navegador padrão.
+## Abrir o portátil no Windows x64
+
+1. Na [release 0.2.5 alpha](https://github.com/HeversonSilva-gif/walden-browser/releases/tag/v0.2.5-alpha), baixe **Walden-0.2.5-alpha-windows-x64.zip** e a soma correspondente, com final `.zip.sha256`.
+2. No PowerShell, na pasta do download, execute `Get-FileHash -Algorithm SHA256 .\Walden-0.2.5-alpha-windows-x64.zip`. Compare o resultado com o primeiro campo do arquivo de soma. Se houver diferença, descarte o download.
+3. Extraia a pasta inteira em um diretório vazio e gravável pela sua conta. Abra **Walden.exe** na raiz da pasta Walden. Mantenha a pasta `versoes` ao lado dele. Preserve uma eventual cópia anterior em outra pasta.
+
+O Walden não altera o navegador padrão. O ZIP contém o iniciador e as bibliotecas. Os arquivos `.tar.gz` e `.json` separados na release servem ao atualizador. O iniciador não possui assinatura Authenticode. A soma permite conferir o download. Veja também [como compilar o código](DESENVOLVIMENTO.md).
 
 ## Uma nota no tempo do vídeo
 
@@ -21,9 +27,10 @@ O limite é de **25 janelas PiP** entre todos os espaços. O desempenho depende 
 | --- | --- |
 | Deixar mais espaço para a página | <kbd>Ctrl</kbd> + <kbd>B</kbd> alterna entre ícones e títulos. Você também pode arrastar a borda da barra lateral. |
 | Separar pesquisas | Organize abas, notas e favoritos em Pessoal, Trabalho e Estudos. |
-| Parar e continuar mais tarde | Salve uma sessão. A restauração abre a aba selecionada e deixa as demais em espera até o primeiro acesso. |
+| Parar e continuar mais tarde | Salve uma sessão. Você pode restaurar tudo ou revisar as páginas e usar **Restaurar seleção**. A aba ativa abre primeiro. As demais ficam em espera até o primeiro acesso. |
 | Reduzir o trabalho em segundo plano | Abra **⋯ → Recursos e abas** e suspenda uma página inativa. A aba será recarregada ao voltar. Salve formulários antes de suspender. |
 | Buscar uma referência | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>K</kbd> procura nas abas, notas e favoritos do espaço atual. |
+| Localizar texto na página | <kbd>Ctrl</kbd> + <kbd>F</kbd> abre a busca local. Com o painel aberto, use <kbd>F3</kbd> para avançar e <kbd>Shift</kbd> + <kbd>F3</kbd> para voltar. |
 | Apresentar a tela | O modo apresentação oculta títulos, endereços já abertos e painéis pessoais. A página, os vídeos e o que você digitar continuam visíveis. |
 
 <details>
@@ -40,6 +47,7 @@ O limite é de **25 janelas PiP** entre todos os espaços. O desempenho depende 
 | --- | --- |
 | Nova aba, fechar e reabrir | `Ctrl+T`, `Ctrl+W`, `Ctrl+Shift+T` |
 | Alternar abas | `Ctrl+Tab`, `Ctrl+Shift+Tab` |
+| Mover a aba ativa | `Ctrl+Shift+PageUp`, `Ctrl+Shift+PageDown` |
 | Conferir o uso de RAM e CPU | `Shift+Esc` |
 | Editar o endereço ou pesquisar | `Ctrl+L` ou `Ctrl+K` |
 | Abrir as notas e salvar uma nota | `Ctrl+Shift+N` e `Ctrl+Enter` |
@@ -50,6 +58,12 @@ O limite é de **25 janelas PiP** entre todos os espaços. O desempenho depende 
 | Alternar foco e sair de um modo | `F11` e `Esc` |
 
 </details>
+
+## Recuperar abas depois de uma falha
+
+Em **Sessões**, escolha **Configurar recuperação** e leia a confirmação. A opção começa desligada e vale para todos os espaços. Se houver uma cópia após uma interrupção, revise as páginas recuperadas antes de abri-las. Ao sair normalmente, o Walden limpa a lista de recuperação. Para voltar mais tarde de propósito, salve uma sessão.
+
+A cópia comporta até 256 endereços HTTP ou HTTPS sem credenciais, consulta ou fragmento. Ela preserva a ordem e as abas fixadas. Formulários, rascunhos e os últimos segundos de alterações podem se perder. Mesmo um endereço sem parâmetros pode conter informações pessoais no caminho.
 
 ## Quando o computador ficar lento
 

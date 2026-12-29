@@ -7079,6 +7079,7 @@ dependencies = [
  "log",
  "malloc_size_of_derive",
  "parking_lot",
+ "postcard",
  "raw-window-handle",
  "rustc-hash",
  "serde",
@@ -8980,7 +8981,7 @@ checksum = "6a02e4885ed3bc0f2de90ea6dd45ebcbb66dacffe03547fadbb0eeae2770887d"
 
 [[package]]
 name = "walden"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "adblock",
  "bindgen",

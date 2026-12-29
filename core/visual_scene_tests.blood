@@ -1,0 +1,288 @@
+namespace walden
+
+priv fn visual_string(bytes: [u8], span: VisualText) -> str {
+    std.bytes.to_str(bytes[span.start.to_u64()..span.end.to_u64()]) ?? ""
+}
+
+test "the new tab exposes the search editor and its footer without exposing partial output" {
+    let session = Session { active: 1 }
+    let input = VisualInput { width: 1220.0, height: 754.0, home: 1, editor: Editor { target: HOME_EDITOR } }
+    let plan = visual_plan(session, input)
+    let parts = Vec.filled<VisualNode>(96, VisualNode {})
+    let text = Vec.filled<u8>(2048, 0)
+    let tabs = Vec.new<VisualTab>()
+    let scene = visual_scene(session, input, plan, tabs, mut parts, mut text)
+    assert scene.ok == 1
+    let editors: u32 = 0
+    let footer = false
+    for i in scene.toolbar_end..scene.count {
+        let item = parts[i]
+        if item.kind == 16 {
+            editors = editors + 1
+            assert visual_string(text, item.key) == "home"
+            assert visual_string(text, item.label) == "Pesquisar ou digitar endereço"
+            assert item.active == 1 && item.bounds.w == 475.0
+        }
+        if visual_string(text, item.key) == "space-selector" {
+            footer = true
+            assert item.route.code == 7 && item.route.arg == 6
+        }
+    }
+    assert editors == 1 && footer
+    let tiny = Vec.filled<u8>(12, 0)
+    let refused = visual_scene(session, input, plan, tabs, mut parts, mut tiny)
+    assert refused.ok == 0 && refused.bytes > 12 && tiny[0] == 0
+    let one = Vec.filled<VisualNode>(1, VisualNode {})
+    assert visual_scene(session, input, plan, tabs, mut one, mut text).ok == 0
+    assert one[0].kind == 0
+}
+
+test "toolbar binds every tool to its actual destination and never navigates a detached page" {
+    let session = Session { active: 9, expanded: 1 }
+    let input = VisualInput { width: 1220.0, height: 754.0, back: 1, floating: 1, loading: 1 }
+    let parts = Vec.filled<VisualNode>(96, VisualNode {})
+    let text = Vec.filled<u8>(2048, 0)
+    let tabs = Vec.new<VisualTab>()
+    let scene = visual_scene(session, input, visual_plan(session, input), tabs, mut parts, mut text)
+    let tools: u32 = 0
+    let address = false
+    let progress = false
+    for i in scene.rail_end..scene.toolbar_end {
+        let item = parts[i]
+        if item.kind == 10 {
+            tools = tools + 1
+            let name = visual_string(text, item.icon)
+            let route = item.route
+            if name == "rail" { assert route.code == 6 && route.arg == 0 }
+            else if name == "back" { assert route.code == LEAVE_BACK && item.enabled == 0 }
+            else if name == "next" { assert route.code == LEAVE_FORWARD && item.enabled == 0 }
+            else if name == "reload" { assert route.code == LEAVE_RELOAD && item.enabled == 0 }
+            else if name == "dots" { assert route.code == 7 && route.arg == 7 }
+            else if name == "spark" { assert route.code == 7 && route.arg == 2 }
+            else if name == "note" { assert route.code == 7 && route.arg == 1 }
+            else if name == "shield" { assert route.code == 7 && route.arg == 3 }
+            else { assert name == "star" && route.code == 19 }
+        }
+        if visual_string(text, item.key) == "address-click" {
+            address = true
+            assert item.route.code == 21 && item.bounds.w == 684.0
+        }
+        if item.kind == 19 { progress = true }
+    }
+    assert tools == 9 && address && progress
+}
+
+test "the expanded rail preserves tab IDs, close zones and presentation privacy" {
+    let session = Session { active: 7, expanded: 1, space: 2 }
+    let input = VisualInput { width: 1220.0, height: 754.0, count: 3 }
+    let tabs = [
+        VisualTab { id: 5, favicon: 1, hovered: 1 },
+        VisualTab { id: 7, floating: 1, video: 1 },
+        VisualTab { id: 8, sleeping: 1 }
+    ]
+    let parts = Vec.filled<VisualNode>(128, VisualNode {})
+    let text = Vec.filled<u8>(2048, 0)
+    let scene = visual_scene(session, input, visual_plan(session, input), tabs, mut parts, mut text)
+    assert scene.ok == 1 && scene.rail_end > 0 && scene.rail_end < scene.toolbar_end
+    let hits: u64 = 0
+    let closes: u64 = 0
+    let icons: u64 = 0
+    for i in 0..scene.rail_end {
+        let part = parts[i]
+        if part.kind == 18 { icons = icons + 1 }
+        if part.kind == 13 {
+            assert part.route.code == 3 && part.route.arg == tabs[hits].id && part.source == 1
+            assert part.bounds.w == if hits < 2 { 172.0 } else { 202.0 }
+            hits = hits + 1
+        }
+        if part.route.code == 2 {
+            assert part.route.arg == tabs[closes].id && part.bounds.x == 182.0
+            closes = closes + 1
+        }
+    }
+    assert hits == 3 && closes == 2 && icons == 1
+    session.presentation = 1
+    let masked = visual_scene(session, input, visual_plan(session, input), tabs, mut parts, mut text)
+    assert masked.ok == 1
+    for i in 0..masked.rail_end {
+        let part = parts[i]
+        assert part.source != 1 && part.kind != 18
+        if part.kind == 13 && part.route.arg == 7 { assert visual_string(text, part.label) == "Aba 2" }
+    }
+}
+
+test "feedback belongs to the native layer and return-video always names the source tab" {
+    let session = Session { active: 12, presentation: 1 }
+    let input = VisualInput { width: 620.0, height: 754.0, floating: 1, failed: 1, has_message: 1 }
+    let tabs = Vec.new<VisualTab>()
+    let parts = Vec.filled<VisualNode>(100, VisualNode {})
+    let text = Vec.filled<u8>(1536, 0)
+    let scene = visual_scene(session, input, visual_plan(session, input), tabs, mut parts, mut text)
+    let found = false
+    for i in scene.toolbar_end..scene.count {
+        let part = parts[i]
+        assert part.source != 1 && part.source != 2
+        if part.kind == 17 {
+            assert part.route.code == 20 && part.route.arg == 12
+            assert visual_string(text, part.label) == "Voltar para a aba"
+            found = true
+        }
+    }
+    assert found
+    assert parts[scene.count - 1].source == 5
+    input.floating = 0
+    input.has_message = 0
+    let error = visual_scene(session, input, visual_plan(session, input), tabs, mut parts, mut text)
+    let action = parts[error.count - 1]
+    assert action.kind == 17 && action.route.code == LEAVE_RELOAD
+    assert visual_string(text, action.label) == "Tentar novamente"
+    let inconsistent = visual_plan(session, input)
+    session.presentation = 0
+    assert visual_scene(session, input, inconsistent, tabs, mut parts, mut text).ok == 0
+}
+
+test "a native event cannot activate a disabled tool, an empty home search or a stale grip" {
+    let click = VisualGesture { select: 1 }
+    let node = VisualNode { kind: 10, enabled: 0, route: VisualRoute { code: LEAVE_RELOAD } }
+    assert visual_event(node, click).code == 0
+    node.enabled = 1
+    assert visual_event(node, click).code == LEAVE_RELOAD
+    let tab = VisualNode { kind: 13, route: VisualRoute { code: 3, arg: 8 } }
+    let select = visual_event(tab, click)
+    assert select.code == 3 && select.arg == 8
+    let menu = visual_event(tab, VisualGesture { select: 1, menu: 1 })
+    assert menu.code == 24 && menu.arg == 8
+    let close = visual_event(tab, VisualGesture { close: 1, menu: 1 })
+    assert close.code == 2 && close.arg == 8
+    let grip = VisualNode { kind: 14, active: 1 }
+    assert visual_event(grip, click).code == 0
+    let fold = visual_event(grip, VisualGesture { double_click: 1 })
+    assert fold.code == 6 && fold.arg == 0
+    let enter = VisualGesture { key: VisualKey { code: 2 }, blank: 1 }
+    let editor = VisualNode { kind: 16, route: VisualRoute { code: 22 } }
+    assert visual_event(editor, enter).code == 0
+    enter.blank = 0
+    assert visual_event(editor, enter).code == 22
+    assert visual_event(editor, click).code == 0
+    let address = VisualNode { kind: 15, active: 1, route: VisualRoute { code: 23 } }
+    assert visual_event(address, enter).code == 0
+    address.active = 0
+    assert visual_event(address, enter).code == 23
+}
+
+test "Nevoa differentiates hovered, selected and unavailable controls without changing hit geometry" {
+    let skin = visual_nevoa()
+    let c = VisualInk {}
+    assert skin.tool.normal.fill == 0 && skin.tool.normal.text == c.muted
+    assert skin.tool.hot.fill == 0xd5e0e6ff && skin.tool.hot.text == c.muted
+    assert skin.tool.current.text == c.accent && skin.tool.disabled.text == 0x9badbaff
+    assert skin.row.current.fill == c.base && skin.row.hot.fill == c.hover
+    assert skin.row_icon_x == 16.0 && skin.row_label_x == 34.0 && skin.row_min_width == 44.0
+    assert skin.primary.normal.fill == c.accent && skin.primary.hot.fill == 0x1d3849ff
+    assert skin.primary.normal.text == 0xffffffff && skin.primary.hot.text == 0xffffffff
+    assert skin.loading_ms == 55 && skin.toast_ms == 4000 && skin.note_ms == 2000
+    assert skin.wordmark.logo == 0.88 && skin.wordmark.gap == 0.16
+}
+
+test "the last page of a long rail rejects stale ranges and never resolves a hidden title" {
+    let state = Session { space: 1, active: 999, expanded: 1, presentation: 1 }
+    let input = VisualInput { width: 1220.0, height: 754.0, home: 1, count: 1000, first: 999 }
+    let frame = visual_plan(state, input)
+    assert frame.rail.first == 988 && frame.rail.visible == 12
+    let tabs = Vec.new<VisualTab>()
+    for n in 0..frame.rail.visible {
+        tabs.push(VisualTab { id: (frame.rail.first + n + 1).to_u32(), favicon: 1, floating: 1 })
+    }
+    let nodes = Vec.new<VisualNode>()
+    let text = Vec.new<u8>()
+    let size = visual_scene(state, input, frame, tabs, mut nodes, mut text)
+    assert size.ok == 0 && size.count > 64 && size.bytes > 0
+    let exact = Vec.filled<VisualNode>(size.count, VisualNode {})
+    let bytes = Vec.filled<u8>(size.bytes, 0)
+    let scene = visual_scene(state, input, frame, tabs, mut exact, mut bytes)
+    assert scene.ok == 1 && scene.count == size.count && scene.bytes == size.bytes
+    let last = false
+    for i in 0..scene.count {
+        let node = exact[i]
+        assert node.source != 1 && node.source != 2 && node.kind != 18
+        if node.kind == 13 && node.route.arg == 1000 {
+            last = true
+            assert visual_string(bytes, node.label) == "Aba 1000"
+        }
+    }
+    assert last
+    input.count = 999
+    assert visual_scene(state, input, frame, tabs, mut exact, mut bytes).ok == 0
+    input.count = 1000
+    frame.rail.first = 1001
+    assert visual_scene(state, input, frame, tabs, mut exact, mut bytes).ok == 0
+}
+
+test "the rail and home use the same Nevoa signature, ink and edge treatments" {
+    let state = Session { expanded: 1, active: 1 }
+    let input = VisualInput { width: 1220.0, height: 754.0, home: 1 }
+    let nodes = Vec.filled<VisualNode>(120, VisualNode {})
+    let text = Vec.filled<u8>(1536, 0)
+    let tabs = Vec.new<VisualTab>()
+    let batch = visual_scene(state, input, visual_plan(state, input), tabs, mut nodes, mut text)
+    assert batch.ok == 1 && nodes[0].ink == 0xe4eaedff
+    let marks: u32 = 0
+    for i in 0..batch.count {
+        let item = nodes[i]
+        if item.kind == 7 {
+            assert visual_string(text, item.label) == "Walden"
+            assert item.ink == 0x1d3849ff
+            if i < batch.rail_end { assert item.size == 27.0 } else { assert item.size > 70.0 }
+            marks = marks + 1
+        }
+        if item.kind == 14 {
+            assert item.ink == 0x9badbaff && item.radius == 1
+        }
+    }
+    assert marks == 2
+}
+
+test "a cached scene gives a disabled tool priority over selection and preserves the Nevoa hover" {
+    let state = Session { active: 1, expanded: 1, panel: 5 }
+    let input = VisualInput { width: 1220.0, height: 754.0, home: 1, favorite: 1, back: 1 }
+    let plan = visual_plan(state, input)
+    plan.toolbar.back.bounds.w = 0.0
+    let tabs = Vec.new<VisualTab>()
+    let nodes = Vec.filled<VisualNode>(128, VisualNode {})
+    let text = Vec.filled<u8>(2048, 0)
+    let batch = visual_scene(state, input, plan, tabs, mut nodes, mut text)
+    assert batch.ok == 1
+    let skin = visual_nevoa()
+    let seen: u32 = 0
+    for i in 0..batch.toolbar_end {
+        let item = nodes[i]
+        let key = visual_string(text, item.key)
+        if key == "layers" {
+            assert item.role == 2 && item.active == 1 && item.ink == skin.row.current.text
+            assert item.fill == skin.row.current.fill && item.hover == item.fill
+        } else if key == "address-click" {
+            assert item.role == 5 && item.enabled == 1 && item.label.end == 0
+            assert visual_string(text, item.name) == "Editar endereço"
+        } else if key == "tool-19" {
+            assert item.active == 1 && item.enabled == 0 && item.ink == skin.tool.disabled.text
+            assert item.hover == skin.tool.disabled.fill && item.fill == item.hover
+            assert visual_event(item, VisualGesture { select: 1 }).code == 0
+        } else if key == "tool-$LEAVE_BACK" {
+            assert item.role == 0 && item.enabled == 0 && item.ink == skin.tool.disabled.text
+        } else if key == "panel-3" {
+            assert item.ink == skin.tool.normal.text && item.ink == skin.tool.hot.text
+            assert item.fill == skin.tool.normal.fill && item.hover == skin.tool.hot.fill
+            assert item.size == skin.tool.icon_size && item.radius == skin.tool.radius
+        } else { continue }
+        seen = seen + 1
+    }
+    assert seen == 5
+    input.home = 0
+    input.failed = 1
+    let retry = visual_scene(state, input, visual_plan(state, input), tabs, mut nodes, mut text)
+    assert retry.ok == 1
+    let button = nodes[retry.count - 1]
+    assert button.kind == 17 && button.size == skin.primary.font_size
+    assert button.fill == skin.primary.normal.fill && button.hover == skin.primary.hot.fill
+    assert button.ink == skin.primary.normal.text && button.ink == skin.primary.hot.text
+}

@@ -23,7 +23,7 @@ priv fn activate(mut state: Session, mut tabs: [Tab], id: u32) -> u32 {
     let space = tabs[slot].space
     if state.active != id {
         state.grant = 0
-        if state.space != space || state.panel == 2 { state.panel = 0 }
+        if state.space != space || state.panel == 2 || state.panel == LOCATE_PANEL { state.panel = 0 }
     }
     for tab in mut tabs {
         if tab.space == space { tab.selected = 0 }
@@ -54,6 +54,7 @@ priv fn close(mut state: Session, mut tabs: [Tab], id: u32) -> u32 {
     for i in 0..tabs.len() {
         if tabs[i].id != id { continue }
         let old = tabs[i]
+        if old.pinned != 0 { return 0 }
         // Pick the neighbour to the right, falling back to the left.
         let next: u32 = 0
         for j in 0..tabs.len() {
@@ -115,28 +116,55 @@ priv fn detach(mut tabs: [Tab], id: u32) -> u32 {
     0
 }
 
-// Restore a batch in the original order. The host validates the page data,
-// then reserves one empty slot per page at the end of its own buffer.
-@export("walden_restore")
-pub fn restore(mut state: Session, mut tabs: [Tab], start: u64, selected: u64) -> u32 {
-    if start >= tabs.len() || selected >= tabs.len() - start { return 0 }
-    if tabs.len() - start > (4294967295 - state.last_id).to_u64() { return 0 }
+@repr(C) @derive(Copy)
+pub struct RestoreSet {
+    space: u32
+    selected: u64 = 0
+    pinned: u64 = 0
+}
+
+// Empty tail slots carry only the saved pages’ original spaces. Validate the
+// entire batch before shifting a pin, changing focus or assigning an ID.
+// Neither the links nor a second array of per-page facts crosses the ABI.
+@export("walden_restore_v5")
+pub fn restore(mut state: Session, mut tabs: [Tab], start: u64, batch: RestoreSet) -> u32 {
+    if !restore_scope(state, batch.space) || start >= tabs.len() { return 0 }
+    let count = tabs.len() - start
+    let selected = batch.selected
+    let pinned = batch.pinned
+    if !restore_shape(count, selected, pinned) || !restore_fits(state, count) { return 0 }
     for i in start..tabs.len() {
-        if tabs[i].id != 0 { return 0 }
+        if tabs[i].id != 0 || tabs[i].space != batch.space { return 0 }
     }
-    for i in start..tabs.len() {
+    // Preserve both prefixes. Shift the unpinned rows only once, then
+    // issue consecutive IDs in saved order, independent of physical slots.
+    let boundary = start
+    if pinned != 0 {
+        for i in 0..start {
+            if tabs[i].space == state.space && tabs[i].pinned == 0 {
+                boundary = i
+                break
+            }
+        }
+        for off in 1..(start - boundary + 1) {
+            tabs[start - off + pinned] = tabs[start - off]
+        }
+    }
+    let active = state.last_id + selected.to_u32() + 1
+    for i in 0..count {
         state.last_id = state.last_id + 1
-        tabs[i] = Tab { id: state.last_id, space: state.space, sleeping: 1 }
+        let slot = if i < pinned { boundary + i } else { start + i }
+        tabs[slot] = Tab { id: state.last_id, space: state.space, sleeping: 1, pinned: domain_flag(i < pinned) }
     }
     state.panel = 0
-    let active = tabs[start + selected].id
-    activate(mut state, mut tabs, active)
+    let ok = activate(mut state, mut tabs, active)
+    if ok == 1 { capabilities(mut tabs, state.active) }
+    ok
 }
 
 // Numeric commands form the ABI with src/model.rs. Only presentation and
 // lifecycle decisions cross here. The caller owns/drops native resources.
-@export("walden_step")
-pub fn step(mut state: Session, mut tabs: [Tab], command: u32, arg: u32) -> u32 {
+priv fn transition(mut state: Session, mut tabs: [Tab], command: u32, arg: u32) -> u32 {
     let current_space = state.space
     if command == 1 { return open(mut state, mut tabs, current_space) }
     if command == 2 { return close(mut state, mut tabs, arg) }
@@ -149,7 +177,7 @@ pub fn step(mut state: Session, mut tabs: [Tab], command: u32, arg: u32) -> u32 
     }
     if command == 7 {
         // During presentation only Spaces, Options and closing a panel are safe.
-        if arg > 10 { return 0 }
+        if arg > 10 && arg != LOCATE_PANEL { return 0 }
         if state.presentation != 0 && arg != 0 && arg != 6 && arg != 7 { return 0 }
         state.grant = 0
         state.focus = 0
@@ -176,7 +204,7 @@ pub fn step(mut state: Session, mut tabs: [Tab], command: u32, arg: u32) -> u32 
             tab.floating = 0
             return 1
         }
-        if command == 12 && tab.id != state.active && tab.floating == 0 {
+        if command == 12 && can_suspend(tab, state.active) {
             tab.sleeping = 1
             return 1
         }
@@ -194,4 +222,25 @@ pub fn step(mut state: Session, mut tabs: [Tab], command: u32, arg: u32) -> u32 
         }
     }
     0
+}
+
+// The host also requires an actual page (and a live view in its context menu).
+// Never trust a cached flag when processing a request from a previous frame.
+priv fn can_suspend(tab: Tab, active: u32) -> bool {
+    tab.id != 0 && tab.id != active && tab.sleeping == 0 && tab.floating == 0 && tab.pinned == 0
+}
+
+priv fn capabilities(mut tabs: [Tab], active: u32) {
+    for tab in mut tabs {
+        tab.suspendable = if can_suspend(tab, active) { 1 } else { 0 }
+    }
+}
+
+// Shared command set for host dispatch, recovery and player transitions.
+priv fn step(mut state: Session, mut tabs: [Tab], command: u32, arg: u32) -> u32 {
+    let ok = transition(mut state, mut tabs, command, arg)
+    if ok == 1 && (command <= 5 || (command >= 10 && command <= 12)) {
+        capabilities(mut tabs, state.active)
+    }
+    ok
 }

@@ -1,20 +1,43 @@
 namespace walden
 
+priv const UPDATE_INTERVAL: u64 = 43200
+
 // A manual check bypasses this schedule. Clock changes must never postpone
 // the next automatic attempt indefinitely or make it run in a busy loop.
-@export("walden_update_delay")
-pub fn update_delay(now: u64, last: u64) -> u64 {
+priv fn update_delay(now: u64, last: u64) -> u64 {
     if last == 0 || last > now { return 30 }
     let elapsed = now - last
-    if elapsed >= 43200 { return 30 }
-    let remaining: u64 = 43200 - elapsed
+    if elapsed >= UPDATE_INTERVAL { return 30 }
+    let remaining: u64 = UPDATE_INTERVAL - elapsed
     if remaining < 30 { return 30 }
     remaining
 }
 
+@derive(Copy)
+priv struct UpdatePlan {
+    can_check: u32 = 0
+    delay_seconds: u64 = 0
+}
+
+// Zero delay means no timer. A manual check is still allowed when the
+// automatic preference is off, but never while a new version awaits restart.
+priv fn update_plan(automatic: u32, installed: u32, busy: u32, ready: u32, now: u64, last: u64) -> UpdatePlan {
+    if installed == 0 || busy != 0 || ready != 0 { return UpdatePlan {} }
+    let delay: u64 = if automatic != 0 { update_delay(now, last) } else { 0 }
+    UpdatePlan { can_check: 1, delay_seconds: delay }
+}
+
+test "manual and automatic update eligibility use the same state" {
+    let manual = update_plan(0, 1, 0, 0, 100, 0)
+    assert manual.can_check == 1 && manual.delay_seconds == 0
+    assert update_plan(1, 0, 0, 0, 100, 0).can_check == 0
+    assert update_plan(1, 1, 1, 0, 100, 0).delay_seconds == 0
+    assert update_plan(0, 1, 0, 1, 100, 0).can_check == 0
+    assert update_plan(1, 1, 0, 0, 100, 0).delay_seconds == 30
+}
+
 // A floating surface has independent visibility. In particular, minimizing the
 // main window should stop ordinary pages while leaving a visible PiP untouched.
-@export("walden_should_draw")
 pub fn should_draw(active: u32, main_hidden: u32, floating: u32, video_hidden: u32) -> u32 {
     if floating != 0 {
         if video_hidden == 0 { return 1 }

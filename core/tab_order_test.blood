@@ -1,0 +1,124 @@
+namespace walden
+
+test "moving a tab skips foreign spaces, retains flags and reveals either end of a clipped rail" {
+    let state = Session { active: 2, last_id: 5 }
+    let tabs = [
+        Tab { id: 1, space: 1, sleeping: 1 }, Tab { id: 5, space: 2, selected: 1 },
+        Tab { id: 2, space: 1, selected: 1 }, Tab { id: 3, space: 1, floating: 1 },
+        Tab { id: 4, space: 1 }
+    ]
+    let recent = [ClosedTab {}]
+    let item = DomainAction { command: TAB_LAST, arg: 2, visible: 2 }
+    let result = dispatch(mut state, mut tabs, mut recent, item)
+    assert result.accepted == 1 && result.reveal == 3 && result.switched == 0
+    assert tabs[1].id == 5 && tabs[1].selected == 1 && tabs[2].id == 3 && tabs[2].floating == 1
+    assert tabs[3].id == 4 && tabs[4].id == 2 && tabs[4].selected == 1
+    item.command = TAB_LATER
+    assert dispatch(mut state, mut tabs, mut recent, item).accepted == 0
+    item.command = TAB_FIRST
+    item.first = 2
+    assert dispatch(mut state, mut tabs, mut recent, item).reveal == 1
+    assert tabs[0].id == 2 && tabs[1].id == 5 && tabs[2].id == 1 && tabs[2].sleeping == 1
+    item.command = TAB_EARLIER
+    assert dispatch(mut state, mut tabs, mut recent, item).accepted == 0
+    item.arg = 3
+    assert dispatch(mut state, mut tabs, mut recent, item).reveal == 0
+    assert tabs[2].id == 3 && tabs[2].floating == 1 && tabs[3].id == 1
+    item.arg = 5
+    assert dispatch(mut state, mut tabs, mut recent, item).accepted == 0
+}
+
+test "moving the active tab follows its ID, revokes selection access and keeps one selection per space" {
+    let state = Session { active: 2, grant: 2, panel: 2, last_id: 4 }
+    let tabs = [
+        Tab { id: 1, space: 1 }, Tab { id: 4, space: 2, selected: 1 },
+        Tab { id: 2, space: 1, selected: 1 }, Tab { id: 3, space: 1 }
+    ]
+    let recent = [ClosedTab { id: 7, space: 1 }]
+    let action = DomainAction { command: TO_WORK, arg: 2, has_context: 1 }
+    let plan = dispatch(mut state, mut tabs, mut recent, action)
+    assert plan.switched == 1 && plan.revoke == 1 && plan.drop_view == 0
+    assert state.active == 2 && state.space == 2 && state.grant == 0 && state.panel == 0
+    assert tabs[2].space == 2 && tabs[2].selected == 1 && tabs[1].selected == 0
+    assert tabs[0].selected == 0 && tabs[3].selected == 1 && recent[0].space == 1
+    assert dispatch(mut state, mut tabs, mut recent, action).accepted == 0
+    assert dispatch(mut state, mut tabs, mut recent, DomainAction { command: 4, arg: 1 }).switched == 1
+    assert state.active == 3 && state.space == 1
+}
+
+test "a moved sleeping tab in an empty space wakes only on selection" {
+    let state = Session { active: 2, last_id: 3 }
+    let tabs = [
+        Tab { id: 1, space: 1, sleeping: 1 }, Tab { id: 2, space: 1, selected: 1 },
+        Tab { id: 3, space: 1, floating: 1 }
+    ]
+    let recent = [ClosedTab {}]
+    let item = DomainAction { command: TO_STUDY, arg: 1 }
+    assert dispatch(mut state, mut tabs, mut recent, item).switched == 0
+    assert tabs[0].sleeping == 1 && tabs[0].selected == 1 && tabs[0].space == 3
+    item.arg = 3
+    assert dispatch(mut state, mut tabs, mut recent, item).accepted == 1
+    assert state.active == 2 && tabs[2].selected == 0 && tabs[2].floating == 1
+    state.presentation = 1
+    item.arg = 2
+    assert dispatch(mut state, mut tabs, mut recent, item).accepted == 0
+    state.presentation = 0
+    assert dispatch(mut state, mut tabs, mut recent, DomainAction { command: 4, arg: 3 }).switched == 1
+    assert state.active == 1 && tabs[0].sleeping == 0 && tabs[0].suspendable == 0
+}
+
+test "number shortcuts exclude foreign spaces and select the last page on nine" {
+    let state = Session { active: 1, panel: 8 }
+    let tabs = [Tab { id: 1, space: 1, selected: 1 }, Tab { id: 2, space: 3, selected: 1 },
+        Tab { id: 5, space: 1, sleeping: 1 }, Tab { id: 7, space: 1 }]
+    let recent = [ClosedTab {}]
+    for n in [0u32, 4u32, 10u32] {
+        let reject = DomainAction { command: TAB_NUMBER, arg: n }
+        assert dispatch(mut state, mut tabs, mut recent, reject).accepted == 0
+        assert state.active == 1 && state.panel == 8
+    }
+    let key = DomainKey { control: 1 }
+    let second = domain_shortcut(state, key, std.bytes.of_str("2"))
+    assert second.code == TAB_NUMBER && second.arg == 2
+    let item = DomainAction { command: second.code, arg: second.arg }
+    assert dispatch(mut state, mut tabs, mut recent, item).dismiss_panel == 1
+    assert state.active == 5 && tabs[2].sleeping == 0 && state.panel == 0
+    item.arg = 9
+    assert dispatch(mut state, mut tabs, mut recent, item).accepted == 1 && state.active == 7
+    assert domain_shortcut(state, key, std.bytes.of_str("PageUp")).arg == 1
+    assert domain_shortcut(state, key, std.bytes.of_str("PageDown")).code == 5
+    key.shift = 1
+    let earlier = domain_shortcut(state, key, std.bytes.of_str("PageUp"))
+    assert earlier.arg == 7 && earlier.code == TAB_EARLIER
+    key.repeated = 1
+    assert domain_shortcut(state, key, std.bytes.of_str("PageDown")).code == KEY_HANDLED
+    key.shift = 0
+    assert domain_shortcut(state, key, std.bytes.of_str("1")).code == KEY_HANDLED
+}
+
+test "tab menu publishes all ten commands atomically and hides destinations in presentation" {
+    let state = Session { active: 1 }
+    let tabs = [Tab { id: 1, space: 1 }, Tab { id: 2, space: 1 },
+        Tab { id: 3, space: 1, suspendable: 1 }, Tab { id: 4, space: 1 }, Tab { id: 5, space: 1 }]
+    let recent = [ClosedTab { id: 6, space: 1 }]
+    let facts = DomainMenu { tab_menu: 3, live: 1 }
+    let rows = Vec.filled<BoardRow>(10, BoardRow { widget: 0 })
+    let text = Vec.filled<u8>(384, 0)
+    let short = [1u8]
+    assert browser_menu(state, tabs, recent, facts, mut rows, mut short).rows == 0
+    assert short[0] == 1 && rows[0].action == 0
+    let menu = browser_menu(state, tabs, recent, facts, mut rows, mut text)
+    let wanted = [2u32, 12u32, KEY_REOPEN, TAB_EARLIER, TAB_FIRST, TAB_LATER, TAB_LAST, TO_WORK, TO_STUDY, TAB_PIN]
+    assert menu.rows == 10 && menu.bytes <= 384
+    for i in 0..wanted.len() {
+        assert rows[i].action == wanted[i] && rows[i].label.size > 0
+    }
+    state.presentation = 1
+    assert browser_menu(state, tabs, recent, facts, mut rows, mut text).rows == 6
+    facts.tab_menu = 10
+    assert browser_menu(state, tabs, recent, facts, mut rows, mut text).rows == 0
+    facts.tab_menu = 0
+    facts.video = 1
+    assert browser_menu(state, tabs, recent, facts, mut rows, mut text).rows == 5
+    assert rows[0].action == MENU_PIP
+}

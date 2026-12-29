@@ -1,0 +1,166 @@
+namespace walden
+
+test "locate maps decomposed Portuguese and emoji to UTF-16 and UTF-8" {
+    let search = Locate {}
+    let hits = Vec.filled<LocateHit>(8, LocateHit {})
+    let text = "🥝café café́ CAFE é!"
+    locate_hits(mut search, "cafe", text, mut hits)
+    assert search.count == 3
+    assert hits[0].start == 2 && hits[0].end == 6
+    assert hits[0].first == 4 && hits[0].last == 9
+    assert text[hits[1].first.to_u64()..hits[1].last.to_u64()] == "café́"
+    locate_hits(mut search, "é!", text, mut hits)
+    assert search.count == 1
+    assert text[hits[0].first.to_u64()..hits[0].last.to_u64()] == "é!"
+}
+
+test "locate handles words, case and accents independently" {
+    let hits = Vec.filled<LocateHit>(8, LocateHit {})
+    let text = "ação ação! acionário reação Ação, acao acao3"
+    let options = Locate { whole: 1 }
+    locate_hits(mut options, "acao", text, mut hits)
+    assert options.count == 4
+    options.exact_case = 1
+    locate_hits(mut options, "Ação", text, mut hits)
+    assert options.count == 1
+    options.exact_case = 0
+    options.exact_marks = 1
+    locate_hits(mut options, "ACAO", text, mut hits)
+    assert options.count == 1
+    locate_hits(mut options, "AÇÃO", text, mut hits)
+    assert options.count == 3
+    options.whole = 0
+    locate_hits(mut options, "acao", text, mut hits)
+    assert options.count == 2
+}
+
+test "a partial set never exposes uninitialized hits or splits a glyph" {
+    let state = Locate {}
+    let hits = Vec.filled<LocateHit>(2, LocateHit {})
+    locate_hits(mut state, "um dois", "um\tdois Um  dois um\ndois", mut hits)
+    assert state.count == 2 && state.limited == 1
+    assert hits[1].start == 8 && hits[1].end == 16
+    let words = Locate { whole: 1 }
+    locate_hits(mut words, "ação", "satisfação ação", mut hits)
+    assert words.count == 1 && hits[0].start == 11
+}
+
+test "search is explicit, repeated navigation wraps without another read" {
+    let session = Session { space: 2, active: 11, panel: LOCATE_PANEL }
+    let state = Locate {}
+    let term = std.bytes.of_str("a")
+    let bytes = std.bytes.of_str("a b a")
+    let hits = Vec.filled<LocateHit>(4, LocateHit {})
+    let cmd = LocateEvent { kind: LOCATE_PREVIOUS, id: 11, generation: 90, next: 300, available: 1 }
+    let request = locate(mut state, session, cmd, term, [], mut hits)
+    assert request.collect == 300 && state.phase == LOCATE_READING
+    assert locate(mut state, session, cmd, term, [], mut hits).collect == 0
+    let answer = LocateEvent { kind: LOCATE_SOURCE, ticket: 300, next: 301, result: 1, ..cmd }
+    let jump = locate(mut state, session, answer, term, bytes, mut hits)
+    assert jump.show == 301 && jump.hit.start == 4 && jump.retain == 1 && state.selected == 1
+    answer.kind = LOCATE_POSITION
+    answer.ticket = 301
+    assert locate(mut state, session, answer, term, [], mut hits).clear == 0
+    assert state.phase == LOCATE_READY
+    cmd.kind = LOCATE_NEXT
+    cmd.next = 302
+    let first = locate(mut state, session, cmd, term, bytes, mut hits)
+    assert first.show == 302 && first.collect == 0 && state.selected == 0 && state.wrapped == 1
+    answer.result = 2
+    answer.ticket = 302
+    assert locate(mut state, session, answer, term, [], mut hits).release == 0
+    assert state.scrolled == 1
+    cmd.kind = LOCATE_PREVIOUS
+    cmd.next = 303
+    let last = locate(mut state, session, cmd, term, bytes, mut hits)
+    assert last.hit.start == 4 && state.wrapped == 2
+    cmd.kind = LOCATE_EDIT
+    assert locate(mut state, session, cmd, term, [], mut hits).release == 300
+    assert state.ticket == 0 && state.count == 0 && state.phase == 0
+}
+
+test "late replies and page replacements cannot display old matches" {
+    let term = std.bytes.of_str("t")
+    let hits = Vec.filled<LocateHit>(2, LocateHit {})
+    for issue in 0..9 {
+        let session = Session { active: 7, space: 1, panel: LOCATE_PANEL }
+        let state = Locate {}
+        let request = LocateEvent { kind: LOCATE_NEXT, id: 7, generation: 6, next: 77, available: 1 }
+        assert locate(mut state, session, request, term, [], mut hits).collect == 77
+        let data = LocateEvent { kind: LOCATE_SOURCE, ticket: 77, result: 1, next: 78, ..request }
+        if issue == 0 { session.active = 8 }
+        else if issue == 1 { session.panel = 0 }
+        else if issue == 2 { session.presentation = 1 }
+        else if issue == 3 { session.space = 3 }
+        else if issue == 4 { data.generation = 99 }
+        else if issue == 5 { data.available = 0 }
+        else if issue == 6 { data.now_ns = state.until_ns }
+        else if issue == 7 { data.ticket = 76 }
+        else { data.result = 0 }
+        let done = locate(mut state, session, data, term, term, mut hits)
+        assert done.show == 0 && done.collect == 0 && state.count == 0
+        if issue == 4 || issue == 7 { assert state.ticket == 77 && done.release == 0 }
+        else { assert state.ticket == 0 && done.release == 77 }
+    }
+}
+
+test "editing options does not read text and timeout revokes the page token" {
+    let session = Session { active: 9, space: 1, panel: LOCATE_PANEL }
+    let state = Locate {}
+    let term = std.bytes.of_str("um")
+    let hits = Vec.filled<LocateHit>(1, LocateHit {})
+    for kind in [LOCATE_CASE, LOCATE_MARKS, LOCATE_WORD] {
+        let option = LocateEvent { kind, id: 9, generation: 4, next: 12, available: 1 }
+        assert locate(mut state, session, option, term, [], mut hits).collect == 0
+    }
+    assert state.exact_case == 1 && state.whole == 1 && state.exact_marks == 1
+    let request = LocateEvent { kind: LOCATE_REFRESH, id: 9, generation: 4, next: 12, available: 1 }
+    assert locate(mut state, session, request, term, [], mut hits).collect == 12
+    let clock = Deadlines { locate_ns: state.until_ns }
+    assert wake_timers(session, clock).next_ns == PROBE_NS
+    clock.now_ns = PROBE_NS
+    assert wake_timers(session, clock).locate == 1
+    let tick = LocateEvent { kind: LOCATE_TIMER, now_ns: clock.now_ns }
+    assert locate(mut state, session, tick, term, [], mut hits).release == 12
+    assert state.phase == LOCATE_RETRY && state.until_ns == 0 && state.whole == 1
+}
+
+test "locate keyboard and board only offer valid gestures in the right panel" {
+    let session = Session { active: 3, space: 2 }
+    let tabs = [Tab { id: 3, space: 2, selected: 1 }]
+    let control = DomainKey { control: 1 }
+    let key = domain_shortcut(session, control, std.bytes.of_str("F"))
+    assert key.code == 7 && key.arg == LOCATE_PANEL
+    assert transition(mut session, mut tabs, 7, key.arg) == 1
+    assert domain_shortcut(session, control, std.bytes.of_str("F")).code == 121
+    let back = DomainKey { shift: 1, shift_only: 1 }
+    assert domain_shortcut(session, back, std.bytes.of_str("F3")).code == LOCATE_PREVIOUS
+    assert panel_route(LOCATE_PANEL, BoardRow { widget: 4, action: LOCATE_SOURCE }, 0).code == 0
+    let body = BoardState { panel: LOCATE_PANEL, find: Locate { phase: LOCATE_READY, count: 6, limited: 1 } }
+    let rows = Vec.filled<BoardRow>(32, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(2048, 0)
+    let head = board(body, [], [], [], [], mut rows, mut bytes)
+    let text = std.bytes.to_str(bytes[0..head.bytes.to_u64()]) ?? ""
+    assert head.rows > 0 && text.contains("1 de 6") && text.contains("parcial")
+    session.panel = 0
+    session.presentation = 1
+    assert transition(mut session, mut tabs, 7, key.arg) == 0
+}
+
+test "a selected match keeps forty scalars on each side without crossing a DOM break" {
+    let search = Locate {}
+    let hits = Vec.filled<LocateHit>(3, LocateHit {})
+    let text = "fora\0🥝café teste\0à123456789012345678901234567890123456789🥝café🥝123456789012345678901234567890123456789ç"
+    let bytes = std.bytes.of_str(text)
+    locate_hits(mut search, "cafe", text, mut hits)
+    assert search.count == 2
+    let event = LocateEvent { kind: LOCATE_NEXT, next: 5 }
+    let near = locate_target(mut search, event, hits, bytes)
+    assert text[near.left.to_u64()..near.right.to_u64()] == "🥝café teste"
+    search.selected = 1
+    let far = locate_target(mut search, event, hits, bytes)
+    assert text[far.left.to_u64()..far.right.to_u64()] == "123456789012345678901234567890123456789🥝café🥝123456789012345678901234567890123456789"
+    hits[1].first = hits[1].first - 1
+    assert locate_target(mut search, event, hits, bytes).clear == 1
+    assert search.phase == LOCATE_CHANGED
+}

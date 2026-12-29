@@ -1,0 +1,197 @@
+namespace walden
+
+priv fn filtered_search(text: str, items: [BoardEntry], fields: [SearchField], source: [u8], mut rows: [BoardRow], mut bytes: [u8]) -> u32 {
+    let state = Session { panel: 9, space: 1 }
+    let query = std.bytes.of_str(text)
+    let clauses = Vec.filled<SearchClause>(SEARCH_PARTS, SearchClause {})
+    let plan = catalog_plan(state, query, mut clauses)
+    query_catalog(state, plan, query, clauses[0..plan.count.to_u64()], items, fields, source, mut rows, mut bytes).rows
+}
+
+test "Portuguese partial filters, literal operators and open quotes keep the right byte spans" {
+    let clauses = Vec.filled<SearchClause>(SEARCH_PARTS, SearchClause {})
+    let state = Session { panel: 9 }
+    let input = std.bytes.of_str("ORIGEM:sessõ tipo:AB -tipo:aba título:\"Rio Azul\" -\"um café\" site:=meu.invalid")
+    let plan = search_plan(state, input, mut clauses)
+    assert plan.error == 0 && plan.sessions == 1 && plan.tabs == 0 && plan.notes == 0 && plan.favorites == 0
+    assert plan.count == 3 && plan.hosts == 1 && plan.narrowed == 1
+    assert plan.addresses == 1 && plan.pages == 1 && plan.item_limit == SEARCH_ITEMS
+    assert clauses[0].field == SEARCH_TITLE && read_label(input, clauses[0].value) == "Rio Azul"
+    assert clauses[1].exclude == 1 && read_label(input, clauses[1].value) == "um café"
+    assert clauses[2].field == SEARCH_EXACT_SITE && read_label(input, clauses[2].value) == "meu.invalid"
+    let open = std.bytes.of_str("tipo:NOTAS tem:ví nota:\"olá mundo")
+    let notes = search_plan(state, open, mut clauses)
+    assert notes.error == 0 && notes.notes == 1 && notes.video == 1 && notes.count == 1
+    assert notes.titles == 0 && notes.bodies == 1 && notes.urls == 0 && notes.hosts == 0
+    assert notes.pages == 0 && notes.addresses == 0
+    assert read_label(open, clauses[0].value) == "olá mundo"
+    let pending = search_plan(state, std.bytes.of_str("livro tipo: site:= - nota:\""), mut clauses)
+    assert pending.error == 0 && pending.count == 1 && pending.narrowed == 0
+    let raw = std.bytes.of_str("\"tipo:nota\" \"-café\" https://pagina.invalid x:teste")
+    let literal = search_plan(state, raw, mut clauses)
+    assert literal.count == 4 && literal.narrowed == 0 && literal.hosts == 0
+    assert read_label(raw, clauses[0].value) == "tipo:nota"
+    assert clauses[1].exclude == 0 && read_label(raw, clauses[1].value) == "-café"
+    assert read_label(raw, clauses[2].value) == "https://pagina.invalid"
+    let bookmarks = search_plan(Session { panel: 4 }, std.bytes.of_str("tipo:aba tipo:fav"), mut clauses)
+    assert bookmarks.favorites == 1 && bookmarks.tabs == 0 && bookmarks.notes == 0 && bookmarks.sessions == 0
+    assert bookmarks.pages == 0 && bookmarks.count == 0 && bookmarks.recent == 0
+    let host = search_plan(state, std.bytes.of_str("site:rio.invalid"), mut clauses)
+    assert host.addresses == 1 && host.pages == 1 && host.urls == 0 && host.titles == 0
+}
+
+test "typed phrases stay in their fields and an exact title cannot defeat a later exclusion" {
+    let source = std.bytes.Bytes.new()
+    let fields = search_fields([
+        "Névoa no café", "Rio Azul", "https://docs.invalid/azul",
+        "Névoa no café", "Rio Azul", "https://docs.invalid/rascunho",
+        "Rio Azul", "Névoa no café", "tipo:nota"
+    ], mut source)
+    let roles = [SEARCH_BODY, SEARCH_TITLE, 0, SEARCH_BODY, SEARCH_TITLE, 0, SEARCH_BODY, SEARCH_TITLE, SEARCH_TITLE]
+    for i in 0..fields.len() { fields[i].field = roles[i] }
+    let items = [
+        BoardEntry { kind: 1, index: 17, linked: 1, seconds: 0, space: 1, end: 3 },
+        BoardEntry { kind: 1, index: 73, linked: 1, space: 1, end: 6 },
+        BoardEntry { kind: 1, index: 89, linked: 1, seconds: 0, space: 1, end: 8 },
+        BoardEntry { kind: 9, index: 4294967295, space: 1, end: 9 }
+    ]
+    let rows = Vec.filled<BoardRow>(8, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(512, 0)
+    let query = "tem:vídeo nota:\"nevoa no cafe\" TÍTULO:\"rio az"
+    assert filtered_search(query, items, fields, source, mut rows, mut bytes) == 2
+    assert read_label(bytes, rows[0].label) == "Notas" && rows[1].action == 17 && rows[1].style == 1
+    assert filtered_search("titulo:\"rio azul\" -rascunho", items, fields, source, mut rows, mut bytes) == 2
+    assert rows[1].action == 17
+    assert filtered_search("tipo:nota -tem:video", items, fields, source, mut rows, mut bytes) == 2
+    assert rows[1].action == 73
+    assert filtered_search("nota:\"rio azul\" -titulo:rio", items, fields, source, mut rows, mut bytes) == 2
+    assert rows[1].action == 89
+    assert filtered_search("\"tipo:nota\"", items, fields, source, mut rows, mut bytes) == 4
+    let route = result_route(9, rows[1])
+    assert rows[1].other.size == 0 && route.code == 3 && route.arg == 4294967295
+    assert filtered_search("tipo:aba tipo:nota -\"rio azul\"", items, fields, source, mut rows, mut bytes) == 2
+    assert rows[1].style == 9 && rows[1].action == 4294967295
+}
+
+test "only validated host spans count and subdomains require a full label boundary" {
+    let source = std.bytes.Bytes.new()
+    let parts = search_fields([
+        "https://rio.invalid/", "rio.invalid",
+        "https://a.rio.invalid:8080/", "a.rio.invalid",
+        "https://falsorio.invalid/rio.invalid", "falsorio.invalid",
+        "https://rio.invalid.externo.invalid/", "rio.invalid.externo.invalid",
+        "rio.invalid"
+    ], mut source)
+    let fields = [parts[0], parts[2], parts[4], parts[6], parts[8]]
+    for i in 0..4 { fields[i].host = parts[2 * i + 1].size }
+    fields[4].field = SEARCH_TITLE
+    let items = [
+        BoardEntry { kind: 4, space: 1, index: 7, end: 1 },
+        BoardEntry { kind: 4, space: 1, index: 11, end: 2 },
+        BoardEntry { kind: 4, space: 1, index: 38, end: 3 },
+        BoardEntry { kind: 4, space: 1, index: 44, end: 4 },
+        BoardEntry { kind: 4, space: 1, index: 59, end: 5 }
+    ]
+    let rows = Vec.filled<BoardRow>(10, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(512, 0)
+    assert filtered_search("domínio:rio.invalid", items, fields, source, mut rows, mut bytes) == 3
+    assert rows[1].action == 11 && rows[2].action == 7
+    assert filtered_search("site:=rio.invalid", items, fields, source, mut rows, mut bytes) == 2
+    assert rows[1].action == 7
+    assert filtered_search("site:rio.invalid -site:=rio.invalid", items, fields, source, mut rows, mut bytes) == 2
+    assert rows[1].action == 11
+    assert filtered_search("-site:rio.invalid", items, fields, source, mut rows, mut bytes) == 4
+    assert rows[1].action == 59 && rows[2].action == 44 && rows[3].action == 38
+}
+
+test "search checks the work and input limits before publishing any hit" {
+    let state = Session { panel: 9 }
+    let clauses = Vec.filled<SearchClause>(SEARCH_PARTS, SearchClause {})
+    let input = std.bytes.Bytes.new()
+    for _ in 0..SEARCH_PARTS { input.push_str("a ") }
+    assert search_plan(state, input, mut clauses).count == SEARCH_PARTS.to_u32()
+    input.push_str("a")
+    assert search_plan(state, input, mut clauses).error == 1
+    assert search_plan(state, std.bytes.of_str("tipo:pasta"), mut clauses).error == 2
+    assert search_plan(state, std.bytes.of_str("tem:cor"), mut clauses).error == 3
+    let query = std.bytes.of_str("aaab")
+    let plan = search_plan(state, query, mut clauses)
+    let pattern = SearchPattern { words: Vec.new<SearchWord>() }
+    assert search_pattern(query, clauses[0..plan.count.to_u64()], mut pattern)
+    let work = SearchWork { scratch: std.bytes.Bytes.new(), found: Vec.filled<u8>(1, 0), remaining: 30 }
+    let source = std.bytes.of_str("baaaaaab")
+    let fields = [SearchField { size: 8 }]
+    let ok = match search_rank(4, fields, source, pattern, mut work) {
+        .Some(value) => value,
+        .None => 0,
+    }
+    assert ok == 1 && work.remaining == 0
+    work.cursor = 0
+    work.remaining = 29
+    let stopped = match search_rank(4, fields, source, pattern, mut work) {
+        .Some(value) => value,
+        .None => 0,
+    }
+    assert stopped == SEARCH_OVER_BUDGET
+}
+
+test "invalid metadata fails closed and foreign spans never need to be read" {
+    let rows = Vec.filled<BoardRow>(8, BoardRow { widget: 99 })
+    let bytes = Vec.filled<u8>(512, 88)
+    let items = [BoardEntry { kind: 4, index: 88, space: 2, end: 1 }, BoardEntry { kind: 4, index: 55, space: 1, end: 2 }]
+    let fields = [SearchField { start: 4294967295, size: 99 }, SearchField { size: 3, field: 77 }]
+    let source = std.bytes.of_str("rio")
+    assert filtered_search("tipo:fav rio", items, fields, source, mut rows, mut bytes) == 0
+    fields[1].field = SEARCH_BODY
+    assert filtered_search("tipo:fav rio", items, fields, source, mut rows, mut bytes) == 0
+    fields[1] = SearchField { size: 3, host: 2 }
+    assert filtered_search("site:io", items, fields, source, mut rows, mut bytes) == 0
+    fields[1] = SearchField { size: 3, lower: 4294967295 }
+    assert filtered_search("rio", items, fields, source, mut rows, mut bytes) == 0
+    assert filtered_search("rio", items, [], source, mut rows, mut bytes) == 0
+    assert rows[0].widget == 99 && bytes[0] == 88
+    fields[1] = SearchField { size: 3, field: SEARCH_TITLE }
+    assert filtered_search("tipo:fav rio", items, fields, source, mut rows, mut bytes) == 2
+    assert rows[1].action == 55
+}
+
+test "the filter disclosure leaves the editor first and the collection outside the disclosure" {
+    let rows = Vec.filled<BoardRow>(12, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(2048, 0)
+    for panel in [4u32, 9] {
+        let head = board(BoardState { panel, space: 1 }, [], [], [], [], mut rows, mut bytes)
+        assert rows[0].widget == 7 && rows[0].action == 5
+        assert rows[1].widget == 14 && read_label(bytes, rows[1].label) == "Como filtrar"
+        let paragraphs: u32 = if panel == 9 { 4 } else { 2 }
+        assert rows[1].action == paragraphs
+        let end = 2 + rows[1].action.to_u64()
+        assert head.rows.to_u64() == end + 1 && rows[end].widget == 12 && rows[end].action == panel
+    }
+}
+
+test "quoted text keeps a colon and a leading minus literally" {
+    let state = Session { panel: 4, space: 1 }
+    let source = std.bytes.Bytes.new()
+    let fields = search_fields(["tipo:nota -rascunho", "tipo:nota"], mut source)
+    let items = [BoardEntry { kind: 4, space: 1, index: 42, end: 1 }, BoardEntry { kind: 4, space: 1, index: 43, end: 2 }]
+    let rows = Vec.filled<BoardRow>(6, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(512, 0)
+    let query = std.bytes.of_str("\"tipo:nota -rascunho\"")
+    assert board_search(state, query, items, fields, source, mut rows, mut bytes).rows == 1
+    assert rows[0].action == 42
+}
+
+test "packed fields exclude cached URL text from title searches and select the Unicode alternate" {
+    let rows = Vec.filled<BoardRow>(6, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(512, 0)
+    let items = [BoardEntry { kind: 4, index: 11, space: 1, end: 1 }]
+    let source = std.bytes.of_str("Ααrio.invalid")
+    let fields = [SearchField { size: 2, lower: 2, host: 11 }]
+    assert filtered_search("titulo:α site:rio.invalid", items, fields, source, mut rows, mut bytes) == 1
+    assert filtered_search("α site:rio.invalid", items, fields, source, mut rows, mut bytes) == 2
+    assert rows[1].action == 11
+    fields[0].field = SEARCH_URL_TITLE
+    assert filtered_search("titulo:α site:rio.invalid", items, fields, source, mut rows, mut bytes) == 2
+    fields[0].lower = 1
+    assert filtered_search("α", items, fields, source, mut rows, mut bytes) == 0
+}

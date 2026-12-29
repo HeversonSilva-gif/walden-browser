@@ -1,25 +1,87 @@
 //! Sole FFI boundary. Commands, selection, workspace state and PiP budget live in Blood.
 use url::Url;
+pub(crate) mod board;
+pub(crate) mod document;
+pub(crate) mod domain;
+pub(crate) mod journal;
+pub(crate) mod leaving;
+pub(crate) mod library;
+pub(crate) mod locate;
+pub(crate) mod review;
+pub(crate) mod suspension;
+pub(crate) mod tiles;
+pub(crate) mod timing;
+pub(crate) mod updates;
+pub(crate) mod visual;
 
 #[allow(non_camel_case_types, dead_code)]
 mod ffi {
     include!(concat!(env!("OUT_DIR"), "/blood.rs"));
 }
 pub type Tab = ffi::walden_Tab;
+pub(crate) type RestoreSet = ffi::walden_RestoreSet;
 pub type Session = ffi::walden_Session;
-pub type Layout = ffi::walden_Layout;
+pub(crate) type Effects = ffi::walden_DomainEffects;
 pub type Id = u32;
+pub(crate) use ffi::walden_LocalEvent as LocalEvent;
+pub type Machine = ffi::walden_Machine;
+pub type ProcessSample = ffi::walden_ProcessSample;
+
+pub use ffi::{walden_MeterChange as Trend, walden_MeterPoint as Point};
+
+pub fn usage(
+    current: &[ProcessSample],
+    old: &[ProcessSample],
+    now: &Machine,
+    before: &Machine,
+    elapsed: std::time::Duration,
+    partial: bool,
+    history: &mut [Point],
+) -> (ffi::walden_Usage, Trend) {
+    let mut trend = Trend::default();
+    // SAFETY: read-only samples, separate writable history and trend.
+    // Counts are in elements. No reference is retained by Blood.
+    let instant = checked(unsafe {
+        ffi::walden_measure_v3(
+            current.as_ptr(),
+            current.len(),
+            old.as_ptr(),
+            old.len(),
+            now,
+            before,
+            elapsed.as_nanos().try_into().unwrap_or(u64::MAX),
+            partial.into(),
+            history.as_mut_ptr(),
+            history.len(),
+            &mut trend,
+        )
+    });
+    (instant, trend)
+}
 
 pub const SPACES: [&str; 3] = ["Pessoal", "Trabalho", "Estudos"];
 
-pub fn frame_period(count: u32, floating: bool, focused: bool) -> std::time::Duration {
-    // SAFETY: the scheduler only accepts and returns plain integers.
-    let ms = checked(unsafe { ffi::walden_frame_period(count, floating.into(), focused.into()) });
-    std::time::Duration::from_millis(ms.into())
+pub use ffi::{
+    walden_Bounds as Bounds, walden_PendingFrame as PendingFrame, walden_Surface as Surface,
+};
+
+pub fn pip_position(work: Bounds, size: (u32, u32), index: u32, peers: &[Bounds]) -> (i32, i32) {
+    // SAFETY: the native windows are represented only by their physical bounds.
+    let point = checked(unsafe {
+        ffi::walden_pip_origin_v1(&work, size.0, size.1, index, peers.as_ptr(), peers.len())
+    });
+    (point.left, point.top)
 }
 
 #[repr(u32)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Blood opens some panel IDs directly. Their discriminants are shared with the host."
+    )
+)]
 pub enum Panel {
     None = 0,
     Notes,
@@ -32,69 +94,98 @@ pub enum Panel {
     Resources,
     Search,
     Updates,
+    InPage = 13,
 }
 
-pub fn update_delay(now: u64, last: u64) -> u64 {
-    // SAFETY: no pointers or persistent state cross the DLL boundary.
-    checked(unsafe { ffi::walden_update_delay(now, last) })
-}
-
-pub fn should_draw(active: bool, main_hidden: bool, floating: bool, video_hidden: bool) -> bool {
-    // SAFETY: these flags and the result are scalar integers.
-    checked(unsafe {
-        ffi::walden_should_draw(
-            active.into(),
-            main_hidden.into(),
-            floating.into(),
-            video_hidden.into(),
+pub fn prompt(name: &str, question: &str, excerpt: &str) -> Result<Vec<u8>, &'static str> {
+    // Each control character may require a six-byte JSON escape and its
+    // backslash is escaped once more inside the outer message.
+    let size = question.len().saturating_add(excerpt.len()).min(18_000);
+    let mut bytes = vec![0; size * 7 + 1024];
+    // SAFETY: borrowed UTF-8 inputs and a disjoint, initialized output buffer.
+    let n = checked(unsafe {
+        ffi::walden_local_request(
+            name.as_ptr(),
+            name.len(),
+            question.as_ptr(),
+            question.len(),
+            excerpt.as_ptr(),
+            excerpt.len(),
+            bytes.as_mut_ptr(),
+            bytes.len(),
         )
-    }) == 1
+    });
+    match n {
+        0 => Err("Informe o modelo local e uma pergunta."),
+        1 => Err("Reduza a pergunta ou o trecho selecionado."),
+        2 => Err("A pergunta não coube no pedido local."),
+        n if n <= bytes.len() as u64 => {
+            bytes.truncate(n as usize);
+            Ok(bytes)
+        }
+        _ => Err("Não foi possível preparar o pedido local."),
+    }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub enum Action {
-    New,
-    Close(Id),
-    Select(Id),
-    Space(u32),
-    Cycle(bool),
-    Expand(bool),
-    Panel(Panel),
-    Focus,
-    Present,
-    Detach(Id),
-    Return(Id),
-    Sleep(Id),
-    Grant(Id),
-    Consume(Id),
-    Revoke(Id),
+// Session operations share their IDs with keyboard and panel routes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Action(pub u32, pub Id);
+
+pub mod op {
+    pub const NEW: u32 = 1;
+    pub const CLOSE: u32 = 2;
+    pub const SELECT: u32 = 3;
+    pub const SPACE: u32 = 4;
+    pub const EXPAND: u32 = 6;
+    pub const PANEL: u32 = 7;
+    pub const PRESENT: u32 = 9;
+    pub const DETACH: u32 = 10;
+    pub const RETURN: u32 = 11;
+    pub const SLEEP: u32 = 12;
+    pub const CONSUME: u32 = 14;
+    pub const REVOKE: u32 = 15;
+    pub const RECOVER: u32 = 16;
+    pub const FORGET: u32 = 17;
+    pub const BOOKMARK: u32 = 19;
+    pub const VIDEO: u32 = 20;
+    pub const SAVE_NOTE: u32 = 29;
+    pub const ZOOM: u32 = 31;
+    pub const UPDATE: u32 = 35;
+    pub const RESTART: u32 = 37;
+    pub const READ: u32 = 38;
+    pub const STOP: u32 = 39;
+    pub const ASK: u32 = 40;
+    pub const SHIELD: u32 = 41;
+    pub const SAVE_SESSION: u32 = 42;
+    pub const REMOVE_NOTE: u32 = 106;
+    pub const REMOVE_SESSION: u32 = 107;
+    pub const AUTOMATIC: u32 = 108;
 }
 
 impl Action {
-    fn command(self) -> (u32, u32) {
-        match self {
-            Self::New => (1, 0),
-            Self::Close(id) => (2, id),
-            Self::Select(id) => (3, id),
-            Self::Space(n) => (4, n),
-            Self::Cycle(back) => (5, back.into()),
-            Self::Expand(yes) => (6, yes.into()),
-            Self::Panel(which) => (7, which as u32),
-            Self::Focus => (8, 0),
-            Self::Present => (9, 0),
-            Self::Detach(id) => (10, id),
-            Self::Return(id) => (11, id),
-            Self::Sleep(id) => (12, id),
-            Self::Grant(id) => (13, id),
-            Self::Consume(id) => (14, id),
-            Self::Revoke(id) => (15, id),
-        }
+    pub fn panel(kind: Panel) -> Self {
+        Self(op::PANEL, kind as u32)
     }
 }
 
 pub struct Model {
     pub session: Session,
+    pub chat: ffi::walden_Conversation,
+    pub recent: [ffi::walden_ClosedTab; 24],
+    sheets: [ffi::walden_NoteSheet; 3],
+    pub(crate) restore_review: Option<review::Review>,
     pub tabs: Vec<Tab>,
+    membership: u64,
+    reviews: Vec<ffi::walden_SleepReview>,
+    pub batch: ffi::walden_Sweep,
+    pub leaving: ffi::walden_Leave,
+    pub journal: journal::State,
+    pub(crate) journal_dirty: bool,
+    pub find: locate::Find,
+    pub timing: timing::Timing,
+    pub candidates: Vec<ffi::walden_Candidate>,
+    pub players: Vec<ffi::walden_PendingPlayer>,
+    epoch: std::time::Instant,
 }
 
 fn checked<T>(value: T) -> T {
@@ -105,6 +196,84 @@ fn checked<T>(value: T) -> T {
 }
 
 impl Model {
+    pub fn place(&self, main_hidden: bool, content: Bounds, surfaces: &mut [Surface]) -> u32 {
+        // SAFETY: the host owns every row in this non-aliasing batch.
+        checked(unsafe {
+            ffi::walden_place_surfaces_v2(
+                &self.session,
+                main_hidden.into(),
+                &content,
+                surfaces.as_mut_ptr(),
+                surfaces.len(),
+            )
+        })
+    }
+
+    pub(crate) fn assist(&mut self, mut event: LocalEvent) -> ffi::walden_LocalEffects {
+        event.now_ns = self.epoch.elapsed().as_nanos() as u64;
+        // SAFETY: the session, tab slice and local conversation are disjoint.
+        // The event is a value snapshot with no borrowed text or handles.
+        checked(unsafe {
+            ffi::walden_assist_v3(
+                &mut self.session,
+                self.tabs.as_mut_ptr(),
+                self.tabs.len(),
+                &mut self.chat,
+                &event,
+            )
+        })
+    }
+
+    pub fn deadline(
+        &mut self,
+        now: std::time::Instant,
+        ui: Option<std::time::Instant>,
+        update: Option<std::time::Instant>,
+        saving: Option<(std::time::Instant, u32)>,
+        frames: &mut [PendingFrame],
+    ) -> ffi::walden_WakePlan {
+        let delay = |at: Option<std::time::Instant>| {
+            at.and_then(|t| t.saturating_duration_since(now).as_nanos().try_into().ok())
+                .unwrap_or(u64::MAX)
+        };
+        let clock = ffi::walden_Deadlines {
+            ui_ns: delay(ui),
+            measuring: self.timing.active.is_some().into(),
+            changed: std::mem::take(&mut self.journal_dirty).into(),
+            locate_ns: self.find.state.until_ns,
+            update_ns: delay(update),
+            save_age_ns: saving.map_or(u64::MAX, |(start, _)| {
+                now.saturating_duration_since(start).as_nanos() as u64
+            }),
+            save_space: saving.map_or(0, |(_, space)| space),
+            now_ns: now.saturating_duration_since(self.epoch).as_nanos() as u64,
+        };
+        // SAFETY: the mutable pending queue is distinct from the tab snapshot.
+        let plan = checked(unsafe {
+            ffi::walden_deadline_v14(
+                &self.session,
+                self.tabs.as_ptr(),
+                self.tabs.len(),
+                &clock,
+                frames.as_mut_ptr(),
+                frames.len(),
+                self.reviews.as_mut_ptr(),
+                self.reviews.len(),
+                &mut self.chat,
+                self.players.as_mut_ptr(),
+                self.players.len(),
+                &mut self.batch,
+                &self.leaving,
+                &mut self.journal,
+            )
+        });
+        if self.batch.phase == 0 {
+            self.candidates.clear();
+        }
+        self.reviews.retain(|hold| hold.id != 0);
+        plan
+    }
+
     pub fn new(expanded: bool) -> Self {
         let mut model = Self {
             session: Session {
@@ -113,8 +282,23 @@ impl Model {
                 ..Default::default()
             },
             tabs: Vec::new(),
+            membership: 0,
+            restore_review: None,
+            epoch: std::time::Instant::now(),
+            chat: Default::default(),
+            recent: Default::default(),
+            sheets: Default::default(),
+            reviews: Vec::new(),
+            batch: Default::default(),
+            leaving: Default::default(),
+            journal: Default::default(),
+            journal_dirty: false,
+            find: Default::default(),
+            timing: Default::default(),
+            candidates: Vec::new(),
+            players: Vec::new(),
         };
-        assert!(model.apply(Action::New));
+        assert!(model.apply(Action(op::NEW, 0)));
         model
     }
     pub fn active(&self) -> Id {
@@ -131,54 +315,100 @@ impl Model {
     pub fn show(&self, panel: Panel) -> bool {
         self.session.panel == panel as u32
     }
-    pub fn restore(&mut self, count: usize, selected: usize) -> Option<Vec<Id>> {
+    pub(crate) fn restore(
+        &mut self,
+        batch: RestoreSet,
+        owners: impl ExactSizeIterator<Item = u32>,
+    ) -> Option<std::ops::RangeInclusive<Id>> {
         let start = self.tabs.len();
-        self.tabs.resize(start.checked_add(count)?, Tab::default());
-        // SAFETY: the DLL receives an exclusive session and initialized slots
-        // including the tail it fills. Blood checks all indices before writing.
+        let previous = self.session.last_id;
+        self.tabs.try_reserve(owners.len()).ok()?;
+        self.tabs.extend(owners.map(|space| Tab {
+            space,
+            ..Default::default()
+        }));
+        // SAFETY: the initialized tail belongs only to this call. The
+        // library verifies every owner and rejects before its first write.
         let ok = checked(unsafe {
-            ffi::walden_restore(
+            ffi::walden_restore_v5(
                 &mut self.session,
                 self.tabs.as_mut_ptr(),
                 self.tabs.len(),
                 start as u64,
-                selected as u64,
+                &batch,
             )
         }) == 1;
         if !ok {
             self.tabs.truncate(start);
             return None;
         }
-        Some(self.tabs[start..].iter().map(|t| t.id).collect())
+        self.restore_review = None;
+        self.stop_scan();
+        self.reviews.clear();
+        // The ABI issues consecutive IDs even when pinned rows were inserted earlier.
+        self.journal_dirty = true;
+        Some(previous + 1..=self.session.last_id)
     }
     pub fn apply(&mut self, action: Action) -> bool {
-        let (command, arg) = action.command();
-        if matches!(action, Action::New | Action::Space(_)) {
+        self.dispatch(
+            action,
+            domain::ActionFacts {
+                model_only: 1,
+                ..Default::default()
+            },
+        )
+        .accepted
+            == 1
+    }
+
+    pub fn dispatch(&mut self, action: Action, mut facts: domain::ActionFacts) -> Effects {
+        let Action(command, arg) = action;
+        (facts.command, facts.arg) = (command, arg);
+        facts.find_owner = self.find.state.owner;
+        let reserve = matches!(command, op::NEW | op::SPACE | op::RECOVER);
+        if reserve {
             self.tabs.push(Tab::default());
         }
-        // SAFETY: bindings were generated from this DLL's header. The two mutable
-        // regions are disjoint, exclusively borrowed and only used during the call.
-        let ok = checked(unsafe {
-            ffi::walden_step(
+        // SAFETY: session, tabs, recovery, review and player records
+        // are disjoint. The call borrows the input only until it returns.
+        let effects = checked(unsafe {
+            ffi::walden_dispatch_v9(
                 &mut self.session,
                 self.tabs.as_mut_ptr(),
                 self.tabs.len(),
-                command,
-                arg,
+                self.recent.as_mut_ptr(),
+                self.recent.len(),
+                self.reviews.as_mut_ptr(),
+                self.reviews.len(),
+                self.players.as_mut_ptr(),
+                self.players.len(),
+                &facts,
             )
-        }) == 1;
-        self.tabs.retain(|tab| tab.id != 0);
+        });
+        if reserve || command == op::CLOSE {
+            self.tabs.retain(|tab| tab.id != 0);
+        }
+        self.membership = self.membership.wrapping_add(u64::from(effects.reindex));
+        if effects.clear_restore != 0 {
+            self.restore_review = None;
+        }
+        if effects.clear_reviews != 0 {
+            self.reviews.clear();
+        } else if effects.retired != 0 {
+            self.reviews.retain(|r| r.id != 0);
+        }
+        if effects.stop_scan != 0 && self.batch.phase != 0 {
+            self.stop_scan();
+        }
+        self.journal_dirty |= effects.checkpoint != 0;
         debug_assert!(self.tab(self.active()).is_some());
-        ok
+        effects
     }
-    pub fn slots(&self) -> u32 {
-        // SAFETY: the slice is live, immutable and its length is in Tab units.
-        checked(unsafe { ffi::walden_pip_slots(self.tabs.as_ptr(), self.tabs.len()) })
-    }
-    pub fn layout(&self, width: f32) -> Layout {
-        // SAFETY: session is read-only. Blood returns a plain value.
-        checked(unsafe { ffi::walden_layout(&self.session, width as u32) })
-    }
+}
+
+pub fn clip_range(header: &str, size: usize) -> ffi::walden_ClipRange {
+    // SAFETY: no part of this borrowed HTTP header is retained by the DLL.
+    checked(unsafe { ffi::walden_clip_range(header.as_ptr(), header.len(), size as u64) })
 }
 
 pub fn web_url(url: &Url) -> bool {
@@ -188,26 +418,27 @@ pub fn web_url(url: &Url) -> bool {
         && url.password().is_none()
 }
 
-pub fn destination(input: &str) -> Option<Url> {
+pub fn destination(input: &str) -> Result<Url, String> {
     let value = input.trim();
-    let lower = value.to_ascii_lowercase();
-    // SAFETY: the buffer belongs to lower for this call.
-    let kind = checked(unsafe { ffi::walden_intent(lower.as_ptr(), lower.len()) });
-    let url = match kind {
-        1 => Url::parse(value).ok()?,
-        2 | 3
-            if lower == "localhost"
-                || lower.starts_with("localhost:")
-                || lower.starts_with("127.0.0.1:")
-                || lower.starts_with("localhost/") =>
-        {
-            Url::parse(&format!("http://{value}")).ok()?
-        }
-        2 => Url::parse(&format!("https://{value}")).ok()?,
-        3 => Url::parse_with_params("https://html.duckduckgo.com/html/", &[("q", value)]).ok()?,
-        _ => return None,
+    // Up to 8192 input bytes plus the scheme, IPv6 brackets and diagnostic.
+    let mut out = [0u8; 8192 + 128];
+    // SAFETY: the borrowed UTF-8 input and initialized output are disjoint.
+    // Neither pointer outlives this call.
+    let plan = checked(unsafe {
+        ffi::walden_intent_v2(value.as_ptr(), value.len(), out.as_mut_ptr(), out.len())
+    });
+    let (target, reason) = out
+        .get(..plan.bytes as usize)
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .and_then(|text| text.split_at_checked(plan.target as usize))
+        .filter(|(_, reason)| !reason.is_empty())
+        .ok_or("Não foi possível validar o endereço.")?;
+    let parsed = match plan.kind {
+        1 | 2 | 4 => Url::parse(target),
+        3 => Url::parse_with_params("https://html.duckduckgo.com/html/", &[("q", value)]),
+        _ => return Err(reason.into()),
     };
-    web_url(&url).then_some(url)
+    parsed.ok().filter(web_url).ok_or_else(|| reason.to_owned())
 }
 
 #[cfg(test)]
@@ -241,34 +472,193 @@ mod tests {
             "data:text/html,hi",
             "https://name:password@example.org",
         ] {
-            assert!(destination(s).is_none(), "{s}");
+            assert!(destination(s).is_err(), "{s}");
         }
     }
+
+    #[test]
+    fn address_parser_preserves_the_authority_and_encodes_the_path() {
+        for (entry, expected) in [
+            (
+                "  bücher.example/um%20café  ",
+                "https://xn--bcher-kva.example/um%20caf%C3%A9",
+            ),
+            (
+                "example.test:8443?a=1#fim",
+                "https://example.test:8443/?a=1#fim",
+            ),
+            (
+                "localhost:3000?um:dois#fim",
+                "http://localhost:3000/?um:dois#fim",
+            ),
+            ("2001:db8::1/p", "https://[2001:db8::1]/p"),
+            ("[::1]:8080#fim", "http://[::1]:8080/#fim"),
+            (
+                "https://host/ação com espaço",
+                "https://host/a%C3%A7%C3%A3o%20com%20espa%C3%A7o",
+            ),
+        ] {
+            assert_eq!(destination(entry).unwrap().as_str(), expected, "{entry}");
+        }
+    }
+
+    #[test]
+    fn address_search_keeps_a_single_query_parameter() {
+        let text = "pão + café & ação=1? #fim 25%";
+        let url = destination(text).unwrap();
+        assert_eq!(url.host_str(), Some("html.duckduckgo.com"));
+        assert_eq!(url.fragment(), None);
+        let mut pairs = url.query_pairs();
+        let (key, value) = pairs.next().unwrap();
+        assert_eq!(key, "q");
+        assert_eq!(value, text);
+        assert!(pairs.next().is_none());
+    }
+
+    #[test]
+    fn address_errors_never_fall_back_to_search_or_echo_the_input() {
+        for (entry, hint) in [
+            ("https://nome:segredo@example.test", "senha"),
+            ("host:65536?valor", "65535"),
+            ("https://host:0", "65535"),
+            ("file:///pasta/rascunho", "arquivos"),
+            ("javascript:1", "http://"),
+            ("999.0.0.1", "IP"),
+            ("[1:2:3]", "IPv6"),
+            ("https://invalido%00.test", "site"),
+        ] {
+            let reason = destination(entry).unwrap_err();
+            assert!(reason.contains(hint) && !reason.contains(entry), "{entry}");
+        }
+        assert!(destination(&"á".repeat(4097)).unwrap_err().contains("8192"));
+    }
+
+    #[test]
+    fn failed_open_keeps_the_active_id_used_by_the_address_guard() {
+        let mut model = Model::new(false);
+        let active = model.active();
+        model.session.last_id = u32::MAX;
+        let effects = model.dispatch(Action(op::NEW, 0), Default::default());
+        assert_eq!(effects.accepted, 0);
+        assert_eq!(model.active(), active);
+        assert_eq!(model.tabs.len(), 1);
+    }
+
+    #[test]
+    fn closing_and_restoring_neighbours_in_every_order_preserves_the_rail() {
+        let orders = [
+            [2, 3, 4],
+            [2, 4, 3],
+            [3, 2, 4],
+            [3, 4, 2],
+            [4, 2, 3],
+            [4, 3, 2],
+        ];
+        for close in orders {
+            for open in orders {
+                let mut m = Model::new(false);
+                for _ in 0..4 {
+                    assert!(m.apply(Action(op::NEW, 0)));
+                }
+                assert!(m.apply(Action(op::SPACE, 2)));
+                let other = m.tabs.pop().unwrap();
+                m.tabs.insert(2, other);
+                assert!(m.apply(Action(op::SPACE, 1)));
+                let mut wanted = vec![1, 2, 3, 4, 5];
+                for id in close {
+                    assert_eq!(
+                        m.dispatch(
+                            Action(op::CLOSE, id),
+                            domain::ActionFacts {
+                                has_link: 1,
+                                ..Default::default()
+                            }
+                        )
+                        .remember,
+                        id
+                    );
+                }
+                for id in open {
+                    assert!(m.apply(Action::panel(Panel::Sessions)));
+                    assert_eq!(
+                        m.dispatch(Action(op::RECOVER, id), Default::default())
+                            .restored,
+                        id
+                    );
+                    wanted[id as usize - 1] = m.active();
+                }
+                assert_eq!(
+                    m.current().map(|t| t.id).collect::<Vec<_>>(),
+                    wanted,
+                    "{close:?} {open:?}"
+                );
+                assert_eq!(m.tab(other.id).unwrap().selected, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn session_v3_layout_and_suspend_actions_match_the_dll() {
+        assert_eq!(size_of::<Tab>(), 7 * size_of::<u32>());
+        assert_eq!(size_of::<Session>(), 8 * size_of::<u32>());
+        let mut model = Model::new(false);
+        assert!(model.apply(Action(op::NEW, 0)));
+        assert_eq!(model.tab(1).unwrap().suspendable, 1);
+        assert_eq!(model.tab(2).unwrap().suspendable, 0);
+        assert!(model.apply(Action(op::SLEEP, 1)));
+        assert!(!model.apply(Action(op::SLEEP, 1)));
+        assert_eq!(model.tab(1).unwrap().suspendable, 0);
+        assert!(model.apply(Action(op::SELECT, 1)));
+        assert_eq!(model.tab(2).unwrap().suspendable, 1);
+    }
+
     #[test]
     fn repeated_window_operations_cross_the_real_abi() {
         let mut m = Model::new(false);
-        assert_eq!(m.layout(1280.).rail, 44);
+        let mut view = visual::View::default();
+        view.update(
+            &m,
+            visual::Input {
+                width: 1280.,
+                height: 810.,
+                ..Default::default()
+            },
+            0,
+            |tab| visual::TabInput {
+                id: tab.id,
+                ..Default::default()
+            },
+        );
+        assert_eq!(view.plan.shell.rail, 44);
         for id in 1..=25 {
-            assert!(m.apply(Action::Detach(id)));
-            assert!(m.apply(Action::New));
+            assert!(m.apply(Action(op::DETACH, id)));
+            assert!(m.apply(Action(op::NEW, 0)));
         }
-        assert_eq!(m.slots(), 0);
-        assert!(!m.apply(Action::Detach(26)));
-        assert!(m.apply(Action::Close(24)));
-        assert!(m.apply(Action::Detach(26)));
-        assert!(!m.apply(Action::Sleep(2)));
-        assert!(m.apply(Action::Space(2)));
-        assert!(m.apply(Action::Space(1)));
+        assert_eq!(m.tabs.iter().filter(|t| t.floating == 1).count(), 25);
+        assert!(!m.apply(Action(op::DETACH, 26)));
+        assert!(m.apply(Action(op::CLOSE, 24)));
+        assert!(m.apply(Action(op::DETACH, 26)));
+        assert!(!m.apply(Action(op::SLEEP, 2)));
+        assert!(m.apply(Action(op::SPACE, 2)));
+        assert!(m.apply(Action(op::SPACE, 1)));
         assert_eq!(m.active(), 26);
     }
     #[test]
     fn blood_restores_a_batch_in_the_current_space() {
         let mut m = Model::new(false);
-        m.apply(Action::Space(3));
-        assert!(m.restore(2, 2).is_none());
+        m.apply(Action(op::SPACE, 3));
+        let mut batch = RestoreSet {
+            space: 3,
+            selected: 2,
+            pinned: 0,
+        };
+        assert!(m.restore(batch, [3, 3].into_iter()).is_none());
         assert_eq!(m.tabs.len(), 2);
-        let ids = m.restore(3, 1).unwrap();
-        assert_eq!(ids, [3, 4, 5]);
+        batch.selected = 1;
+        assert!(m.restore(batch, [3, 3, 2].into_iter()).is_none());
+        assert_eq!(m.tabs.len(), 2);
+        let ids = m.restore(batch, [3, 3, 3].into_iter()).unwrap();
+        assert!(ids.eq([3, 4, 5]));
         assert_eq!(m.active(), 4);
         assert_eq!(m.tab(5).unwrap().space, 3);
         assert_eq!(m.tab(3).unwrap().sleeping, 1);

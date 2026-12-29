@@ -1,0 +1,116 @@
+namespace walden
+
+test "pinning, moving and unpinning keep the local prefix and selection across spaces" {
+    let state = Session { active: 3, last_id: 5 }
+    let tabs = [
+        Tab { id: 1, space: 1 }, Tab { id: 5, space: 2, selected: 1 },
+        Tab { id: 2, space: 1 }, Tab { id: 3, space: 1, selected: 1 },
+        Tab { id: 4, space: 1, sleeping: 1 }
+    ]
+    let recent = [ClosedTab {}]
+    let pin = DomainAction { command: TAB_PIN, arg: 3, first: 2, visible: 1 }
+    let pinned = dispatch(mut state, mut tabs, mut recent, pin)
+    assert pinned.accepted == 1 && pinned.reveal == 1 && pinned.switched == 0
+    assert tabs[0].id == 3 && tabs[0].pinned == 1 && tabs[0].selected == 1
+    assert tabs[1].id == 5 && tabs[2].id == 1 && tabs[3].id == 2
+    pin.arg = 2
+    assert dispatch(mut state, mut tabs, mut recent, pin).accepted == 1
+    assert tabs[2].id == 2 && tabs[2].suspendable == 0 && tabs[2].pinned == 1
+    assert step(mut state, mut tabs, 2, 2) == 0 && step(mut state, mut tabs, 12, 2) == 0
+    let shift = DomainAction { command: TAB_LATER, arg: 2 }
+    assert dispatch(mut state, mut tabs, mut recent, shift).accepted == 0
+    shift.arg = 3
+    assert dispatch(mut state, mut tabs, mut recent, shift).accepted == 1
+    assert tabs[0].id == 2 && tabs[2].id == 3
+    assert dispatch(mut state, mut tabs, mut recent, pin).accepted == 1
+    assert tabs[2].id == 2 && tabs[2].pinned == 0 && tabs[2].suspendable == 1
+    assert tabs[0].id == 3 && tabs[0].selected == 1 && tabs[1].id == 5 && state.active == 3
+    pin.arg = 4
+    assert dispatch(mut state, mut tabs, mut recent, pin).accepted == 0
+    pin.arg = 5
+    assert dispatch(mut state, mut tabs, mut recent, pin).accepted == 0
+    state.presentation = 1
+    pin.arg = 3
+    assert dispatch(mut state, mut tabs, mut recent, pin).accepted == 0 && tabs[0].pinned == 1
+}
+
+test "a transferred tab crosses precisely those rows needed to fit the new group" {
+    let state = Session { active: 8, last_id: 9 }
+    let tabs = [
+        Tab { id: 1, space: 1 }, Tab { id: 2, space: 2, pinned: 1, selected: 1 },
+        Tab { id: 9, space: 3, selected: 1 }, Tab { id: 3, space: 2 },
+        Tab { id: 8, space: 1, selected: 1 }
+    ]
+    let recent = [ClosedTab {}]
+    let action = DomainAction { command: TO_WORK, arg: 1 }
+    assert dispatch(mut state, mut tabs, mut recent, action).accepted == 1
+    assert tabs[0].id == 2 && tabs[1].id == 1 && tabs[2].id == 9 && tabs[3].id == 3
+    let pin = DomainAction { command: TAB_PIN, arg: 8 }
+    assert dispatch(mut state, mut tabs, mut recent, pin).accepted == 1
+    action.arg = 8
+    assert dispatch(mut state, mut tabs, mut recent, action).switched == 1
+    assert state.active == 8 && state.space == 2 && tabs[0].selected == 0
+    assert tabs[1].id == 8 && tabs[1].pinned == 1 && tabs[1].selected == 1
+    assert tabs[2].id == 9 && tabs[3].id == 1 && tabs[4].id == 3
+}
+
+test "a reopened tab may not slip in front of a newly pinned neighbour" {
+    let state = Session { active: 3, last_id: 3 }
+    let tabs = [Tab { id: 2, space: 1, pinned: 1 }, Tab { id: 3, space: 1, selected: 1 }, Tab { id: 0, space: 0 }]
+    let recent = [ClosedTab { id: 1, space: 1, right: 2 }]
+    let ask = DomainAction { command: REOPEN_TAB, arg: 0 }
+    assert dispatch(mut state, mut tabs, mut recent, ask).accepted == 1
+    assert tabs[0].id == 2 && tabs[0].pinned == 1 && tabs[1].id == 4 && tabs[2].id == 3
+    assert state.active == 4 && tabs[1].pinned == 0 && recent[0].id == 0
+}
+
+test "pinned pages cannot be closed by a stale command or a delayed inspection" {
+    let state = Session { active: 1 }
+    let hold = Leave {}
+    let item = [LeavePage { id: 1, generation: 1, ready: 1, pinned: 1 }]
+    let request = InspectEvent { kind: LEAVE_CLOSE, id: 1, next: 2 }
+    let refused = leave(mut state, mut hold, item, item, request)
+    assert refused.protected_tab == 1 && refused.run == 0 && hold.verb == 0
+    let old = [LeavePage { id: 1, generation: 1, ready: 1 }]
+    assert leave(mut state, mut hold, old, old, request).probe == 1
+    let done = InspectEvent { kind: LEAVE_REPLY, id: 1, generation: 1, ticket: 2 }
+    assert leave(mut state, mut hold, old, item, done).cancelled == 1
+    assert hold.verb == 0
+}
+
+test "saved pins stay ahead of existing pages and the selected id follows its saved ordinal" {
+    let state = Session { active: 4, last_id: 4 }
+    let tabs = [
+        Tab { id: 1, space: 1, pinned: 1 }, Tab { id: 2, space: 1 },
+        Tab { id: 3, space: 2, selected: 1 }, Tab { id: 4, space: 1, selected: 1 },
+        Tab { id: 0, space: 0 }, Tab { id: 0, space: 0 }, Tab { id: 0, space: 0 }
+    ]
+    for i in 4..7 { tabs[i].space = 1 }
+    assert restore(mut state, mut tabs, 4, RestoreSet { space: 1, selected: 1, pinned: 4 }) == 0
+    assert state.last_id == 4 && tabs[1].id == 2
+    assert restore(mut state, mut tabs, 4, RestoreSet { space: 1, selected: 1, pinned: 2 }) == 1
+    assert state.active == 6 && tabs[2].id == 6 && tabs[2].sleeping == 0
+    assert tabs[0].id == 1 && tabs[1].id == 5 && tabs[1].pinned == 1
+    assert tabs[2].pinned == 1 && tabs[3].id == 2 && tabs[4].id == 3 && tabs[4].selected == 1
+    assert tabs[5].id == 4 && tabs[5].selected == 0 && tabs[6].id == 7 && tabs[6].pinned == 0
+    let recent = [ClosedTab {}]
+    assert dispatch(mut state, mut tabs, mut recent, DomainAction { command: TAB_PIN, arg: 5 }).accepted == 1
+    assert tabs[2].id == 5 && tabs[2].sleeping == 1 && tabs[2].pinned == 0
+}
+
+test "review only counts checked pins and rejects a malformed prefix" {
+    let state = Session { active: 1, panel: 5 }
+    let items = Vec.filled<ReviewItem>(5, ReviewItem { space: 1 })
+    let rows = Vec.filled<BoardRow>(20, BoardRow { widget: 0 })
+    let text = Vec.filled<u8>(4096, 0)
+    let event = ReviewEvent { kind: 80, space: 1, selected: 4, pinned: 3 }
+    let first = restore_review(state, event, mut items, mut rows, mut text)
+    assert first.ready == 1 && first.pinned == 3
+    event.kind = 81
+    event.index = 1
+    let subset = restore_review(state, event, mut items, mut rows, mut text)
+    assert subset.ready == 1 && subset.pinned == 2 && subset.count == 4 && subset.selected == 3
+    event.pinned = 6
+    assert restore_review(state, event, mut items, mut rows, mut text).ready == 0
+    assert items[1].marked == 0
+}

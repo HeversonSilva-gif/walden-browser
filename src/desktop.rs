@@ -31,6 +31,31 @@ fn hwnd(window: &Window) -> HWND {
     handle.hwnd.get() as HWND
 }
 
+pub fn work_area(window: &Window) -> Option<Area> {
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: this is our top-level window. Windows writes the work area
+    // into a correctly sized stack record without enumerating other apps.
+    unsafe {
+        let screen = MonitorFromWindow(hwnd(window), MONITOR_DEFAULTTONEAREST);
+        if screen.is_null() || GetMonitorInfoW(screen, &mut info) == 0 {
+            return None;
+        }
+    }
+    let r = info.rcWork;
+    (r.right > r.left && r.bottom > r.top).then(|| Area {
+        x: r.left,
+        y: r.top,
+        w: r.right.abs_diff(r.left),
+        h: r.bottom.abs_diff(r.top),
+    })
+}
+
 pub fn focus(window: &Window) {
     // SAFETY: calls run on the creating thread and the window is borrowed.
     unsafe {
@@ -62,13 +87,7 @@ pub fn attach(child: &Window, parent: &Window) -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
-pub struct Area {
-    pub x: i32,
-    pub y: i32,
-    pub w: u32,
-    pub h: u32,
-}
+pub use crate::model::Bounds as Area;
 impl Area {
     pub fn size(self) -> PhysicalSize<u32> {
         PhysicalSize::new(self.w.max(1), self.h.max(1))
@@ -102,22 +121,10 @@ impl Area {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Menu {
-    Pip = 1,
-    Play,
-    Note,
-    Back,
-    Reload,
-    Mute,
-    Close,
-    Sleep,
-    Copy,
-    Return,
-    Reopen,
-}
-
-pub fn menu(window: &Window, at: PhysicalPosition<f64>, items: &[(Menu, &str)]) -> Option<Menu> {
+pub fn menu(window: &Window, at: PhysicalPosition<f64>, items: &[(u32, String)]) -> Option<u32> {
+    if items.is_empty() {
+        return None;
+    }
     // SAFETY: the OS owns its popup until the modal call returns. Each label
     // is NUL-terminated and copied by AppendMenuW. There is no page-supplied text.
     unsafe {
@@ -127,7 +134,10 @@ pub fn menu(window: &Window, at: PhysicalPosition<f64>, items: &[(Menu, &str)]) 
         }
         for (id, label) in items {
             let text = label.encode_utf16().chain([0]).collect::<Vec<_>>();
-            AppendMenuW(menu, MF_STRING, *id as usize, text.as_ptr());
+            if AppendMenuW(menu, MF_STRING, *id as usize, text.as_ptr()) == 0 {
+                DestroyMenu(menu);
+                return None;
+            }
         }
         let mut pt = POINT {
             x: at.x as i32,

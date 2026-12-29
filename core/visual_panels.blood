@@ -1,0 +1,75 @@
+namespace walden
+
+// Egui knows the remaining width after wrapping and the scrollbar. The plan
+// reserves a right action column without guessing that dynamic width.
+@repr(C) @derive(Copy)
+pub struct VisualColumns {
+    height: f32 = 0.0
+    reserve: f32 = 0.0
+    action: f32 = 0.0
+}
+
+@repr(C) @derive(Copy)
+pub struct VisualPanel {
+    bounds: VisualRect = VisualRect {}
+    close: VisualRect = VisualRect {}
+    body: VisualRect = VisualRect {}
+    item: VisualColumns = VisualColumns {}
+}
+
+// Shared by the frame and fixed-height runs in board documents.
+priv fn panel_columns(panel: u32) -> VisualColumns {
+    match panel {
+        1 => VisualColumns { height: 26.0, reserve: 65.0, action: 25.0 },
+        5 => VisualColumns { height: 38.0, reserve: 31.0, action: 30.0 },
+        8 => VisualColumns { height: 35.0, reserve: 88.0, action: 85.0 },
+        _ => VisualColumns {},
+    }
+}
+
+priv fn visual_panel(state: Session, r: VisualRect) -> VisualPanel {
+    if state.panel == 0 { return VisualPanel {} }
+    VisualPanel {
+        bounds: r, item: panel_columns(state.panel),
+        close: visual_rect(r.x + r.w - 41.0, r.y + 11.0, 30.0, 30.0),
+        body: visual_rect(r.x + 15.0, r.y + 55.0, r.w - 30.0, r.h - 70.0)
+    }
+}
+
+// Slots are one-based. The host moves text and links only after this decision;
+// neither the editor contents nor a borrowed string cross the DLL boundary.
+@repr(C) @derive(Copy)
+pub struct VisualDraft {
+    changed: u32 = 0
+    save: u32 = 0
+    restore: u32 = 0
+    keep_page: u32 = 0
+}
+
+priv fn visual_draft(old: u32, next: u32, written: u32, page_space: u32) -> VisualDraft {
+    if old == next { return VisualDraft {} }
+    let draft = VisualDraft { changed: 1 }
+    if old >= 1 && old <= 3 && written != 0 {
+        draft.save = old
+        draft.keep_page = visual_flag(page_space == old)
+    }
+    if next >= 1 && next <= 3 { draft.restore = next }
+    draft
+}
+
+@repr(C) @derive(Copy)
+pub struct VisualTarget {
+    panel: u32 = 0
+    space: u32 = 0
+    index: u64 = 0
+}
+
+// 0 clear, 1 arm this row, 2 delete. An index alone is ambiguous across
+// panels, and a second click on the close icon is always a cancellation.
+priv fn visual_remove(state: Session, pending: VisualTarget, index: u64, confirm: u32) -> u32 {
+    if state.presentation != 0 || state.focus != 0 || state.space == 0 || state.space > 3 { return 0 }
+    if state.panel != 1 && state.panel != 5 { return 0 }
+    let same = pending.panel == state.panel && pending.space == state.space && pending.index == index
+    if confirm != 0 { return if same { 2 } else { 0 } }
+    visual_flag(!same)
+}

@@ -45,8 +45,8 @@ python -B bench\report.py .tools\ensaio1.jsonl .tools\ensaio2.jsonl --startup-fi
 Para reconstruir apenas o relatório registrado, sem abrir navegadores, use
 
 ```powershell
-python -B bench\report.py resultados\0.2.4\medicoes.jsonl --startup-files resultados\0.2.4\abertura.jsonl --out resultados-locais
-.\bench\grafico.ps1 -Pasta resultados-locais -Versao 0.2.4
+python -B bench\report.py resultados\0.2.5\medicoes.jsonl --startup-files resultados\0.2.5\abertura.jsonl --out resultados-locais
+.\bench\grafico.ps1 -Pasta resultados-locais -Versao 0.2.5
 python -B bench\test_bench.py
 ```
 
@@ -123,3 +123,32 @@ python -B bench\diagnostics.py dist\Walden\Walden.exe .tools\video.jsonl --cases
 O diagnóstico de atividade inclui as chamadas de temporizador relatadas pela página em `ticks_reported`. A página envia o contador a cada cinco chamadas e ao trocar de visibilidade. Os valores são diferenças entre os relatos recebidos em cada intervalo. Em vídeo, a amostra de CPU e memória acompanha a coleta de GPU durante cerca de seis segundos. O registro detalhado do decodificador também tem custo. Use o ensaio principal para comparar navegadores.
 
 No ensaio principal o coletor inclui a árvore completa de arquivos assinados do Walden. Deixa de fora `canal.json`, a pasta de pacotes locais e a trava da instalação. O custo do iniciador e da verificação de integridade faz parte do tempo de abertura. Para evitar consultas ao GitHub no diagnóstico longo, use a cópia do portátil criada em `%TEMP%` pelo ensaio principal.
+
+### Memória das abas em segundo plano
+
+Execute [check_background.py](check_background.py) com a cópia isolada do portátil criada pelo ensaio principal. Substitua `$sessao` pelo nome que usou com `--session`. O teste recusa um portátil com `canal.json` para manter o atualizador fora da medição.
+
+```powershell
+$programa = Join-Path $env:TEMP "$sessao\Walden\Walden.exe"
+python -B bench\check_background.py $programa --seconds 60
+```
+
+A mesma página local é aberta cinco vezes. Cada cópia solicita animações e altera texto com um temporizador. Após sete segundos de estabilização, o coletor lê a RAM privada e a memória comprometida a cada meio segundo. Calcula a diferença entre as medianas das seis primeiras e das seis últimas amostras, dividida pelo intervalo entre os respectivos tempos medianos. `first_mib` e `last_mib` são leituras individuais e podem oscilar mais.
+
+O teste exige uma página visível com animação, quatro ocultas sem animação e temporizadores avançando nas cinco. Ele sinaliza a regressão quando **as duas medidas** crescem acima de 0,65 MiB/s. Esse limite distingue o problema reproduzido nas cinco páginas de teste. Uma taxa menor ainda pode ser importante em sessões longas.
+
+O coletor também mede os identificadores de recursos abertos no Windows, conhecidos como *handles*. Descarta os primeiros 30 segundos e aplica o mesmo cálculo quando restam pelo menos 24 segundos de medições. Mais de quatro identificadores adicionais por segundo sinalizam uma falha. A execução também falha se o grupo não encerrar em sete segundos. O teste aceita de 30 a 600 segundos por rodada. Para avaliar os identificadores, use pelo menos 60 segundos e confira `handles_s` no resultado.
+
+Para verificar a imagem, o teste nativo de suspensão altera uma cor na aba que ficou oculta, confirma que ela não recebeu um desenho nesse intervalo e volta para ela. Depois que a janela volta a desenhar, captura o conteúdo da própria página de teste e confere a cor central em `restored-page.png`. Esta etapa ocorre após as medições de suspensão.
+
+### Requisições concluídas e canceladas
+
+Com a mesma cópia isolada, execute o [teste de requisições](check_requests.py).
+
+```powershell
+python -B bench\check_requests.py $programa
+```
+
+A página local executa quatro etapas de 128 ciclos com `XMLHttpRequest`. Primeiro reutiliza o mesmo objeto. Depois mantém cada objeto com a resposta disponível em JavaScript. Na terceira etapa, cancela cada requisição logo após o envio. Na quarta, reabre o objeto durante um pedido e verifica se recebe apenas o resultado do segundo endereço.
+
+O teste confere os eventos, as respostas guardadas e a saída do grupo. Entre as etapas, compara as medianas de cinco contagens de identificadores do Windows, com 100 ms entre as leituras. O grupo de processos precisa permanecer o mesmo. Mais de 32 identificadores adicionais em uma etapa sinalizam uma regressão. Esse limite deixa margem para oscilações do sistema. O teste não mede a velocidade da rede.

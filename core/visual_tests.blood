@@ -1,0 +1,412 @@
+namespace walden
+
+test "a compact panel leaves the native surface in the same logical points" {
+    let state = Session { expanded: 1, panel: 1 }
+    let input = VisualInput { width: 620.0, height: 754.0 }
+    let plan = visual_plan(state, input)
+    assert plan.content.x == 51.0 && plan.content.y == 48.0
+    assert plan.content.w == 284.0 && plan.content.h == 699.0
+    assert plan.panel.bounds.x == 342.0 && plan.panel.bounds.w == 271.0
+    assert plan.panel.body.x == 357.0 && plan.panel.body.y == 103.0
+    assert plan.panel.close.x == 572.0 && plan.panel.close.y == 59.0
+}
+
+test "home fits narrow windows and keeps the search centred at fractional scales" {
+    let input = VisualInput { width: 620.0, height: 754.0, home: 1 }
+    let compact = visual_plan(Session { expanded: 1, panel: 1 }, input)
+    assert compact.surface == 1
+    assert compact.home.short_hint == 1
+    assert compact.home.key.w == 0.0
+    assert compact.home.font == 14.0
+    assert compact.home.search.h == 46.0
+    assert compact.home.footer.x == 67.0 && compact.home.footer.y == 697.0
+    let large = visual_plan(Session { expanded: 1 }, VisualInput { width: 1220.5, height: 754.25, home: 1 })
+    assert large.content.w == 984.5 && large.content.h == 699.25
+    assert large.home.search.x == 428.25 && large.home.search.w == 586.0
+    assert large.home.input.w == 475.0 && large.home.key.w == 45.0
+    assert large.home.font == 16.0 && large.home.footer.w == 113.0
+    let focus = visual_plan(Session { focus: 1, panel: 8 }, input)
+    assert focus.content.x == 0.0 && focus.content.w == 620.0
+    assert focus.panel.bounds.w == 0.0 && focus.home.footer.w == 0.0
+    assert focus.home.radius == 0
+}
+
+test "home takes priority over detached video, detached video over a failed load" {
+    let state = Session { presentation: 1 }
+    let input = VisualInput { width: 1000.0, height: 650.0, floating: 1, failed: 1 }
+    let pip = visual_plan(state, input)
+    assert pip.surface == 2 && pip.masked == 1
+    assert pip.card.x == 399.0 && pip.card.y == 290.5
+    assert pip.primary.x == 413.0 && pip.primary.y == 361.5 && pip.primary.w == 218.0
+    assert pip.toast.x == 54.0 && pip.toast.w == 620.0
+    input.home = 1
+    let home = visual_plan(state, input)
+    assert home.surface == 1 && home.primary.w == 0.0 && home.toast.w == 552.0
+    input.home = 0
+    input.floating = 0
+    let error = visual_plan(Session {}, input)
+    assert error.surface == 3 && error.masked == 0
+    assert error.primary.x == 432.0 && error.primary.y == 349.5
+    input.failed = 0
+    assert visual_plan(state, input).surface == 0
+}
+
+test "toolbar follows the expanded preference even when the rail is forced narrow" {
+    let state = Session { expanded: 1, panel: 1 }
+    let input = VisualInput { width: 620.0, height: 754.0, back: 1, has_blocks: 1, local_video: 1 }
+    let bar = visual_plan(state, input).toolbar
+    assert bar.toggle.bounds.x == 51.0 && bar.toggle.active == 1
+    assert bar.back.enabled == 1 && bar.next.enabled == 0 && bar.reload.enabled == 1
+    assert bar.notes.active == 1 && bar.shield.active == 0 && bar.badge == 1
+    assert bar.address.x == 186.0 && bar.address.w == 293.0
+    assert bar.input.w == 230.0 && bar.favorite.bounds.x == 448.0
+    assert bar.label == 2 && bar.favorite.enabled == 1
+    input.floating = 1
+    input.forward = 1
+    let detached = visual_plan(state, input).toolbar
+    assert detached.reload.enabled == 0 && detached.back.enabled == 0 && detached.next.enabled == 0
+    input.home = 1
+    let home = visual_plan(state, input).toolbar
+    assert home.label == 1 && home.favorite.enabled == 0
+    state.presentation = 1
+    assert visual_plan(state, input).toolbar.label == 3
+    state.focus = 1
+    assert visual_plan(state, input).toolbar.toggle.enabled == 0
+}
+
+test "automatic focus belongs to one editor and hidden panels cannot claim it" {
+    let state = Session { panel: 1 }
+    let input = VisualInput {
+        width: 1220.0, height: 754.0, home: 1, editor: Editor { target: NOTE_EDITOR }
+    }
+    assert visual_plan(state, input).focus == 3
+    state.panel = 4
+    assert visual_plan(state, input).focus == 0
+    input.editor = Editor { target: SEARCH_EDITOR }
+    assert visual_plan(state, input).focus == 4
+    state.panel = 9
+    assert visual_plan(state, input).focus == 4
+    input.editor = Editor { address: 1, target: ADDRESS_EDITOR }
+    assert visual_plan(state, input).focus == 1
+    input.editor = Editor { target: HOME_EDITOR }
+    state.panel = 0
+    assert visual_plan(state, input).focus == 2
+    input.editor.address = 1
+    assert visual_plan(state, input).focus == 0
+    state.presentation = 1
+    state.panel = 9
+    let hidden = visual_plan(state, input)
+    assert hidden.focus == 0 && hidden.panel.bounds.w == 0.0
+    assert hidden.content.w == 1162.0
+    state.panel = 7
+    assert visual_plan(state, input).panel.bounds.w == 321.0
+    state.panel = 11
+    assert visual_plan(state, input).panel.bounds.w == 0.0
+}
+
+test "rail pages clamp, scroll only over tabs, and leave room for the footer" {
+    let state = Session {}
+    let input = VisualInput { width: 1220.0, height: 754.0, count: 30, first: 99 }
+    let rail = visual_plan(state, input).rail
+    assert rail.wide == 0 && rail.visible == 14 && rail.first == 16
+    assert rail.tabs.x == 5.0 && rail.tabs.y == 50.0 && rail.tabs.w == 34.0
+    assert rail.new_tab.y == 569.0 && rail.sessions.y == 641.0 && rail.profile.y == 713.0
+    assert rail.hot.close.w == 0.0 && rail.hot.hit.w == 34.0
+    input.first = 0
+    input.wheel = -2.0
+    input.pointer_x = 100.0
+    input.pointer_y = 200.0
+    assert visual_plan(state, input).rail.first == 0
+    input.pointer_x = 22.0
+    assert visual_plan(state, input).rail.first == 1
+    input.wheel = 1.0
+    assert visual_plan(state, input).rail.first == 0
+    state.expanded = 1
+    let wide = visual_plan(state, input).rail
+    assert wide.wide == 1 && wide.visible == 12
+    assert wide.tabs.y == 125.0 && wide.tabs.w == 202.0
+    assert wide.idle.hit.w == 202.0 && wide.hot.hit.w == 172.0
+    assert wide.hot.close.x == 182.0 && wide.hot.close.w == 27.0
+    assert wide.hot.label.w == 134.0 && wide.hot.video_label.w == 114.0
+    input.height = 140.0
+    input.first = 28
+    assert visual_plan(state, input).rail.visible == 1
+    input.count = 0
+    let empty = visual_plan(state, input).rail
+    assert empty.first == 0 && empty.visible == 0
+}
+
+test "the grip follows logical points and double-click takes priority over drag" {
+    let compact = VisualNode { kind: 14 }
+    let wide = VisualNode { kind: 14, active: 1 }
+    let drag = VisualGesture { dragging: 1, x: 110.0 }
+    assert visual_event(compact, drag).code == 0
+    let fold = visual_event(wide, drag)
+    assert fold.code == 6 && fold.arg == 0
+    drag.x = 110.25
+    let expand = visual_event(compact, drag)
+    assert expand.code == 6 && expand.arg == 1
+    assert visual_event(wide, drag).code == 0
+    drag.double_click = 1
+    assert visual_event(wide, drag).code == 6 && visual_event(wide, drag).arg == 0
+    assert visual_event(compact, drag).code == 6 && visual_event(compact, drag).arg == 1
+}
+
+test "agent only offers one explicit read, with preview gated by the current panel" {
+    let state = BoardState { active: 8, panel: 2, has_page: 1 }
+    let ask = agent_offer(state)
+    assert ask.selection == 1 && ask.send
+    state.grant = 8
+    assert agent_offer(state).selection == 0
+    state.grant = 0
+    state.has_page = 0
+    assert agent_offer(state).selection == 0
+    state.has_page = 1
+    state.selection = 1
+    state.agent_pending = 1
+    state.answer = 1
+    let preview = agent_offer(state)
+    assert preview.selection == 2 && !preview.send && preview.answer
+    state.presentation = 1
+    let hidden = agent_offer(state)
+    assert hidden.selection == 0 && !hidden.send && !hidden.answer
+    state.presentation = 0
+    state.panel = 1
+    let notes = agent_offer(state)
+    assert notes.selection == 0 && !notes.send && !notes.answer
+}
+
+test "an unavailable or busy updater cannot expose a pending restart" {
+    let state = BoardState { panel: 10, update: UpdateInput { event: 0, ready: 1, confirmed: 1 } }
+    assert update_stage(state) == 0
+    state.update.installed = 1
+    state.update.busy = 1
+    assert update_stage(state) == 1
+    state.update.busy = 0
+    assert update_stage(state) == 4
+    state.update.confirmed = 0
+    assert update_stage(state) == 3
+    state.update.ready = 0
+    state.update.confirmed = 1
+    assert update_stage(state) == 2
+    state.panel = 7
+    state.update.ready = 1
+    assert update_stage(state) == 0
+    state.presentation = 1
+    state.panel = 10
+    assert update_stage(state) == 0
+}
+
+test "a draft follows its own space and never picks up a foreign page" {
+    let active = visual_draft(2, 2, 1, 2)
+    assert active.changed == 0
+    let switch = visual_draft(1, 3, 1, 1)
+    assert switch.changed == 1 && switch.save == 1 && switch.restore == 3 && switch.keep_page == 1
+    let empty = visual_draft(3, 1, 0, 3)
+    assert empty.save == 0 && empty.keep_page == 0 && empty.restore == 1
+    let stale = visual_draft(3, 1, 1, 2)
+    assert stale.save == 3 && stale.keep_page == 0
+    let invalid = visual_draft(0, 4, 1, 0)
+    assert invalid.save == 0 && invalid.restore == 0
+}
+
+test "library rows stay newest first, scoped to the space and bounded by the host buffer" {
+    let state = Session { panel: 1, space: 2 }
+    let spaces: [u32; 5] = [2, 1, 2, 3, 2]
+    let entries = Vec.new<BoardEntry>()
+    for i in 0..spaces.len() {
+        entries.push(BoardEntry { kind: 1, space: spaces[i], index: i.to_u32() })
+    }
+    let rows = Vec.filled<BoardRow>(6, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(512, 0)
+    assert board_items(state, entries, mut rows, mut bytes).rows == 6
+    assert rows[0].action == 4 && rows[2].action == 2 && rows[4].action == 0
+    let limited = Vec.filled<BoardRow>(5, BoardRow { widget: 0 })
+    assert board_items(state, entries, mut limited, mut bytes).rows == 0
+    state.panel = 5
+    assert board_items(state, entries, mut rows, mut bytes).rows == 0
+    state.panel = 1
+    state.presentation = 1
+    assert board_items(state, entries, mut rows, mut bytes).rows == 0
+    state.presentation = 0
+    state.focus = 1
+    assert board_items(state, entries, mut rows, mut bytes).rows == 0
+}
+
+test "confirmation targets an exact record in the same panel and space" {
+    let state = Session { space: 1, panel: 1 }
+    let pending = VisualTarget { panel: 1, space: 1, index: 0 }
+    assert visual_remove(state, VisualTarget {}, 0, 0) == 1
+    assert visual_remove(state, pending, 0, 0) == 0
+    assert visual_remove(state, pending, 0, 1) == 2
+    assert visual_remove(state, pending, 1, 1) == 0
+    assert visual_remove(state, pending, 1, 0) == 1
+    state.panel = 5
+    assert visual_remove(state, pending, 0, 1) == 0
+    state.panel = 1
+    state.space = 2
+    assert visual_remove(state, pending, 0, 1) == 0
+    state.space = 1
+    state.presentation = 1
+    assert visual_remove(state, pending, 0, 1) == 0
+    state.presentation = 0
+    state.panel = 4
+    assert visual_remove(state, VisualTarget {}, 1, 0) == 0
+}
+
+test "each panel reserves its own action column" {
+    let state = Session { panel: 1 }
+    let input = VisualInput { width: 980.0, height: 754.0, home: 1 }
+    let note = visual_plan(state, input).panel
+    assert note.item.height == 26.0 && note.item.action == 25.0 && note.item.reserve == 65.0
+    state.panel = 5
+    let saved = visual_plan(state, input).panel.item
+    assert saved.height == 38.0 && saved.action == 30.0 && saved.reserve == 31.0
+    state.panel = 8
+    let usage = visual_plan(state, input).panel.item
+    assert usage.height == 35.0 && usage.action == 85.0 && usage.reserve == 88.0
+}
+
+test "only a site or a note belonging to this workspace offers a bound control" {
+    let rows = Vec.filled<BoardRow>(48, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(4096, 0)
+    let state = BoardState { panel: 1, space: 1 }
+    for source in [0u32, 1, 2] {
+        state.source_space = source
+        state.has_page = domain_flag(source != 0)
+        let head = board(state, [], [], [], [], mut rows, mut bytes)
+        let bound = false
+        let offer = false
+        for i in 0..head.rows.to_u64() {
+            if rows[i].action == UNLINK_NOTE { bound = true }
+            if rows[i].action == LINK_NOTE { offer = true }
+        }
+        assert bound == (source == 1) && offer == (source != 0)
+    }
+    state.panel = 3
+    for site in [0u32, 1] {
+        state.site = site
+        let head = board(state, [], [], [], [], mut rows, mut bytes)
+        let toggle = false
+        for i in 0..head.rows.to_u64() {
+            if rows[i].action == 41 { toggle = true }
+        }
+        assert toggle == (site == 1)
+    }
+}
+
+test "window breakpoints and very short surfaces stay in logical units" {
+    let session = Session { expanded: 1 }
+    let input = VisualInput { width: 753.75, height: 52.0, home: 1 }
+    let narrow = visual_plan(session, input)
+    assert narrow.shell.rail == 44 && narrow.content.h == 0.0
+    input.width = 754.0
+    assert visual_plan(session, input).shell.rail == 222
+    session.panel = 8
+    input.width = 859.5
+    assert visual_plan(session, input).shell.panel == 278
+    input.width = 860.0
+    assert visual_plan(session, input).shell.panel == 328
+    input.width = 1082.0
+    let wide = visual_plan(session, input)
+    assert wide.shell.rail == 222 && wide.panel.body.h == 0.0
+    input.width = -1.0
+    input.height = 0.0
+    let empty = visual_plan(session, input)
+    assert empty.content.w == 0.0 && empty.content.h == 0.0
+    assert empty.home.input.w == 0.0 && empty.toolbar.address.w == 0.0
+}
+
+test "rail wheel includes margins and gaps but only the row exposes controls" {
+    let state = Session { expanded: 1 }
+    let input = VisualInput { width: 754.0, height: 754.0, count: 30, first: 4, pointer_x: 10.0, pointer_y: 125.0 }
+    let rail = visual_plan(state, input).rail
+    let top = visual_rail_hit(rail, input, 77)
+    assert top.first == 4 && top.hovered == 1 && top.focused == 77
+    input.pointer_y = 159.0
+    assert visual_rail_hit(rail, input, 0).hovered == 1
+    input.pointer_y = 159.5
+    input.wheel = -0.25
+    let gap = visual_rail_hit(rail, input, 0)
+    assert gap.hovered == 0 && gap.first == 5 && gap.first == visual_plan(state, input).rail.first
+    input.pointer_y = 161.0
+    assert visual_rail_hit(rail, input, 0).hovered == 2
+    input.pointer_x = 9.75
+    let margin = visual_rail_hit(rail, input, 0)
+    assert margin.hovered == 0 && margin.first == 5
+    input.pointer_x = 120.0
+    input.pointer_y = 125.0 + rail.stride * rail.visible.to_f32()
+    assert visual_rail_hit(rail, input, 0).hovered == 0
+    input.width = 753.75
+    input.pointer_y = 161.0
+    let compact = visual_plan(state, input).rail
+    let outside = visual_rail_hit(compact, input, 77)
+    assert outside.first == 4 && outside.focused == 0 && outside.hovered == 0
+    input.pointer_x = 22.0
+    input.pointer_y = 50.25
+    let inside = visual_rail_hit(compact, input, 77)
+    assert inside.first == 5 && inside.hovered == 1 && inside.focused == 0
+}
+
+test "wheel stays bounded at either end and cannot revive a hidden rail" {
+    let state = Session {}
+    let input = VisualInput { width: 1220.0, height: 754.0, count: 80,
+                              pointer_x: 20.0, pointer_y: 65.0, wheel: 2.0 }
+    let rail = visual_plan(state, input).rail
+    assert visual_rail_hit(rail, input, 0).first == 0
+    input.first = rail.total - rail.visible
+    input.wheel = -2.0
+    assert visual_rail_hit(rail, input, 0).first == input.first
+    input.first = std.u64.MAX
+    input.wheel = 1.0
+    assert visual_rail_hit(rail, input, 0).first == rail.total - rail.visible
+    state.focus = 1
+    let hidden = visual_rail_hit(visual_plan(state, input).rail, input, 9)
+    assert hidden.hovered == 0 && hidden.first == 0 && hidden.focused == 0
+}
+
+test "the rail reuses physical slots across interleaved workspaces" {
+    let state = Session { active: 1, expanded: 1, last_id: 4 }
+    let tabs = [
+        Tab { id: 1, space: 1, selected: 1 }, Tab { id: 2, space: 2 },
+        Tab { id: 3, space: 1 }, Tab { id: 4, space: 1 }
+    ]
+    let slots = Vec.filled<u64>(4, 0)
+    let input = VisualInput { width: 1220.0, height: 754.0, pointer_x: 12.0, pointer_y: 165.0 }
+    let index = visual_rail_index(state, tabs, mut slots, VisualRail {}, VisualRailIndex {}, mut input, 4)
+    assert index.indexed == 1 && input.count == 3 && slots[0] == 0 && slots[1] == 2 && slots[2] == 3
+    assert input.pointer_x == 0.0 && input.pointer_y == 0.0
+    let rail = visual_plan(state, input).rail
+    input.pointer_x = 12.0
+    input.pointer_y = 165.0
+    state.active = 4
+    tabs[3].floating = 1
+    let same = visual_rail_index(state, tabs, mut slots, rail, index, mut input, 4)
+    assert same.indexed == 0 && same.active == 3 && input.floating == 1
+    assert same.hit.hovered == 2 && same.hit.focused == 4
+    tabs[2].space = 2
+    let moved = visual_rail_index(state, tabs, mut slots, rail, same, mut input, 4)
+    assert moved.indexed == 1 && input.count == 2 && slots[1] == 3
+    let short = Vec.filled<u64>(2, 99)
+    let invalid = visual_rail_index(state, tabs, mut short, rail, moved, mut input, 4)
+    assert invalid.count == 0 && short[0] == 99 && input.count == 2
+}
+
+test "a keyboard jump checks the incoming slots before exposing a different workspace" {
+    let state = Session { active: 1, expanded: 1, last_id: 5 }
+    let tabs = [
+        Tab { id: 1, space: 1 }, Tab { id: 2, space: 2 }, Tab { id: 3, space: 1 },
+        Tab { id: 4, space: 1 }, Tab { id: 5, space: 1 }
+    ]
+    let slots = Vec.filled<u64>(5, 0)
+    let key = VisualInput { width: 1220.0, height: 365.0 }
+    let index = visual_rail_index(state, tabs, mut slots, VisualRail {}, VisualRailIndex {}, mut key, 0)
+    let rail = visual_plan(state, key).rail
+    assert rail.first == 0 && rail.visible == 2 && rail.total == 4
+    tabs[4].space = 2
+    key.first = 2
+    let request = key
+    let moved = visual_rail_index(state, tabs, mut slots, rail, index, mut key, 4)
+    assert moved.indexed == 1 && key.count == 3 && slots[2] == 3
+    assert key.first == 0 && visual_rail_hit(visual_plan(state, key).rail, request, 4).first == 1
+}

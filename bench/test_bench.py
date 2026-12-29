@@ -9,6 +9,7 @@ from unittest import TestCase, main
 from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
+from check_background import activity, growth, handle_growth
 from config import BROWSERS, check_visibility, one_visible_page
 from check_native import enough_memory, player_result, sample_playback, steady_window
 from fixtures import Lab
@@ -21,6 +22,41 @@ from winjob import Job, SessionDisplay, reserves_mib, session_display
 
 
 class ProtocolTests(TestCase):
+    def test_windows_handles_omit_startup_and_need_a_long_enough_recording(self):
+        rows = [{"t": t, "handles": 9000 if t < 30 else 8000 + (t-30)*10}
+                for t in range(60)]
+        self.assertEqual(handle_growth(rows[:40]), {})
+        self.assertEqual(handle_growth(rows)["handles_s"], 10)
+        self.assertTrue(handle_growth(rows)["retaining_handles"])
+        for row in rows[30:]:
+            row["handles"] = 8000
+        self.assertFalse(handle_growth(rows)["retaining_handles"])
+        del rows[-1]["handles"]
+        with self.assertRaises(ValueError):
+            handle_growth(rows)
+
+    def test_background_growth_requires_both_signals_and_ignores_one_spike(self):
+        rows = [{"t": t, "private_ws": 220+t, "private_commit": 500+t} for t in range(31)]
+        self.assertTrue(growth(rows)["growing"])
+        for row in rows:
+            row["private_commit"] = 500
+        rows[-1]["private_commit"] += 300
+        self.assertFalse(growth(rows)["growing"])
+        with self.assertRaises(ValueError):
+            growth(rows[:18])
+
+    def test_background_check_rejects_frozen_tabs_and_unexpected_animation(self):
+        start = {i: {"state": "hidden" if i < 5 else "visible", "frames": 10, "ticks": 5}
+                 for i in range(1, 6)}
+        end = {i: dict(v, ticks=30) for i, v in start.items()}
+        end[5]["frames"] += 60
+        self.assertEqual(activity(start, end)["ticks"], [25]*5)
+        for change in ({"frames": 12}, {"ticks": 5}, {"state": "visible"}):
+            with self.assertRaises(ValueError):
+                activity(start, {**end, 1: {**end[1], **change}})
+        with self.assertRaises(ValueError):
+            activity(start, {**end, 5: {**end[5], "frames": 10}})
+
     def test_memory_diagnostics_never_change_comparison_fields(self):
         import os
         probe = Mock()

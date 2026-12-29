@@ -1,0 +1,76 @@
+namespace walden
+
+// The review reuses the native tab-title row. Only the eligible choices
+// get a toggle, and the final action explicitly says how many tabs it affects.
+priv fn sweep_title(risk: u32) -> str {
+    match risk {
+        1 | 3 | 5 | 7 => "Em edição",
+        2 | 6 => "Em reprodução",
+        4 => "Incorporada",
+        _ => "Sem confirmação",
+    }
+}
+
+priv fn sweep_status(mut doc: Document, tasks: [BoardTask], phase: u32) {
+    let pending: u64 = 0
+    let chosen: u64 = 0
+    let left: u64 = 0
+    let unloaded: u64 = 0
+    for item in tasks {
+        match item.choice {
+            QUEUED => { pending = pending + 1 },
+            INCLUDED => { chosen = chosen + 1 },
+            BLOCKED | OMITTED => { left = left + 1 },
+            RELEASED => { unloaded = unloaded + 1 },
+            _ => (),
+        }
+    }
+    match phase {
+        SCANNING => {
+            caption(mut doc, "Verificando neste espaço · faltam $pending")
+            button(mut doc, SCAN_STOP, "Cancelar verificação")
+        },
+        CHOOSING => {
+            paragraph(mut doc, "Suspender recarrega a página quando você voltar. Salve seu trabalho, pois nem toda edição pode ser detectada.")
+            if chosen == 1 {
+                button(mut doc, SCAN_APPLY, "Suspender 1 aba")
+            } else if chosen > 1 {
+                button(mut doc, SCAN_APPLY, "Suspender $chosen abas")
+            } else {
+                caption(mut doc, "Nenhuma aba selecionada para suspender.")
+            }
+            button(mut doc, SCAN_STOP, "Voltar sem suspender")
+        },
+        CONFIRMING => {
+            caption(mut doc, "Conferindo de novo · faltam $chosen")
+            button(mut doc, SCAN_STOP, "Parar e manter as restantes")
+        },
+        FINISHED => {
+            caption(mut doc, "Suspensas $unloaded · mantidas $left")
+            button(mut doc, SCAN_STOP, "Concluir revisão")
+        },
+        _ => return,
+    }
+    let wait = store_label(mut doc, "Na fila")
+    let keep = store_label(mut doc, "Manter")
+    let include = store_label(mut doc, "Incluir")
+    let planned = store_label(mut doc, "Selecionada")
+    let done = store_label(mut doc, "Suspensa")
+    for item in tasks {
+        if item.choice == 0 { continue }
+        let label = match item.choice {
+            BLOCKED => store_label(mut doc, sweep_title(item.risk)),
+            INCLUDED if phase == CHOOSING => keep,
+            INCLUDED => planned,
+            OMITTED if phase == CHOOSING => include,
+            OMITTED => store_label(mut doc, "Mantida"),
+            RELEASED => done,
+            _ => wait,
+        }
+        let interactive = phase == CHOOSING && (item.choice == INCLUDED || item.choice == OMITTED)
+        doc.rows.push(BoardRow {
+            widget: 15, action: item.tab.id, label, height: panel_columns(RESOURCES).height,
+            style: if interactive { SCAN_TOGGLE } else { 0 }
+        })
+    }
+}

@@ -1,0 +1,125 @@
+namespace walden
+
+// A tool has one geometry and one state for drawing and hit testing.
+@repr(C) @derive(Copy)
+pub struct VisualTool {
+    bounds: VisualRect = VisualRect {}
+    active: u32 = 0
+    enabled: u32 = 0
+}
+
+@repr(C)
+pub struct VisualToolbar {
+    toggle: VisualTool = VisualTool {}
+    back: VisualTool = VisualTool {}
+    next: VisualTool = VisualTool {}
+    reload: VisualTool = VisualTool {}
+    menu: VisualTool = VisualTool {}
+    agent: VisualTool = VisualTool {}
+    notes: VisualTool = VisualTool {}
+    shield: VisualTool = VisualTool {}
+    favorite: VisualTool = VisualTool {}
+    separator: VisualRect = VisualRect {}
+    address: VisualRect = VisualRect {}
+    input: VisualRect = VisualRect {}
+    // 0 URL, 1 new tab, 2 local video, 3 presentation.
+    label: u32 = 0
+    badge: u32 = 0
+    editing: u32 = 0
+}
+
+priv fn visual_tool(x: f32, active: bool, enabled: bool) -> VisualTool {
+    VisualTool {
+        bounds: visual_rect(x, 8.0, 31.0, 32.0),
+        active: visual_flag(active), enabled: visual_flag(enabled)
+    }
+}
+
+priv fn visual_toolbar(state: Session, page: VisualInput, x: f32, end: f32) -> VisualToolbar {
+    let linked = page.floating == 0
+    let address = visual_rect(x + 135.0, 7.0, end - 269.0 - x, 34.0)
+    let label: u32 = if state.presentation != 0 { 3 }
+        else if page.home != 0 { 1 }
+        else if page.local_video != 0 { 2 }
+        else { 0 }
+    VisualToolbar {
+        toggle: visual_tool(x, state.expanded != 0, true),
+        back: visual_tool(x + 37.0, false, linked && page.back != 0),
+        next: visual_tool(x + 68.0, false, linked && page.forward != 0),
+        reload: visual_tool(x + 99.0, false, linked && page.home == 0),
+        menu: visual_tool(end - 31.0, state.panel == 7, true),
+        agent: visual_tool(end - 62.0, state.panel == 2, true),
+        notes: visual_tool(end - 93.0, state.panel == 1, true),
+        shield: visual_tool(end - 129.0, state.panel == 3, true),
+        badge: visual_flag(page.has_blocks != 0),
+        editing: page.editor.address,
+        separator: visual_rect(end - 96.0, 16.0, 1.0, 16.0),
+        address, label,
+        favorite: VisualTool {
+            bounds: visual_rect(address.x + address.w - 31.0, address.y + 2.0, 29.0, 30.0),
+            active: visual_flag(page.favorite != 0), enabled: visual_flag(page.home == 0)
+        },
+        input: visual_rect(address.x + 31.0, address.y + 5.0, address.w - 63.0, 24.0)
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct VisualGesture {
+    // One-based index for a hit on this display list. Named keys use zero:
+    // the kernel resolves them against the original focus owner.
+    node: u64 = 0
+    select: u32 = 0
+    menu: u32 = 0
+    close: u32 = 0
+    dragging: u32 = 0
+    x: f32 = 0.0
+    y: f32 = 0.0
+    double_click: u32 = 0
+    blank: u32 = 0
+    key: VisualKey = VisualKey {}
+}
+
+// Model actions keep the existing step command numbers. Routes 16..24 are
+// local navigation, editor and window commands translated by the Rust host.
+priv fn visual_event(node: VisualNode, event: VisualGesture) -> VisualRoute {
+    let ignore = VisualRoute {}
+    if node.enabled == 0 { return ignore }
+    let key = event.key
+    let tab = node.kind == 13 && node.route.arg != 0
+    // Pointer and assistive close take precedence even if a key arrives in the same pass.
+    if tab && event.close != 0 {
+        return if node.pinned == 0 { VisualRoute { code: 2, arg: node.route.arg } } else { ignore }
+    }
+    let valid = !visual_unavailable(key) && key.repeated == 0
+    if tab {
+        let id = node.route.arg
+        if valid && key.code == 4 && key.shift == 0 && node.pinned == 0 { return VisualRoute { code: 2, arg: id } }
+        if event.menu != 0 || (valid && key.code == 5 && key.shift != 0) {
+            return VisualRoute { code: 24, arg: id }
+        }
+    }
+    if key.code != 0 {
+        if !valid || key.shift != 0 || (key.code != 2 && key.code != 3) { return ignore }
+    }
+    let selected = event.select != 0 || key.code != 0
+    if tab { return if selected { node.route } else { ignore } }
+    if node.kind == 14 {
+        let wide = node.active != 0
+        if event.double_click != 0 { return VisualRoute { code: 6, arg: visual_flag(!wide) } }
+        let expand = event.x > 110.0
+        if event.dragging != 0 && expand != wide {
+            return VisualRoute { code: 6, arg: visual_flag(expand) }
+        }
+        return ignore
+    }
+    if node.kind == 15 || node.kind == 16 {
+        if key.code != 2 { return ignore }
+        if node.kind == 16 && event.blank != 0 { return ignore }
+        if node.kind == 15 && node.active != 0 { return ignore }
+        return node.route
+    }
+    if selected && (node.kind == 10 || node.kind == 11 || node.kind == 12 || node.kind == 17) {
+        return node.route
+    }
+    ignore
+}

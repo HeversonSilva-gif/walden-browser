@@ -1,0 +1,118 @@
+namespace walden
+
+// All samples are collected by the host, which owns Windows handles and
+// enumerates only the current browser and its direct renderer processes.
+@repr(C) @derive(Copy)
+pub struct ProcessSample {
+    pid: u32 = 0
+    created: u64 = 0
+    ticks: u64 = 0
+    resident: u64 = 0
+    committed: u64 = 0
+    handles: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct Machine {
+    capacity: u64 = 0
+    idle: u64 = 0
+    stamp: u64 = 0
+    page_size: u64 = 0
+    physical: u64 = 0
+    available: u64 = 0
+    allocated: u64 = 0
+    limit: u64 = 0
+}
+
+@repr(C)
+pub struct Usage {
+    processes: u32 = 0
+    partial: u32 = 0
+    mib: u64 = 0
+    cpu: f64 = -1.0
+    system: f64 = -1.0
+    committed_mib: u64 = std.u64.MAX
+    handles: u64 = std.u64.MAX
+    stamp: u64 = 0
+    total_mib: u64 = std.u64.MAX
+    available_mib: u64 = std.u64.MAX
+    limit_mib: u64 = std.u64.MAX
+    headroom_mib: u64 = std.u64.MAX
+}
+
+// A missing optional counter invalidates that total, never the other ones.
+priv fn add_counter(total: u64, next: u64) -> u64 {
+    if next == 0 || next > std.u64.MAX - total { return std.u64.MAX }
+    total + next
+}
+
+// CPU is a fraction of elapsed machine time. A reused PID is a new process.
+// An incomplete census must never be compared against a complete one.
+priv fn browser_cpu(current: [ProcessSample], old: [ProcessSample], capacity: u64) -> f64 {
+    if current.len() == 0 || current.len() != old.len() { return -1.0 }
+    let used: u64 = 0
+    for i in 0..current.len() {
+        let row = current[i]
+        let prev = old[i]
+        if row.pid != prev.pid || row.created != prev.created { return -1.0 }
+        if row.ticks < prev.ticks { return -1.0 }
+        let delta = row.ticks - prev.ticks
+        if delta > capacity - used { return -1.0 }
+        used = used + delta
+    }
+    100.0 * used.to_f64() / capacity.to_f64()
+}
+
+priv fn usage(current: [ProcessSample], old: [ProcessSample], now: Machine, before: Machine, elapsed_ns: u64, incomplete: u32) -> Usage {
+    let result = Usage { partial: incomplete }
+    machine_budget(mut result, now)
+    let bytes: u64 = 0
+    let committed: u64 = 0
+    let handles: u64 = 0
+    for row in current {
+        if row.pid == 0 || row.created == 0 { result.partial = 1 }
+        if row.resident == 0 || row.resident > std.u64.MAX - bytes {
+            result.partial = 1
+            continue
+        }
+        bytes = bytes + row.resident
+        committed = add_counter(committed, row.committed)
+        handles = add_counter(handles, row.handles.to_u64())
+        result.processes = result.processes + 1
+    }
+    result.mib = bytes / 1048576
+    if now.capacity == 0 { result.partial = 1 }
+    if result.partial == 0 && result.processes > 0 {
+        if committed != std.u64.MAX { result.committed_mib = committed / 1048576 }
+        result.handles = handles
+    }
+    if before.capacity == 0 || now.capacity <= before.capacity || elapsed_ns > 5000000000 {
+        return result
+    }
+    let available = now.capacity - before.capacity
+    if now.idle >= before.idle {
+        let idle = now.idle - before.idle
+        if idle <= available {
+            result.system = 100.0 * (available - idle).to_f64() / available.to_f64()
+        }
+    }
+    if result.partial == 0 { result.cpu = browser_cpu(current, old, available) }
+    result
+}
+
+test "private memory, stable CPU group, independent system activity" {
+    let a = Machine { capacity: 800, idle: 100 }
+    let b = Machine { capacity: 1000, idle: 230 }
+    let old = [ProcessSample { pid: 1, created: 3, ticks: 50, resident: 900000 },
+               ProcessSample { pid: 2, created: 8, ticks: 70, resident: 500000 }]
+    let group = old
+    group[0].ticks = 75
+    let result = usage(group, old, b, a, 2000000000, 0)
+    assert result.processes == 2 && result.mib == 1
+    assert result.cpu == 12.5 && result.system == 35.0
+    group[1].created = 9
+    assert usage(group, old, b, a, 1, 0).cpu < 0.0
+    group[0].resident = 0
+    let partial = usage(group, old, b, a, 1, 0)
+    assert partial.partial == 1 && partial.system == 35.0 && partial.processes == 1
+}

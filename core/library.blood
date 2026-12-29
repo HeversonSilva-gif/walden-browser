@@ -1,0 +1,146 @@
+namespace walden
+
+// Route numbers are shared with the board. The host owns all strings and
+// compares them exactly before the call. No URLs or note bodies cross the ABI.
+@repr(C)
+pub struct LibraryFacts {
+    kind: u32
+    owner: u32 = 0
+    source: u32 = 0
+    linked: u32 = 0
+    waiting: u32 = 0
+    empty: u32 = 0
+    live: u32 = 0
+    ready: u32 = 0
+    floating: u32 = 0
+    editing: u64 = 0
+    index: u64 = 0
+    serial: u64 = 0
+    count: u64 = 0
+}
+
+priv const LIBRARY_REMOVE: u32 = 1
+priv const LIBRARY_CAPTURE: u32 = 2
+priv const LIBRARY_APPEND: u32 = 3
+
+@repr(C) @derive(Copy)
+pub struct LibraryPlan {
+    accepted: u32 = 0
+    edit: u32 = 0
+    space: u32 = 0
+    id: u32 = 0
+    seek: u32 = 0
+    bytes: u32 = 0
+    save: DomainSave = DomainSave {}
+}
+
+priv fn library_space(space: u32) -> bool {
+    space >= 1 && space <= 3
+}
+
+priv fn restore_scope(state: Session, space: u32) -> bool {
+    library_space(space) && state.space == space && state.focus == 0 && state.presentation == 0
+}
+
+priv fn restore_shape(count: u64, selected: u64, pinned: u64) -> bool {
+    selected < count && pinned <= count
+}
+
+priv fn restore_fits(state: Session, count: u64) -> bool {
+    count != 0 && count <= (4294967295 - state.last_id).to_u64()
+}
+
+// A nonempty reply is a refusal message or the default session label.
+// Fail closed without touching the output when the buffer is too short.
+priv fn library_text(plan: LibraryPlan, message: str, mut out: [u8]) -> LibraryPlan {
+    if message.len() > out.len() { return LibraryPlan {} }
+    for i in 0..message.len() { out[i] = message.byte(i) }
+    let result = plan
+    result.bytes = message.len().to_u32()
+    result
+}
+
+priv fn library_note(state: Session, facts: LibraryFacts, mut out: [u8]) -> LibraryPlan {
+    let denied = LibraryPlan {}
+    if facts.editing != 0 && (facts.owner != state.space || facts.editing > 4294967295) {
+        return denied
+    }
+    if (facts.linked != 0 || facts.source != 0) && !library_space(facts.source) { return denied }
+    let note = domain_note(state, facts.waiting, facts.empty, facts.source)
+    if note.waiting != 0 {
+        return library_text(denied, "Lendo a posição da página. A nota continua em edição.", mut out)
+    }
+    if note.empty != 0 { return library_text(denied, "Escreva algo antes de salvar.", mut out) }
+    if facts.editing != 0 && note.space != state.space { return denied }
+    LibraryPlan { accepted: 1, space: note.space }
+}
+
+priv fn library_save(state: Session, facts: LibraryFacts, rows: [DomainSessionRow], mut out: [u8]) -> LibraryPlan {
+    let denied = LibraryPlan {}
+    if facts.waiting != 0 {
+        return library_text(denied, "A sessão anterior ainda está sendo salva.", mut out)
+    }
+    let save = session_plan(state, rows, facts.serial, facts.empty)
+    if save.serial == 0 {
+        return library_text(denied, "Abra uma página para salvar a sessão.", mut out)
+    }
+    let result = LibraryPlan { accepted: 1, save }
+    if save.default_label == 0 { return result }
+    if facts.count == std.u64.MAX { return denied }
+    library_text(result, "Sessão ${facts.count + 1}", mut out)
+}
+
+// Only exact URL candidates cross the boundary, in native tab order.
+priv fn library_follow(state: Session, facts: LibraryFacts, rows: [DomainSessionRow]) -> LibraryPlan {
+    if facts.owner != state.space || facts.empty != 0 { return LibraryPlan {} }
+    let result = LibraryPlan { accepted: 1 }
+    for row in rows {
+        if row.space != state.space || row.id == 0 || row.failed != 0 { continue }
+        if result.id == 0 || (row.live != 0 && result.seek == 0) || row.id == state.active {
+            result.id = row.id
+            result.seek = row.live
+        }
+        if result.id == state.active { break }
+    }
+    result
+}
+
+// The host retains the original indices for its private (space, URL) key.
+// A removal needs no live view. A loading view may still show the previous
+// document, so keep the destination's snapshot without sampling it.
+priv fn domain_bookmark(state: Session, facts: LibraryFacts) -> LibraryPlan {
+    if facts.source != state.space { return LibraryPlan {} }
+    if facts.count != 0 { return LibraryPlan { accepted: 1, edit: LIBRARY_REMOVE } }
+    if facts.owner != facts.source || facts.live == 0 || facts.empty != 0 { return LibraryPlan {} }
+    if facts.ready != 0 { return LibraryPlan { accepted: 1, edit: LIBRARY_CAPTURE } }
+    LibraryPlan { accepted: 1, edit: LIBRARY_APPEND }
+}
+
+@export("walden_library_v11")
+pub fn library(state: Session, facts: LibraryFacts, rows: [DomainSessionRow], mut out: [u8]) -> LibraryPlan {
+    let denied = LibraryPlan {}
+    if !library_space(state.space) { return denied }
+    match facts.kind {
+        KEY_BOOKMARK => domain_bookmark(state, facts),
+        KEY_SAVE_NOTE => library_note(state, facts, mut out),
+        41 => {
+            if facts.empty != 0 { return denied }
+            if facts.floating != 0 {
+                return library_text(denied, "Devolva o vídeo à aba antes de recarregar.", mut out)
+            }
+            let edit = if facts.index < facts.count { LIBRARY_REMOVE } else { LIBRARY_APPEND }
+            LibraryPlan { accepted: 1, edit }
+        },
+        42 => library_save(state, facts, rows, mut out),
+        FOLLOW_NOTE => library_follow(state, facts, rows),
+        REMOVE_NOTE => {
+            if facts.owner != state.space || facts.index >= 4294967295 { return denied }
+            if facts.editing == facts.index + 1 {
+                return library_text(denied, "Conclua ou cancele a edição antes de excluir esta nota.", mut out)
+            }
+            LibraryPlan { accepted: 1 }
+        },
+        REMOVE_SESSION => LibraryPlan { accepted: domain_flag(facts.owner == state.space) },
+        _ => denied,
+    }
+}

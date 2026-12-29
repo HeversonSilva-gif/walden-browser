@@ -1,0 +1,138 @@
+namespace walden
+
+// One bounded pass over metadata per user action. Titles, URLs and the
+// encrypted profile stay with the caller. Only the current page gets widgets.
+priv const REVIEW_LIMIT: u64 = 262144
+priv const REVIEW_PAGE: u64 = 8
+
+@repr(C) @derive(Copy)
+pub struct ReviewItem {
+    space: u32
+    marked: u32 = 0
+    opened: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct ReviewEvent {
+    kind: u32
+    space: u32
+    selected: u64
+    pinned: u64 = 0
+    first: u32 = 0
+    index: u32 = 0
+}
+
+// selected is a rank in the filtered batch, not an index in the profile.
+// An empty document signals rejection. A valid empty selection is editable.
+@repr(C) @derive(Copy)
+pub struct ReviewPlan {
+    head: BoardHeader = BoardHeader {}
+    first: u32 = 0
+    count: u32 = 0
+    selected: u32 = 0
+    ready: u32 = 0
+    pinned: u32 = 0
+}
+
+priv fn review_pair(mut doc: Document, left: u32, name: str, right: u32, other: str) {
+    let a = store_label(mut doc, name)
+    let b = store_label(mut doc, other)
+    doc.rows.push(BoardRow { widget: 82, action: left, argument: right, label: a, other: b })
+}
+
+priv fn review_mark(event: ReviewEvent, i: u64, item: ReviewItem) -> u32 {
+    match event.kind {
+        80 | 82 => 1,
+        81 if i == event.index.to_u64() => 1 - item.marked,
+        83 => 0,
+        84 if item.opened != 0 => 0,
+        _ => item.marked,
+    }
+}
+
+priv fn review_document(plan: ReviewPlan, items: [ReviewItem], event: ReviewEvent, active: u64,
+                        mut rows: [BoardRow], mut bytes: [u8]) -> BoardHeader {
+    let doc = Document {
+        header: BoardHeader {}, rows: Vec.with_capacity<BoardRow>(16),
+        text: std.bytes.Bytes.with_capacity(512)
+    }
+    heading(mut doc, "Revisar sessão", "layers")
+    doc.rows.push(BoardRow { widget: 80 })
+    let count = plan.count.to_u64()
+    let total = items.len()
+    let fits = plan.ready != 0
+    let status = if count == 0 { "Marque ao menos uma aba." }
+        else if !fits { "Reduza a seleção para abrir as abas." }
+        else { "A aba ${active + 1} ficará ativa." }
+    paragraph(mut doc, "$count de $total marcadas. $status")
+    review_pair(mut doc, 82, "Todas", 83, "Nenhuma")
+    let omit = store_label(mut doc, "Desmarcar já abertas")
+    doc.rows.push(BoardRow { widget: 10, action: 84, label: omit })
+    rule(mut doc)
+    let first = plan.first.to_u64()
+    let end = std.num.min(first + REVIEW_PAGE, total)
+    if total > REVIEW_PAGE {
+        let prev: u32 = if first == 0 { 0 } else { 87 }
+        let next: u32 = if end == total { 0 } else { 88 }
+        review_pair(mut doc, prev, "Anteriores", next, "Próximas")
+    }
+    for i in first..end {
+        let tag = if count != 0 && i == active { " · Ativa" }
+            else if i == event.selected { " · Ativa salva" } else { "" }
+        let marker = if i < event.pinned { " · Fixada" } else { "" }
+        let prefix = store_label(mut doc, "${i + 1}$tag$marker")
+        doc.rows.push(BoardRow { widget: 81, action: 81, argument: i.to_u32(), style: review_mark(event, i, items[i]), label: prefix })
+    }
+    review_pair(mut doc, 86, "Voltar", if fits { 85 } else { 0 }, "Restaurar seleção")
+    publish_doc(mut doc, mut rows, mut bytes)
+}
+
+@export("walden_restore_review_v3")
+pub fn restore_review(state: Session, event: ReviewEvent, mut items: [ReviewItem],
+                      mut rows: [BoardRow], mut bytes: [u8]) -> ReviewPlan {
+    let total = items.len()
+    if !restore_scope(state, event.space) || state.panel != 5 || total > REVIEW_LIMIT ||
+        !restore_shape(total, event.selected, event.pinned) { return ReviewPlan {} }
+    let first = event.first.to_u64()
+    let index = event.index.to_u64()
+    if first >= total || first % REVIEW_PAGE != 0 { return ReviewPlan {} }
+    match event.kind {
+        80 => { first = 0 },
+        81 => {
+            if index < first || index >= total || index >= first + REVIEW_PAGE { return ReviewPlan {} }
+        },
+        82 | 83 | 84 => {},
+        87 if first >= REVIEW_PAGE => { first = first - REVIEW_PAGE },
+        88 if first + REVIEW_PAGE < total => { first = first + REVIEW_PAGE },
+        _ => return ReviewPlan {},
+    }
+    let plan = ReviewPlan { first: first.to_u32() }
+    let active: u64 = 0
+    let distance = total
+    for i in 0..total {
+        let item = items[i]
+        if item.space != event.space || item.marked > 1 || item.opened > 1 { return ReviewPlan {} }
+        let pick = review_mark(event, i, item)
+        if pick == 0 { continue }
+        if i < event.pinned { plan.pinned = plan.pinned + 1 }
+        let delta = if i < event.selected { event.selected - i } else { i - event.selected }
+        // Scan in saved order. On a tie the right neighbour wins.
+        if delta <= distance {
+            distance = delta
+            active = i
+            plan.selected = plan.count
+        }
+        plan.count = plan.count + 1
+    }
+    plan.ready = domain_flag(restore_fits(state, plan.count.to_u64()))
+    plan.head = review_document(plan, items, event, active, mut rows, mut bytes)
+    if plan.head.bytes == 0 { return ReviewPlan {} }
+    // Publish first. Pagination changes no selection, and toggling one
+    // checkbox should not rewrite the entire set or need a shadow copy.
+    if event.kind == 81 {
+        items[index].marked = review_mark(event, index, items[index])
+    } else if event.kind <= 84 {
+        for i in 0..total { items[i].marked = review_mark(event, i, items[i]) }
+    }
+    plan
+}

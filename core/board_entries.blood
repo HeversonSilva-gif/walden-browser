@@ -1,0 +1,109 @@
+namespace walden
+
+// Lists and search share the same snapshot. The index is the original
+// profile index or native tab ID. Each record owns the fields from the
+// previous end up to its exclusive end, in source order, without overlap.
+@repr(C) @derive(Copy)
+pub struct BoardEntry {
+    kind: u32
+    index: u32
+    space: u32
+    linked: u32 = 0
+    end: u32 = 0
+    pages: u32 = 0
+    selected: u32 = 0
+    pinned: u32 = 0
+    seconds: u64 = std.u64.MAX
+}
+
+priv fn reading_time(seconds: u64) -> str {
+    let clock = pair_digits(seconds % 60)
+    let minutes = seconds / 60
+    if minutes < 60 { return "$minutes:$clock" }
+    let hours = minutes / 60
+    let part = pair_digits(minutes % 60)
+    "$hours:$part:$clock"
+}
+
+priv fn note_row(mut doc: Document, entry: BoardEntry, personal: BoardText, remove: BoardText, edit: BoardText) {
+    let link = if entry.linked == 0 { BoardText {} }
+        else if entry.seconds == std.u64.MAX { store_label(mut doc, "Voltar ao trecho") }
+        else {
+            let time = reading_time(entry.seconds)
+            store_label(mut doc, "Retomar em $time")
+        }
+    doc.rows.push(BoardRow { widget: 16, action: entry.index, label: personal, other: remove })
+    doc.rows.push(BoardRow { widget: 20, action: entry.index, label: edit, icon: link, height: 33.0 })
+}
+
+priv fn valid_saved(entry: BoardEntry) -> bool {
+    restore_shape(entry.pages.to_u64(), entry.selected.to_u64(), entry.pinned.to_u64())
+}
+
+priv fn saved_row(mut doc: Document, entry: BoardEntry, remove: BoardText, folder: BoardText) {
+    let pages = entry.pages.to_u64()
+    let suffix = store_label(mut doc, "  ·  $pages")
+    let review: u32 = if !valid_saved(entry) || pages > REVIEW_LIMIT { 0 } else { 80 }
+    let height = panel_columns(5).height
+    doc.rows.push(BoardRow {
+        widget: 17, action: entry.index, argument: review, label: suffix, icon: folder, other: remove,
+        height: if review == 0 { height } else { height + height }
+    })
+}
+
+priv fn recent_rows(mut doc: Document, entries: [BoardEntry], space: u32) -> bool {
+    let started = false
+    let icon = BoardText {}
+    let remove = BoardText {}
+    for entry in entries {
+        if entry.kind != 11 || entry.space != space || entry.index == 0 { continue }
+        if !started {
+            caption(mut doc, "Fechadas recentemente")
+            paragraph(mut doc, "Só neste espaço, até você sair do Walden.")
+            icon = store_label(mut doc, "layers")
+            remove = store_label(mut doc, "Esquecer aba fechada")
+            started = true
+        }
+        doc.rows.push(BoardRow { widget: 19, action: entry.index, icon, other: remove, height: panel_columns(5).height })
+    }
+    if started { rule(mut doc) }
+    started
+}
+
+priv fn collection_rows(mut doc: Document, state: Session, entries: [BoardEntry]) {
+    let notes = state.panel == 1
+    let recent = !notes && recent_rows(mut doc, entries, state.space)
+    let first = true
+    let label = BoardText {}
+    let remove = BoardText {}
+    let edit = BoardText {}
+    for offset in 0..entries.len() {
+        let entry = entries[entries.len() - offset - 1]
+        if entry.kind != state.panel || entry.space != state.space { continue }
+        if first {
+            first = false
+            if recent { caption(mut doc, "Sessões salvas") }
+            label = store_label(mut doc, if notes { "Nota pessoal" } else { "folder" })
+            remove = store_label(mut doc, if notes { "Excluir nota" } else { "Excluir sessão" })
+            if notes { edit = store_label(mut doc, "Editar") }
+        }
+        if notes { note_row(mut doc, entry, label, remove, edit) }
+        else { saved_row(mut doc, entry, remove, label) }
+    }
+    if first && notes { paragraph(mut doc, "As notas salvas neste espaço aparecem aqui.") }
+}
+
+priv fn board_items(state: Session, entries: [BoardEntry], mut rows: [BoardRow], mut bytes: [u8]) -> BoardHeader {
+    if !restore_scope(state, state.space) { return BoardHeader {} }
+    if entries.len() > rows.len() || entries.len() > 4294967295 { return BoardHeader {} }
+    let doc = Document {
+        header: BoardHeader {},
+        rows: Vec.with_capacity<BoardRow>(entries.len() + 4),
+        text: std.bytes.Bytes.with_capacity(256)
+    }
+    match state.panel {
+        1 | 5 => collection_rows(mut doc, state, entries),
+        _ => return BoardHeader {},
+    }
+    publish_doc(mut doc, mut rows, mut bytes)
+}

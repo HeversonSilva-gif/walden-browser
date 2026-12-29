@@ -1,0 +1,131 @@
+namespace walden
+
+@repr(C) @derive(Copy)
+pub struct DomainSessionRow {
+    id: u32 = 0
+    live: u32 = 0
+    pinned: u32 = 0
+    space: u32 = 0
+    failed: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct DomainSave {
+    serial: u64 = 0
+    selected: u64 = 0
+    pending: u64 = 0
+    default_label: u32 = 0
+    space: u32 = 0
+    pinned: u64 = 0
+}
+
+// Rows correspond to the host's ordered, linked pages in this space. Pages
+// without a view keep their saved position and need no JS callback.
+priv fn session_plan(state: Session, rows: [DomainSessionRow], serial: u64, blank: u32) -> DomainSave {
+    if rows.len() == 0 || serial == 0 || !library_space(state.space) { return DomainSave {} }
+    let save = DomainSave { serial, space: state.space, default_label: domain_flag(blank != 0) }
+    for i in 0..rows.len() {
+        let page = rows[i]
+        if page.id == 0 || page.pinned > 1 || page.live > 1 || page.space != state.space {
+            return DomainSave {}
+        }
+        if page.pinned != 0 {
+            if i != save.pinned { return DomainSave {} }
+            save.pinned = save.pinned + 1
+        }
+        if page.id == state.active { save.selected = i }
+        if page.live != 0 { save.pending = save.pending + 1 }
+    }
+    save
+}
+
+@repr(C) @derive(Copy)
+pub struct DomainCapture {
+    kind: u32
+    same_request: u32 = 0
+    unsettled: u32 = 0
+    source_space: u32 = 0
+    owner: u32 = 0
+    bookmarked: u32 = 0
+    serial: u64 = 0
+    index: u64 = 0
+    note_expired: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct DomainCaptured {
+    update_position: u32 = 0
+    release_note: u32 = 0
+    bind_note: u32 = 0
+    add_favorite: u32 = 0
+    commit: u32 = 0
+    clear_label: u32 = 0
+}
+
+priv const CAPTURE_NOTE: u32 = 2
+priv const CAPTURE_FAVORITE: u32 = 3
+priv const CAPTURE_SESSION: u32 = 4
+
+// A late note must not unlock or overwrite a newer note. Session callbacks
+// have a different contract: a matched row with a stale generation still
+// completes, retaining its snapshot. A second delivery cannot count twice.
+priv fn capture_page(state: Session, reply: DomainReply, capture: DomainCapture) -> DomainCaptured {
+    if capture.kind == CAPTURE_NOTE && (capture.same_request == 0 || capture.note_expired != 0) {
+        return DomainCaptured {}
+    }
+    if capture.kind == CAPTURE_FAVORITE && capture.same_request == 0 { return DomainCaptured {} }
+    let valid = capture.unsettled == 0 && domain_current(reply)
+    let result = DomainCaptured { update_position: domain_flag(valid) }
+    match capture.kind {
+        CAPTURE_NOTE => {
+            result.release_note = 1
+            result.bind_note = domain_flag(valid && state.active == reply.id && state.panel == 1)
+        },
+        CAPTURE_FAVORITE => {
+            // The originating tab can still belong to a different workspace
+            // after a switch. A second capture may already have saved its URL.
+            result.add_favorite = domain_flag(valid && library_space(state.space)
+                && library_space(capture.owner) && capture.owner == capture.source_space && capture.bookmarked == 0)
+        },
+        _ => return DomainCaptured {},
+    }
+    result
+}
+
+// Consume the outstanding slot inside the same transition as the countdown.
+// No URL, user text or borrowed JS object is retained in this state.
+@export("walden_domain_capture_v10")
+pub fn domain_capture(state: Session, reply: DomainReply, request: DomainCapture,
+                      mut save: DomainSave, mut rows: [DomainSessionRow]) -> DomainCaptured {
+    if request.kind != CAPTURE_SESSION { return capture_page(state, reply, request) }
+    if request.serial == 0 || request.serial != save.serial || save.pending == 0 ||
+        save.pending > rows.len() || request.index >= rows.len() ||
+        request.source_space != save.space { return DomainCaptured {} }
+    let page = rows[request.index]
+    if page.id != reply.id || page.id == 0 || page.space != save.space || page.live != 1 {
+        return DomainCaptured {}
+    }
+    rows[request.index].live = 0
+    save.pending = save.pending - 1
+    let valid = request.unsettled == 0 && domain_current(reply)
+    DomainCaptured {
+        update_position: domain_flag(valid),
+        commit: domain_flag(save.pending == 0),
+        clear_label: domain_flag(save.pending == 0 && save.space == state.space)
+    }
+}
+
+@derive(Copy)
+priv struct DomainNote {
+    waiting: u32 = 0
+    empty: u32 = 0
+    space: u32 = 0
+}
+
+// Zero means that there is no page linked to the draft. A draft linked in
+// another space keeps the space of its original source.
+priv fn domain_note(state: Session, waiting: u32, empty: u32, source: u32) -> DomainNote {
+    if waiting != 0 { return DomainNote { waiting: 1 } }
+    if empty != 0 { return DomainNote { empty: 1 } }
+    DomainNote { space: if source == 0 { state.space } else { source } }
+}

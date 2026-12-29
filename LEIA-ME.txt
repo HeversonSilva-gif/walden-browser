@@ -1,5 +1,5 @@
 Walden
-0.2.4 alpha para Windows x64
+0.2.5 alpha para Windows x64
 
 Extraia a pasta inteira e abra Walden.exe na raiz. Mantenha a pasta versoes,
 os arquivos de configuração e os avisos de licença no mesmo local.
@@ -30,4 +30,6 @@ salve formulários, sessões e notas em edição. Consulte ATUALIZACOES.md.
 
 Buscas na web são enviadas ao DuckDuckGo ao confirmar. O bloqueador usa uma
 lista local reduzida. O perfil fica em %LOCALAPPDATA%\Walden\Nevoa.
-Código e ajuda em https://github.com/HeversonSilva-gif/walden-browser
+Código desta versão e instruções de compilação
+https://github.com/HeversonSilva-gif/walden-browser/tree/v0.2.5-alpha
+Consulte também versoes\0.2.5\TERCEIROS.md e a pasta licencas ao lado dele.

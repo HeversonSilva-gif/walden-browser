@@ -1,0 +1,168 @@
+namespace walden
+
+// The native menu and the model share these IDs. Labels and ordering are
+// returned as one document. No web title or user text may become menu markup.
+priv const MENU_PIP: u32 = 1
+priv const MENU_PLAY: u32 = 2
+priv const MENU_NOTE: u32 = 3
+priv const MENU_BACK: u32 = 4
+priv const MENU_RELOAD: u32 = 5
+priv const MENU_MUTE: u32 = 6
+priv const MENU_CLOSE: u32 = 7
+priv const MENU_SLEEP: u32 = 8
+priv const MENU_COPY: u32 = 9
+priv const MENU_RETURN: u32 = 10
+priv const MENU_REOPEN: u32 = 11
+
+@repr(C) @derive(Copy)
+pub struct DomainMenu {
+    tab_menu: u32 = 0
+    live: u32 = 0
+    floating: u32 = 0
+    video: u32 = 0
+    suspendable: u32 = 0
+    can_reopen: u32 = 0
+}
+
+priv fn domain_menu(menu: DomainMenu, mut items: [u32]) -> u64 {
+    if menu.tab_menu != 0 {
+        let back = menu.live != 0 && menu.floating != 0
+        let sleep = menu.live != 0 && !back && menu.suspendable != 0
+        let other = domain_flag(back || sleep).to_u64()
+        let count = 1 + other + domain_flag(menu.can_reopen != 0).to_u64()
+        if items.len() < count { return 0 }
+        items[0] = MENU_CLOSE
+        if back {
+            items[0] = MENU_RETURN
+            items[1] = MENU_CLOSE
+        }
+        if sleep { items[1] = MENU_SLEEP }
+        if menu.can_reopen != 0 { items[count - 1] = MENU_REOPEN }
+        return count
+    }
+    if menu.live == 0 { return 0 }
+    if menu.video != 0 {
+        if items.len() < 5 { return 0 }
+        items[0] = if menu.floating != 0 { MENU_RETURN } else { MENU_PIP }
+        items[1] = MENU_PLAY
+        items[2] = MENU_MUTE
+        items[3] = MENU_NOTE
+        items[4] = MENU_COPY
+        return 5
+    }
+    if items.len() < 4 { return 0 }
+    items[0] = MENU_NOTE
+    items[1] = MENU_BACK
+    items[2] = MENU_RELOAD
+    items[3] = MENU_COPY
+    4
+}
+
+priv fn menu_label(code: u32, video: bool) -> str {
+    match code {
+        MENU_PIP => "Abrir em Picture-in-Picture",
+        MENU_PLAY => "Reproduzir ou pausar",
+        MENU_NOTE => if video { "Anotar este momento" } else { "Criar nota desta página" },
+        MENU_BACK => "Voltar",
+        MENU_RELOAD => "Recarregar",
+        MENU_MUTE => "Ativar ou silenciar o áudio",
+        MENU_CLOSE => "Fechar aba",
+        MENU_SLEEP => "Suspender e recarregar ao voltar",
+        MENU_COPY => "Copiar endereço da página",
+        MENU_RETURN => "Voltar vídeo à aba",
+        MENU_REOPEN => "Reabrir última aba fechada",
+        _ => "",
+    }
+}
+
+priv fn menu_document(menu: DomainMenu, mut rows: [BoardRow], mut text: [u8]) -> BoardHeader {
+    let codes = [0u32, 0u32, 0u32, 0u32, 0u32]
+    let count = domain_menu(menu, mut codes)
+    if count == 0 || count > rows.len() { return BoardHeader {} }
+    let doc = Document {
+        header: BoardHeader {},
+        rows: Vec.with_capacity<BoardRow>(count),
+        text: std.bytes.Bytes.with_capacity(192)
+    }
+    for i in 0..count {
+        let name = menu_label(codes[i], menu.video != 0)
+        if name.is_empty() { return BoardHeader {} }
+        button(mut doc, codes[i], name)
+    }
+    publish_doc(mut doc, mut rows, mut text)
+}
+
+@repr(C) @derive(Copy)
+pub struct DomainContext {
+    chosen: u32
+    id: u32
+    video: u32 = 0
+    draft: u32 = 0
+    slots: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct DomainChoice {
+    begin_pip: u32 = 0
+    pip_full: u32 = 0
+    play: u32 = 0
+    mute: u32 = 0
+    return_video: u32 = 0
+    select_tab: u32 = 0
+    keep_draft: u32 = 0
+    open_notes: u32 = 0
+    capture: u32 = 0
+    travel: u32 = 0
+    copy_url: u32 = 0
+}
+
+// Selection dismisses the previous panel. Never retarget a nonempty draft,
+// even if the user clicked a video in a different tab.
+priv fn domain_context(state: Session, menu: DomainContext) -> DomainChoice {
+    if menu.id == 0 { return DomainChoice {} }
+    if menu.chosen == MENU_NOTE {
+        if menu.draft != 0 {
+            return DomainChoice { keep_draft: 1, open_notes: domain_flag(state.panel != 1) }
+        }
+        let select = state.active != menu.id
+        let show = select || state.panel != 1
+        return DomainChoice {
+            select_tab: domain_flag(select), open_notes: domain_flag(show), capture: domain_flag(!show)
+        }
+    }
+    if menu.chosen == MENU_COPY { return DomainChoice { copy_url: 1 } }
+    if menu.video == 0 {
+        let travel = match menu.chosen {
+            MENU_BACK => LEAVE_BACK,
+            MENU_RELOAD => LEAVE_RELOAD,
+            _ => 0,
+        }
+        return DomainChoice { travel }
+    }
+    if menu.chosen == MENU_RETURN { return DomainChoice { return_video: 1, select_tab: 1 } }
+    if menu.chosen == MENU_PIP {
+        return DomainChoice { pip_full: domain_flag(menu.slots == 0), begin_pip: domain_flag(menu.slots > 0) }
+    }
+    DomainChoice {
+        play: domain_flag(menu.chosen == MENU_PLAY),
+        mute: domain_flag(menu.chosen == MENU_MUTE)
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct DomainFloat {
+    missing: u32 = 0
+    revert: u32 = 0
+    offset: u32 = 0
+    mask_title: u32 = 0
+    open: u32 = 0
+}
+
+// The user may have opened another PiP between the menu and the JS result.
+// The tab transition is authoritative for acquiring a slot. Failed acquisition restores
+// the document instead of leaving it styled for a window that never opened.
+priv fn domain_float(state: Session, compatible: u32, detached: u32, slots: u32) -> DomainFloat {
+    if compatible == 0 { return DomainFloat { missing: 1 } }
+    if detached == 0 || slots > 24 { return DomainFloat { revert: 1 } }
+    DomainFloat { open: 1, offset: 24 - slots, mask_title: domain_flag(state.presentation != 0) }
+}

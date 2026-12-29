@@ -1,0 +1,165 @@
+namespace walden
+
+// Synthetic windows at 150% DPI, with non-client borders and title bars.
+// Deliberately stacked, with gaps in the native tab indices.
+priv fn tile_fixture(count: u64, work: Bounds) -> Vec<TileWindow> {
+    let group = Vec.with_capacity<TileWindow>(count)
+    for i in 0..count {
+        let id = (i + 1).to_u32()
+        group.push(TileWindow {
+            tab: Tab { id, space: 2, floating: 1, selected: domain_flag(id == 2) },
+            index: i * 2 + 3, ticket: 500 + i, dpi: 144, frame_w: 24, frame_h: 58,
+            current: Bounds { x: work.x, y: work.y, w: 317, h: 223 }
+        })
+    }
+    group
+}
+
+priv fn tile_intersects(first: Bounds, second: Bounds) -> bool {
+    let a = player_box(first)
+    let b = player_box(second)
+    common_span(a.left, a.right, b.left, b.right) > 0 && common_span(a.top, a.bottom, b.top, b.bottom) > 0
+}
+
+test "both layouts fit two through twenty-five decorated players without obscuring Resources" {
+    let work = Bounds { x: -3840, y: -2040, w: 3840, h: 2040 }
+    let controls = Bounds { x: -610, y: -1900, w: 600, h: 1780 }
+    let state = Session { panel: RESOURCES, space: 2, active: 2 }
+    for count in 2..26 {
+        for code in [TILE_GRID, TILE_FEATURE] {
+            let group = tile_fixture(count, work)
+            assert tiles(state, code, 2, work, controls, mut group, []) == code
+            for i in 0..count {
+                let placed = group[i].target
+                assert group[i].index == i * 2 + 3 && group[i].tab.id == (i + 1).to_u32()
+                assert placed.w >= 317 && placed.h >= 223 && tile_inside(work, placed)
+                assert !tile_intersects(placed, controls)
+                for j in 0..i { assert !tile_intersects(placed, group[j].target) }
+                if code == TILE_FEATURE && i != 1 {
+                    assert placed.w < group[1].target.w && placed.h < group[1].target.h
+                }
+            }
+        }
+    }
+}
+
+test "a pixel below the logical minimum refuses the entire batch even without spacing" {
+    let state = Session { panel: RESOURCES, space: 2, active: 2 }
+    let exact = Bounds { x: -634, y: 8, w: 634, h: 223 }
+    let group = tile_fixture(2, exact)
+    assert tiles(state, TILE_GRID, 2, Bounds { w: 633, ..exact }, Bounds {}, mut group, []) == 5
+    assert group[0].target.w == 0 && group[1].target.w == 0
+    assert tiles(state, TILE_GRID, 2, exact, Bounds {}, mut group, []) == TILE_GRID
+    assert group[0].target.x == -634 && group[1].target.x == -317
+    assert group[1].target.h == 223 && group[1].target.w == 317
+}
+
+test "undo follows the same tickets after tab reordering and never reverts a manual adjustment" {
+    let state = Session { panel: RESOURCES, space: 2, active: 2 }
+    let work = Bounds { w: 1920, h: 1040 }
+    let saved = tile_fixture(2, work)
+    saved[1].current.x = 42
+    assert tiles(state, TILE_GRID, 2, work, Bounds {}, mut saved, []) == TILE_GRID
+    let a = saved[0]
+    let b = saved[1]
+    let rows = [
+        TileWindow { index: 0, current: b.target, target: Bounds {}, ..b },
+        TileWindow { index: 7, current: a.target, target: Bounds {}, ..a }
+    ]
+    rows[1].ticket = 999
+    assert tiles(state, TILE_UNDO, 2, work, Bounds {}, mut rows, saved) == 4
+    assert rows[0].target.w == 0
+    rows[1].ticket = a.ticket
+    rows[1].current.y = a.target.y + 1
+    assert tiles(state, TILE_UNDO, 2, work, Bounds {}, mut rows, saved) == 4
+    rows[1].current = a.target
+    rows[1].dpi = 120
+    assert tiles(state, TILE_UNDO, 2, work, Bounds {}, mut rows, saved) == 4
+    rows[1].dpi = a.dpi
+    assert tiles(state, TILE_UNDO, 2, work, Bounds {}, mut rows, saved) == TILE_UNDO
+    assert same_bounds(rows[0].target, b.current) && same_bounds(rows[1].target, a.current)
+}
+
+test "blocked panels, foreign tabs and ambiguous windows cannot authorize placement or return" {
+    let state = Session { panel: RESOURCES, space: 2, active: 4 }
+    let work = Bounds { w: 1920, h: 1040 }
+    let rows = tile_fixture(2, work)
+    for code in [TILE_GRID, TILE_FEATURE, TILE_UNDO, TILE_RETURN] {
+        assert tiles(Session { presentation: 1, ..state }, code, 2, work, Bounds {}, mut rows, []) == 0
+        assert tiles(Session { panel: 0, ..state }, code, 2, work, Bounds {}, mut rows, []) == 0
+        assert tiles(Session { focus: 1, ..state }, code, 2, work, Bounds {}, mut rows, []) == 0
+        assert tiles(state, code, 1, work, Bounds {}, mut rows, []) == 0
+    }
+    assert tiles(state, TILE_FEATURE, 2, work, Bounds {}, mut rows, []) == 3
+    assert tiles(state, TILE_GRID, 2, work, work, mut rows, []) == 5
+    rows[1].current.x = -1
+    assert tiles(state, TILE_GRID, 2, work, Bounds {}, mut rows, []) == 2
+    assert tiles(state, TILE_RETURN, 2, work, Bounds {}, mut rows, []) == 2
+    assert rows[0].target.w == 0 && rows[1].target.w == 0
+    rows[1].current.x = 0
+    rows[1].tab.space = 3
+    assert tiles(state, TILE_RETURN, 2, work, Bounds {}, mut rows, []) == 0
+    assert rows[0].tab.floating == 1 && rows[1].tab.floating == 1
+    rows[1].tab.space = 2
+    rows[1].ticket = rows[0].ticket
+    assert tiles(state, TILE_GRID, 2, work, Bounds {}, mut rows, []) == 0
+    let too_many = tile_fixture(26, work)
+    assert tiles(state, TILE_RETURN, 2, work, Bounds {}, mut too_many, []) == 0
+}
+
+test "return prepares the normal eligibility of the original tab slots without selecting another tab" {
+    let state = Session { panel: RESOURCES, space: 2, active: 2 }
+    let work = Bounds { w: 1920, h: 1040 }
+    let rows = tile_fixture(2, work)
+    assert tiles(state, TILE_RETURN, 2, work, Bounds {}, mut rows, []) == TILE_RETURN
+    assert rows[0].index == 3 && rows[0].tab.floating == 0 && rows[0].tab.suspendable == 1
+    assert rows[1].index == 5 && rows[1].tab.floating == 0 && rows[1].tab.suspendable == 0
+    assert rows[1].tab.selected == 1 && state.active == 2 && state.panel == RESOURCES
+}
+
+test "a move commits only after a complete fresh observation and rollback never retries" {
+    let state = Session { panel: RESOURCES, space: 2 }
+    let work = Bounds { w: 1920, h: 1080 }
+    let order = TileOrder { code: TILE_GRID, space: 2, work, phase: 1, applied: 1 }
+    let planned = tile_fixture(3, work)
+    let observed = tile_fixture(3, work)
+    assert tiles(state, TILE_GRID, 2, work, Bounds {}, mut planned, []) == TILE_GRID
+    assert verify_tiles(state, order, planned, observed) == TILE_UNCHANGED
+    observed[0].current = planned[0].target
+    assert verify_tiles(state, order, planned, observed) == TILE_ROLLBACK
+    order.phase = 2
+    assert verify_tiles(state, order, planned, observed) == TILE_UNCERTAIN
+    observed[0].current = planned[0].current
+    assert verify_tiles(state, order, planned, observed) == TILE_UNCHANGED
+    order.phase = 1
+    for i in 0..3 { observed[i].current = planned[i].target }
+    assert verify_tiles(state, order, planned, observed) == TILE_GRID
+    order.applied = 0
+    assert verify_tiles(state, order, planned, observed) == TILE_ROLLBACK
+    order.phase = 2
+    assert verify_tiles(state, order, planned, observed) == TILE_UNCERTAIN
+}
+
+test "another monitor or an unrecognized player stops a pending reversal" {
+    let state = Session { panel: RESOURCES, space: 2 }
+    let work = Bounds { w: 1920, h: 1080 }
+    let order = TileOrder { code: TILE_GRID, space: 2, work, phase: 1, applied: 1 }
+    let planned = tile_fixture(3, work)
+    let seen = tile_fixture(3, work)
+    assert tiles(state, TILE_GRID, 2, work, Bounds {}, mut planned, []) == TILE_GRID
+    seen[0].current = planned[0].target
+    assert verify_tiles(state, order, planned, []) == TILE_UNCERTAIN
+    assert verify_tiles(state, order, planned, seen[0..2]) == TILE_UNCERTAIN
+    assert verify_tiles(Session { focus: 1, ..state }, order, planned, seen) == TILE_UNCERTAIN
+    seen[0].dpi = 168
+    assert verify_tiles(state, order, planned, seen) == TILE_UNCERTAIN
+    seen[0].dpi = 144
+    seen[0].ticket = 1777
+    assert verify_tiles(state, order, planned, seen) == TILE_UNCERTAIN
+    seen[0].ticket = planned[0].ticket
+    seen[0].current.y = 901
+    assert verify_tiles(state, order, planned, seen) == TILE_UNCERTAIN
+    let short = Vec.filled<u8>(3, 77)
+    let result = tile_action(state, order, mut planned, seen, mut short)
+    assert result.action == 0 && result.bytes == 0 && short[0] == 77
+}

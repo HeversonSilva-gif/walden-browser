@@ -1,0 +1,77 @@
+namespace walden
+
+priv fn timing_ms(ns: u64) -> str {
+    if ns < 1000000 { return "<1 ms" }
+    let ms = (ns / 1000 + 500) / 1000
+    "$ms ms"
+}
+
+// Sort a bounded copy only when the disclosure is open. No mutation of
+// acquisition order. Median uses the middle pair, p95 uses nearest rank.
+priv fn timing_line(samples: [TimingSample], kind: u32, title: str) -> str {
+    let values = Vec.with_capacity<u64>(samples.len())
+    let latest: u64 = 0
+    for row in samples {
+        let ns = match kind {
+            TIME_OPEN => row.open_ns,
+            TIME_SWITCH => row.switch_ns,
+            _ => row.resume_ns,
+        }
+        if ns == 0 { continue }
+        latest = ns
+        let i = values.len()
+        values.push(ns)
+        while i > 0 && values[i - 1] > ns {
+            values[i] = values[i - 1]
+            i = i - 1
+        }
+        values[i] = ns
+    }
+    let n = values.len()
+    if n == 0 { return "$title · sem amostras" }
+    if n < 3 {
+        let last = timing_ms(latest)
+        return "$title ($n) · última $last"
+    }
+    let lo = values[(n - 1) / 2]
+    let hi = values[n / 2]
+    let median = timing_ms(lo + (hi - lo) / 2)
+    if n < 20 { return "$title ($n) · mediana $median" }
+    let tail = timing_ms(values[(95 * n - 1) / 100])
+    "$title ($n) · mediana $median · p95 $tail"
+}
+
+@export("walden_timing_report_v3")
+pub fn timing_report(state: TimingState, samples: [TimingSample], mut rows: [BoardRow], mut text: [u8]) -> BoardHeader {
+    if samples.len() > 64 { return BoardHeader {} }
+    let doc = Document {
+        header: BoardHeader {},
+        rows: Vec.with_capacity<BoardRow>(12),
+        text: std.bytes.Bytes.with_capacity(1024)
+    }
+    if samples.len() == 0 {
+        paragraph(mut doc, "Meça o tempo das abas e as pinturas do PiP. Os dados ficam na memória, sem gravação nem envio.")
+        button(mut doc, 130, "Ativar diagnóstico")
+        return publish_doc(mut doc, mut rows, mut text)
+    }
+    paragraph(mut doc, timing_line(samples, TIME_OPEN, "Abertura · nova página"))
+    paragraph(mut doc, timing_line(samples, TIME_SWITCH, "Troca · aba pronta"))
+    paragraph(mut doc, timing_line(samples, TIME_RESUME, "Retomada · aba recarregada"))
+    paragraph(mut doc, "Até a entrega do quadro e a carga completa. Últimas 64 por grupo, mediana com 3 e p95 com 20.")
+    let failed = state.failed
+    let cancelled = state.cancelled
+    let hidden = state.hidden
+    paragraph(mut doc, "Falhas $failed · medições canceladas $cancelled")
+    paragraph(mut doc, "Abas ocultas · $hidden avisos de quadro do Servo. Não mede CPU.")
+    if state.scheduled == 0 {
+        paragraph(mut doc, "PiP · sem pinturas agendadas")
+    } else {
+        let late = state.late
+        let total = state.scheduled
+        paragraph(mut doc, "PiP · $late de $total pinturas agendadas com atraso de pelo menos um intervalo.")
+    }
+    paragraph(mut doc, "A entrega ao compositor não mede FPS da tela.")
+    button(mut doc, 132, "Zerar amostras")
+    button(mut doc, 131, "Desativar e apagar")
+    publish_doc(mut doc, mut rows, mut text)
+}

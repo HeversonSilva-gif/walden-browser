@@ -1,6 +1,6 @@
 # Compilar o Walden
 
-O código está disponível para compilação local. Ainda não há uma release pública para baixar. Para desenvolver ou experimentar, você não precisa de uma chave de assinatura nem de uma conta em um provedor de IA.
+Para experimentar sem compilar, siga o [guia do portátil](GUIA.md). Para compilar localmente, você só precisa das ferramentas abaixo. A chave de distribuição e uma conta em um provedor de IA são dispensáveis.
 
 ## Compilar no Windows
 

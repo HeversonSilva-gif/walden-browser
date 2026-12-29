@@ -1,0 +1,79 @@
+namespace walden
+
+// Only presentation data crosses this boundary. Text buffers, glyph metrics,
+// focus ownership and the current IME composition stay in the native editor.
+@repr(C) @derive(Copy)
+pub struct WidgetField {
+    rows: u32 = 1
+    limit: u32 = 180
+    change: u32 = 0
+    enter: u32 = 0
+    previous: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct WidgetFrame {
+    font: PanelFont
+    fill: u32
+    edge: u32
+    radius: u32 = 10
+    padding: u32 = 10
+    stroke: f32 = 1.0
+}
+
+// A slot identifies a command. A column identifies one keyboard stop, so
+// opening a saved session and "Restaurar tudo" keep separate stable IDs.
+@repr(C) @derive(Copy)
+pub struct WidgetButton {
+    column: u32 = 0
+    slot: u32 = 0
+    // Use the same tool, row and primary drawing kinds as VisualNode.
+    kind: u32 = 0
+    label: BoardText = BoardText {}
+}
+
+priv struct WidgetControl {
+    column: u32 = 0
+    slot: u32 = 0
+    kind: u32 = 17
+    name: str = ""
+}
+
+priv const PANEL_CONTROLS: u64 = 5
+
+priv fn widget_control(i: u64) -> WidgetControl {
+    match i {
+        1 => WidgetControl { column: 1, slot: 1, kind: 10 },
+        2 => WidgetControl { column: 10, name: "Restaurar tudo" },
+        3 => WidgetControl { column: 13, slot: 3, name: "Revisar" },
+        4 => WidgetControl { column: 2, slot: 2, name: "Confirmar exclusão" },
+        _ => WidgetControl { kind: 11 },
+    }
+}
+
+// Classify the controls as they leave the static board. Direct controls
+// carry their validated route. Dynamic lists still need the live panel,
+// source index and exact slot when a click is dispatched.
+priv fn widget_row(panel: u32, input: BoardRow) -> BoardRow {
+    let row = input
+    match row.widget {
+        3 | 4 | 10 | 11 => {
+            let route = panel_route(panel, row, 0)
+            row.action = route.code
+            row.argument = route.arg
+            // 0 ordinary row, 1 selected space, 2 unselected space.
+            if row.widget == 3 && route.code == 4 && row.style == 0 { row.style = 2 }
+        },
+        7 => {
+            row.argument = match row.action { 1 => 3, 5 | 6 => 4, _ => 0 }
+            if row.action == 6 { row.style = 2 }
+        },
+        // Captions and paragraphs use the same typography for literal and
+        // host-owned text. Only the highlighted excerpt needs a text job.
+        8 => {
+            row.style = match row.action { 1 | 6 => 1, 2 | 3 | 4 | 5 => 2, 7 => 3, _ => 0 }
+        },
+        _ => {},
+    }
+    row
+}

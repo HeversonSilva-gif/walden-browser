@@ -9,6 +9,10 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/HeversonSilva-gif/walden-browser/releases/tag/v0.2.5-alpha"><strong>Baixar o portátil 0.2.5 alpha para Windows x64</strong></a>
+</p>
+
+<p align="center">
   <a href="docs/GUIA.md">Conhecer o Walden</a> &nbsp; · &nbsp;
   <a href="docs/DESENVOLVIMENTO.md">Compilar</a> &nbsp; · &nbsp;
   <a href="COMPARATIVO.md">Desempenho</a> &nbsp; · &nbsp;

@@ -1,0 +1,232 @@
+namespace walden
+
+// Fold Portuguese vowels and cedilla in UTF-8, including decomposed forms.
+// The host supplies Unicode lowercase for other alphabets. Bytes outside
+// these ranges stay intact, including punctuation, CJK and emoji.
+priv fn search_latin(second: u8) -> u8 {
+    let lower = if second >= 128 && second <= 157 { second + 32 } else { second }
+    if lower >= 160 && lower <= 165 { return 97 }
+    if lower == 167 { return 99 }
+    if lower >= 168 && lower <= 171 { return 101 }
+    if lower >= 172 && lower <= 175 { return 105 }
+    if lower >= 178 && lower <= 182 { return 111 }
+    if lower >= 185 && lower <= 188 { return 117 }
+    0
+}
+
+priv fn search_mark(base: u8, mark: u8) -> bool {
+    if base == 99 { return mark == 167 }
+    if base != 97 && base != 101 && base != 105 && base != 111 && base != 117 { return false }
+    mark == 128 || mark == 129 || mark == 130 || mark == 131 || mark == 136
+}
+
+// All substitutions consume complete UTF-8 sequences. Validate the result
+// once when materializing the string used by the substring operations.
+priv fn search_fold(text: [u8], mut scratch: std.bytes.Bytes) -> str {
+    scratch.clear()
+    let previous: u8 = 0
+    let skip = false
+    for i in 0..text.len() {
+        if skip {
+            skip = false
+            continue
+        }
+        let c = text[i]
+        if c >= 65 && c <= 90 {
+            c = c + 32
+        } else if c == 195 && i + 1 < text.len() {
+            let base = search_latin(text[i + 1])
+            if base != 0 {
+                c = base
+                skip = true
+            }
+        } else if c == 204 && i + 1 < text.len() && search_mark(previous, text[i + 1]) {
+            skip = true
+            continue
+        } else if c == 194 && i + 1 < text.len() && text[i + 1] == 160 {
+            c = 32
+            skip = true
+        }
+        scratch.push_byte(c)
+        previous = c
+    }
+    scratch.to_str() ?? ""
+}
+
+// Build the failure links once per term. Even a long repeated prefix scans
+// a field in linear time. No substring or per-result allocations in the loop.
+priv struct SearchWord {
+    field: u32
+    exclude: bool
+    text: str
+    back: Vec<u64>
+}
+
+priv struct SearchPattern {
+    words: Vec<SearchWord>
+    required: u64 = 0
+    phrase: str = ""
+    scope: u32 = 0
+    urls: bool = false
+}
+
+priv struct SearchWork {
+    scratch: std.bytes.Bytes
+    found: Vec<u8>
+    cursor: u64 = 0
+    remaining: u64 = 268_435_456
+}
+
+priv fn search_links(text: str) -> Vec<u64> {
+    let back = Vec.filled<u64>(text.len(), 0)
+    let prefix: u64 = 0
+    for i in 1..text.len() {
+        let c = text.byte(i)
+        while prefix > 0 && text.byte(prefix) != c { prefix = back[prefix - 1] }
+        if text.byte(prefix) == c { prefix = prefix + 1 }
+        back[i] = prefix
+    }
+    back
+}
+
+priv fn search_contains(value: str, word: SearchWord) -> bool {
+    if value.len() < word.text.len() { return false }
+    let prefix: u64 = 0
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        while prefix > 0 && word.text.byte(prefix) != c { prefix = word.back[prefix - 1] }
+        if word.text.byte(prefix) == c { prefix = prefix + 1 }
+        if prefix == word.text.len() { return true }
+    }
+    false
+}
+
+priv fn search_domain(host: str, word: SearchWord) -> bool {
+    let n = word.text.len()
+    if host.len() == n { return host == word.text }
+    if word.field == SEARCH_EXACT_SITE || host.len() <= n + 1 { return false }
+    let start = host.len() - n
+    host.byte(start - 1) == 46 && host[start..host.len()] == word.text
+}
+
+priv fn search_pattern(query: [u8], clauses: [SearchClause], mut pattern: SearchPattern) -> bool {
+    let scratch = std.bytes.Bytes.new()
+    let positive = Vec.new<str>()
+    let required: u64 = 0
+    let scope = SEARCH_ANY
+    let total: u64 = 0
+    for clause in clauses {
+        let start = clause.value.start.to_u64()
+        let end = start + clause.value.size.to_u64()
+        total = total + clause.value.size.to_u64()
+        if start >= end || end > query.len() || total > 8192 { return false }
+        let field = clause.field
+        if field == SEARCH_ANY { pattern.urls = true }
+        if field > SEARCH_EXACT_SITE || clause.exclude > 1 { return false }
+        let host = field == SEARCH_SITE || field == SEARCH_EXACT_SITE
+        let text = if host { std.bytes.to_str(query[start..end]) ?? "" }
+            else { search_fold(query[start..end], mut scratch) }
+        if text.is_empty() { return false }
+        let exclude = clause.exclude != 0
+        if !exclude {
+            required = required + 1
+            if !host {
+                positive.push(text.clone())
+                if scope == SEARCH_ANY { scope = field }
+                else if field != SEARCH_ANY && field != scope { scope = SEARCH_MIXED }
+            }
+        }
+        let back = if host { Vec.new<u64>() } else { search_links(text) }
+        pattern.words.push(SearchWord { field, exclude, text, back })
+    }
+    pattern.phrase = std.text.join(positive, " ")
+    pattern.required = required
+    pattern.scope = scope
+    true
+}
+
+// Roles 0, 1 and 2 are URL, title and note body. Role 3 is a page
+// whose title is its URL, stored once even when both are requested.
+priv const SEARCH_URL_TITLE: u32 = 3
+priv const SEARCH_MIXED: u32 = 5
+priv const SEARCH_OVER_BUDGET: u32 = 4
+
+priv fn search_applies(field: u32, role: u32) -> bool {
+    field == SEARCH_ANY || field == role || (field == SEARCH_TITLE && role == SEARCH_URL_TITLE)
+}
+
+priv fn search_spend(mut work: SearchWork, cost: u64) -> bool {
+    if cost > work.remaining { return false }
+    work.remaining = work.remaining - cost
+    true
+}
+
+// Each field and host is visited once in arena order. Charge the scan before
+// running it. KMP makes at most three byte comparisons per input byte.
+// Rank 1 is a substring, 2 a prefix and 3 an exact match. Even after an
+// exact match, an exclusion can still disqualify the record in a later field.
+priv fn search_rank(kind: u32, fields: [SearchField], source: [u8], pattern: SearchPattern, mut work: SearchWork) -> Option<u32> {
+    let missing = pattern.required
+    let count = pattern.words.len()
+    if !search_spend(mut work, count) { return .Some(SEARCH_OVER_BUDGET) }
+    for i in 0..count { work.found[i] = 0 }
+    let rank: u32 = 1
+    for tag in fields {
+        let base = tag.start.to_u64()
+        let original = base + tag.size.to_u64()
+        let end = original + tag.lower.to_u64()
+        let limit = end + tag.host.to_u64()
+        if base < work.cursor || limit > source.len() || tag.field > SEARCH_URL_TITLE { return .None }
+        if tag.field == SEARCH_BODY && kind != 1 { return .None }
+        work.cursor = limit
+        let host = ""
+        if tag.host != 0 {
+            if tag.field != 0 && tag.field != SEARCH_URL_TITLE { return .None }
+            host = std.bytes.to_str(source[end..limit]) ?? ""
+            if host.is_empty() { return .None }
+        }
+        // A host filter only authorizes the host comparison. The retained
+        // URL is a cache key, never a title or note just because it matches.
+        let text = tag.field != 0 || pattern.urls
+        let start = if !text { end } else if tag.lower != 0 { original } else { base }
+        if start != base && (std.bytes.to_str(source[base..original]) ?? "").len() != original - base { return .None }
+        let value = search_fold(source[start..end], mut work.scratch)
+        if value.is_empty() && start != end { return .None }
+        if rank == 0 || count == 0 { continue }
+        if !search_spend(mut work, count) { return .Some(SEARCH_OVER_BUDGET) }
+        let full_match = false
+        if rank < 3 && !pattern.phrase.is_empty() && value.len() >= pattern.phrase.len() && search_applies(pattern.scope, tag.field) {
+            if !search_spend(mut work, pattern.phrase.len()) { return .Some(SEARCH_OVER_BUDGET) }
+            if value.starts_with(pattern.phrase) {
+                full_match = true
+                rank = if value.len() == pattern.phrase.len() { 3 } else { 2 }
+            }
+        }
+        for j in 0..count {
+            if work.found[j] != 0 { continue }
+            let field = pattern.words[j].field
+            let exclude = pattern.words[j].exclude
+            let size = pattern.words[j].text.len()
+            let hit = false
+            if field == SEARCH_SITE || field == SEARCH_EXACT_SITE {
+                if host.len() < size { continue }
+                if !search_spend(mut work, size + 1) { return .Some(SEARCH_OVER_BUDGET) }
+                hit = search_domain(host, pattern.words[j])
+            } else if full_match && !exclude {
+                hit = true
+            } else if search_applies(field, tag.field) && value.len() >= size {
+                if !search_spend(mut work, 3 * value.len()) { return .Some(SEARCH_OVER_BUDGET) }
+                hit = search_contains(value, pattern.words[j])
+            }
+            if hit {
+                if exclude {
+                    rank = 0
+                    break
+                }
+                work.found[j] = 1
+                missing = missing - 1
+            }
+        }
+    }
+    .Some(if missing == 0 { rank } else { 0 })
+}

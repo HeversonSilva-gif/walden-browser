@@ -1,0 +1,146 @@
+namespace walden
+
+test "opening and changing automatic checks honor the profile and the active request" {
+    let panel = Session { panel: 10 }
+    let none = Vec.new<u8>()
+    let input = UpdateInput { event: UPDATE_OPEN, automatic: 1, now: 50000, last: 49000, version: 2 }
+    assert update_transition(panel, input, none).accepted == 0
+    input.installed = 1
+    let opened = update_transition(panel, input, none)
+    assert opened.recovered == 1 && opened.delay_seconds == 42200
+    input.version = 3
+    input.last = 50001
+    let reset = update_transition(panel, input, none)
+    assert reset.recovered == 0 && reset.delay_seconds == 30
+    input.event = UPDATE_PREFERENCE
+    input.automatic = 0
+    let disabled = update_transition(panel, input, none)
+    assert disabled.accepted == 1 && disabled.delay_seconds == 0
+    input.automatic = 1
+    input.busy = 1
+    assert update_transition(panel, input, none).delay_seconds == 0
+    input.busy = 0
+    input.ready = 1
+    assert update_transition(panel, input, none).delay_seconds == 0
+    panel.presentation = 1
+    assert update_transition(panel, input, none).accepted == 0
+}
+
+test "manual checks require the panel while timers require an enabled and due deadline" {
+    let state = Session { panel: 10 }
+    let none = Vec.new<u8>()
+    let input = UpdateInput { event: UPDATE_CHECK, installed: 1, manual: 1 }
+    assert update_transition(state, input, none).accepted == 1
+    state.panel = 0
+    assert update_transition(state, input, none).accepted == 0
+    input.manual = 0
+    input.due = 1
+    assert update_transition(state, input, none).accepted == 0
+    input.automatic = 1
+    input.due = 0
+    assert update_transition(state, input, none).accepted == 0
+    input.due = 1
+    assert update_transition(state, input, none).accepted == 1
+    input.busy = 1
+    assert update_transition(state, input, none).accepted == 0
+    input.busy = 0
+    input.ready = 1
+    assert update_transition(state, input, none).accepted == 0
+}
+
+test "only the matching completion can prepare a release and acknowledge its check" {
+    let state = Session { panel: 10 }
+    let input = UpdateInput { event: UPDATE_FINISH, installed: 1, busy: 1, automatic: 1, version: 2, now: 60000 }
+    let ready = std.bytes.of_str("ready")
+    let late = update_transition(state, input, ready)
+    assert late.accepted == 0 && late.prepared == 0 && late.notify == 0 && late.record_check == 0
+    input.current = 1
+    let done = update_transition(state, input, ready)
+    assert done.accepted == 1 && done.prepared == 1 && done.notify == 1
+    assert done.record_check == 1 && done.delay_seconds == 0 && done.invalid == 0
+    state.presentation = 1
+    assert update_transition(state, input, ready).notify == 0
+    state.presentation = 0
+    input.busy = 0
+    assert update_transition(state, input, ready).accepted == 0
+    input.busy = 1
+    input.ready = 1
+    assert update_transition(state, input, ready).accepted == 0
+}
+
+test "success, recovery and failure respect the preference in force at completion" {
+    let state = Session {}
+    let input = UpdateInput { event: UPDATE_FINISH, installed: 1, busy: 1, current: 1, automatic: 1, now: 73000 }
+    let empty = update_transition(state, input, std.bytes.of_str("empty"))
+    assert empty.record_check == 1 && empty.notify == 0 && empty.delay_seconds == 43200
+    let error = update_transition(state, input, std.bytes.of_str("error"))
+    assert error.invalid == 0 && error.record_check == 0 && error.notify == 0 && error.delay_seconds == 43200
+    input.now = 0
+    assert update_transition(state, input, std.bytes.of_str("error")).delay_seconds == 43200
+    input.manual = 1
+    input.automatic = 0
+    let manual = update_transition(state, input, std.bytes.of_str("error"))
+    assert manual.notify == 1 && manual.record_check == 0 && manual.delay_seconds == 0
+    input.version = 1
+    let current = update_transition(state, input, std.bytes.of_str("current"))
+    assert current.record_check == 1 && current.notify == 1 && current.prepared == 0
+    input.version = 2
+    state.panel = 10
+    let recovered = update_transition(state, input, std.bytes.of_str("recovered"))
+    assert recovered.record_check == 1 && recovered.prepared == 0 && recovered.notify == 0
+}
+
+test "wrong versions and malformed statuses fail without arming a restart or recording success" {
+    let state = Session { panel: 10 }
+    let input = UpdateInput { event: UPDATE_FINISH, installed: 1, busy: 1, current: 1, automatic: 1, now: 81000 }
+    for version in [0u32, 1, 3] {
+        input.version = version
+        let bad = update_transition(state, input, std.bytes.of_str("ready"))
+        assert bad.accepted == 1 && bad.invalid == 1 && bad.record_check == 0
+        assert bad.prepared == 0 && bad.notify == 0 && bad.delay_seconds == 43200
+    }
+    input.version = 2
+    for name in ["current", "empty", "error", "other", "ready-extra", ""] {
+        assert update_transition(state, input, std.bytes.of_str(name)).invalid == 1
+    }
+    let invalid = [255u8, 254]
+    assert update_transition(state, input, invalid).invalid == 1
+}
+
+test "a prepared release still requires visible confirmation and an idle launcher" {
+    let state = Session { panel: 10 }
+    let none = Vec.new<u8>()
+    let input = UpdateInput { event: UPDATE_RESTART, installed: 1, ready: 1 }
+    assert update_transition(state, input, none).accepted == 0
+    input.confirmed = 1
+    assert update_transition(state, input, none).accepted == 1
+    input.busy = 1
+    assert update_transition(state, input, none).accepted == 0
+    input.busy = 0
+    state.presentation = 1
+    assert update_transition(state, input, none).accepted == 0
+    state.presentation = 0
+    state.focus = 1
+    assert update_transition(state, input, none).accepted == 0
+    state.focus = 0
+    state.panel = 7
+    assert update_transition(state, input, none).accepted == 0
+}
+
+test "presentation and an incomplete report expose no update detail or restart action" {
+    let rows = Vec.filled<BoardRow>(40, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(2048, 0)
+    let tasks = Vec.new<BoardTask>()
+    let empty = Vec.new<u8>()
+    let ready = std.bytes.of_str("ready")
+    let next = std.bytes.of_str("0.2.6")
+    let state = BoardState { panel: 10, update: UpdateInput { event: 0, installed: 1, ready: 1, confirmed: 1 }, has_channel: 1, has_report: 1, presentation: 1 }
+    let hidden = board(state, empty, ready, next, tasks, mut rows, mut bytes)
+    assert hidden.rows == 1 && rows[0].widget == 2
+    state.presentation = 0
+    let incomplete = board(state, empty, ready, empty, tasks, mut rows, mut bytes)
+    assert incomplete.rows > 0
+    for i in 0..incomplete.rows.to_u64() {
+        assert rows[i].widget != 8 && rows[i].action != 37
+    }
+}

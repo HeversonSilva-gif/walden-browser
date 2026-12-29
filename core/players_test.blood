@@ -1,0 +1,41 @@
+namespace walden
+
+test "the first player respects negative monitor origins and the usable bounds" {
+    let work = Bounds { x: -1920, y: -500, w: 1920, h: 1040 }
+    let none = Vec.new<Bounds>()
+    let first = pip_origin(work, 416, 234, 0, none)
+    assert first.left == -466 && first.top == 216
+    let small = pip_origin(Bounds { x: -105, y: 3, w: 80, h: 72 }, 400, 300, 0, none)
+    assert small.left == -105 && small.top == 3
+    let far = [Bounds { x: 0, y: 0, w: 800, h: 800 }]
+    let elsewhere = pip_origin(work, 416, 234, 0, far)
+    assert elsewhere.left == first.left && elsewhere.top == first.top
+}
+
+test "a ninth player avoids the initial anchor and is independent of the window map order" {
+    let work = Bounds { w: 1920, h: 1040 }
+    let first = Bounds { x: 1454, y: 716, w: 416, h: 234 }
+    let second = Bounds { x: 1018, y: 716, w: 416, h: 234 }
+    let forward = [first, second]
+    let backwards = [second, first]
+    let pick = pip_origin(work, 416, 234, 8, forward)
+    let other = pip_origin(work, 416, 234, 8, backwards)
+    assert pick.left == other.left && pick.top == other.top
+    assert pick.top + 234 <= first.y || pick.left + 416 <= second.x
+    assert pick.left >= 0 && pick.top >= 0
+}
+
+test "the full player budget fits on a large monitor without stacking or covering the taskbar" {
+    let work = Bounds { x: -200, y: 22, w: 3840, h: 2040 }
+    let visible = Vec.new<Bounds>()
+    for i in 0..25 {
+        let p = pip_origin(work, 416, 270, i.to_u32(), visible)
+        assert p.left >= work.x && p.left + 416 <= 3640
+        assert p.top >= work.y && p.top + 270 <= 2062
+        for other in visible {
+            assert p.left >= other.x + 416 || p.left + 416 <= other.x ||
+                p.top >= other.y + 270 || p.top + 270 <= other.y
+        }
+        visible.push(Bounds { x: p.left, y: p.top, w: 416, h: 270 })
+    }
+}

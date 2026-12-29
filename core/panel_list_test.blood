@@ -1,0 +1,289 @@
+namespace walden
+
+priv fn list_view(panel: u32, top: f32, bottom: f32) -> PanelViewport {
+    PanelViewport { panel, width: 300.0, top, bottom, gap: 6.0, button: 35.0 }
+}
+
+priv fn list_sessions() -> Vec<BoardRow> {
+    let saved = BoardRow { widget: 17, height: 76.0, argument: 80 }
+    let rows = Vec.filled<BoardRow>(3, saved)
+    rows[0].action = 4294967295
+    rows[1].action = 17
+    rows[2].action = 3
+    rows
+}
+
+test "one bounded window keeps Tab neighbors and substitutes a remote jump without intermediate rows" {
+    let rows = Vec.filled<BoardRow>(1024, BoardRow { widget: 18, height: 36.0, style: 4 })
+    let view = list_view(9, 420.0, 504.0)
+    view.current = 11
+    view.key = 1
+    let plan = panel_list(view, rows)
+    assert plan.extent == 43002.0 && plan.stride == 42.0
+    assert plan.main.w == 300.0 && plan.side.w == 0.0
+    assert plan.head.first == 10 && plan.head.end == 12 && plan.focus == 0
+    assert plan.previous.first == 9 && plan.previous.end == 10
+    assert plan.next.first == 12 && plan.next.end == 13
+    view.key = 9
+    let last = panel_list(view, rows)
+    assert last.focus == 1024 && last.reveal.y == 42966.0
+    assert last.next.first == 1023 && last.next.end == 1024
+    assert last.head.first == 10 && last.head.end == 12
+    view.key = 8
+    let first = panel_list(view, rows)
+    assert first.focus == 1 && first.previous.first == 0 && first.previous.end == 1
+    view.key = 13
+    assert panel_list(view, rows).focus == 13
+    view.key = 12
+    assert panel_list(view, rows).focus == 9
+    view.current = 0
+    assert panel_list(view, rows).focus == 0
+    view.current = 1025
+    assert panel_list(view, rows).focus == 0
+}
+
+test "a session confirmation shifts only later rows even when its own title is clipped away" {
+    let rows = list_sessions()
+    let view = list_view(5, 81.0, 281.0)
+    view.pending = 18
+    let all = panel_list(view, rows)
+    assert all.pending == 2 && all.extra == 41.0 && all.extent == 281.0
+    assert all.head.first == 1 && all.head.end == 2 && all.head.shift == 0.0
+    assert all.tail.first == 2 && all.tail.end == 3 && all.tail.shift == 41.0
+    assert all.main.w == 269.0 && all.main.h == 38.0 && all.side.x == 270.0
+    assert all.restore.w == 148.0 && all.review.x == 152.0 && all.review.y == 40.0
+    assert all.confirm.y == 82.0 && all.confirm.h == 35.0
+    view.top = 164.0
+    view.bottom = 199.0
+    let confirm = panel_list(view, rows)
+    assert confirm.head.first == 1 && confirm.head.end == 2
+    assert confirm.next.first == 2 && confirm.next.shift == 41.0
+    view.top = 205.0
+    view.bottom = 281.0
+    let below = panel_list(view, rows)
+    assert below.head.first == below.head.end && below.tail.first == 2 && below.tail.shift == 41.0
+    assert below.previous.first == 1 && below.previous.shift == 0.0
+    view.pending = 4294967296
+    assert panel_list(view, rows).pending == 1
+    view.pending = 10
+    assert panel_list(view, rows).extent == 240.0
+}
+
+test "session columns navigate in reading order and vertical movement keeps the same child" {
+    let rows = list_sessions()
+    let view = list_view(5, 0.0, 164.0)
+    view.pending = 18
+    view.current = 2
+    view.key = 11
+    for expected in [1u32, 10, 13, 2] {
+        let right = panel_list(view, rows)
+        assert right.focus == 2 && right.column == expected
+        view.column = right.column
+    }
+    view.key = 10
+    for expected in [13u32, 10, 1, 0] {
+        let left = panel_list(view, rows)
+        assert left.focus == 2 && left.column == expected
+        view.column = left.column
+    }
+    for column in [0u32, 1, 10, 13] {
+        view.column = column
+        view.key = 7
+        let down = panel_list(view, rows)
+        assert down.focus == 3 && down.column == column
+        view.key = 6
+        let up = panel_list(view, rows)
+        assert up.focus == 1 && up.column == column
+    }
+    view.column = 13
+    view.key = 9
+    assert panel_list(view, rows).reveal.y == 245.0
+    view.column = 2
+    view.key = 6
+    assert panel_list(view, rows).column == 1
+    view.column = 10
+    view.current = 1
+    view.key = 13
+    assert panel_list(view, rows).focus == 2
+    view.current = 3
+    view.key = 12
+    assert panel_list(view, rows).focus == 2
+    view.column = 2
+    assert panel_list(view, rows).focus == 0
+}
+
+test "resources skip readouts even across a page and reserve only focusable neighbors" {
+    let rows = Vec.filled<BoardRow>(12, BoardRow { widget: 15, height: 35.0 })
+    rows[1].style = 1
+    rows[5].style = SCAN_TOGGLE
+    rows[10].style = 1
+    let view = list_view(RESOURCES, 123.0, 287.0)
+    view.current = 6
+    let plan = panel_list(view, rows)
+    assert plan.head.first == 3 && plan.head.end == 7
+    assert plan.previous.first == 1 && plan.next.first == 10
+    assert plan.side.w == 85.0 && plan.main.w == 212.0
+    for key in [7u32, 9, 13] {
+        view.key = key
+        let next = panel_list(view, rows)
+        assert next.focus == 11 && next.reveal.x == 215.0 && next.reveal.y == 410.0
+    }
+    for key in [6u32, 8, 12] {
+        view.key = key
+        assert panel_list(view, rows).focus == 2
+    }
+    view.current = 4
+    assert panel_list(view, rows).focus == 0
+    view.current = 6
+    view.column = 1
+    assert panel_list(view, rows).focus == 0
+}
+
+test "recovery never borrows session buttons and stale or empty viewports cannot take focus" {
+    let rows = [BoardRow { widget: 19, action: 17, height: 38.0 }]
+    let view = list_view(5, 0.0, 38.0)
+    view.pending = 18
+    view.key = 11
+    view.current = 1
+    let plan = panel_list(view, rows)
+    assert plan.extent == 38.0 && plan.pending == 0 && plan.confirm.w == 0.0
+    assert plan.column == 1 && plan.restore.w == 0.0 && plan.review.w == 0.0
+    view.width = 20.0
+    assert panel_list(view, rows).side.x == 0.0
+    view.width = 0.0
+    assert panel_list(view, rows).focus == 0
+    view.width = 300.0
+    view.bottom = 0.0
+    assert panel_list(view, rows).head.end == 0
+    view.top = 38.0
+    view.bottom = 92.0
+    assert panel_list(view, rows).focus == 0
+    view.panel = 4
+    assert panel_list(view, rows).extent == 0.0
+    assert panel_list(view, []).extent == 0.0
+}
+
+test "clipping agrees with independent row intersections across gaps and every pending index" {
+    let rows = list_sessions()
+    for pending in [0u64, 4294967296, 18, 4] {
+        for offset in 0..97 {
+            let top = offset.to_f32() * 3.0 - 5.0
+            let view = list_view(5, top, top + 4.0)
+            view.pending = pending
+            let plan = panel_list(view, rows)
+            let y: f32 = 0.0
+            for i in 0..rows.len() {
+                let extra: f32 = if pending == rows[i].action.to_u64() + 1 { 41.0 } else { 0.0 }
+                let shown = (i >= plan.head.first && i < plan.head.end) || (i >= plan.tail.first && i < plan.tail.end)
+                assert shown == (y < view.bottom && y + 76.0 + extra > view.top)
+                if shown { assert panel_y(plan, rows, i) == y }
+                y = y + 82.0 + extra
+            }
+            assert plan.extent == y - 6.0
+        }
+    }
+}
+
+test "Tab registers just the adjacent stop across a block boundary and never grabs focus" {
+    let rows = Vec.filled<BoardRow>(32, BoardRow { widget: 15, height: 35.0 })
+    rows[2].style = 1
+    rows[29].style = SCAN_TOGGLE
+    let view = list_view(RESOURCES, -450.0, -5.0)
+    assert panel_list(view, rows).next.end == 0
+    view.key = 1
+    let forward = panel_list(view, rows)
+    assert forward.next.first == 2 && forward.next.end == 3
+    assert forward.head.end == 0 && forward.previous.end == 0 && forward.focus == 0
+    view.top = forward.extent
+    view.bottom = forward.extent + 400.0
+    let back = panel_list(view, rows)
+    assert back.previous.first == 29 && back.previous.end == 30
+    assert back.head.end == 0 && back.next.end == 0 && back.focus == 0
+}
+
+test "publication indexes one mixed session list and separates captions and ordinary controls" {
+    let doc = Document { header: BoardHeader {}, rows: Vec.new<BoardRow>(), text: std.bytes.Bytes.new() }
+    let short = BoardRow { widget: 17, action: 12, height: 38.0 }
+    let tall = BoardRow { widget: 17, action: 8, height: 76.0, argument: 80 }
+    doc.rows.push(short)
+    doc.rows.push(tall)
+    doc.rows.push(BoardRow { widget: 17, action: 5, height: 38.0 })
+    caption(mut doc, "Outras")
+    doc.rows.push(tall)
+    doc.rows.push(BoardRow { widget: 17, action: 3, height: 38.0 })
+    doc.rows.push(BoardRow { widget: 19, action: 1, height: 38.0 })
+    doc.rows.push(BoardRow { widget: 19, action: 2 })
+    let rows = Vec.filled<BoardRow>(8, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(16, 0)
+    assert publish_doc(mut doc, mut rows, mut bytes).rows == 8
+    assert rows[0].run == 3 && rows[1].run == 0 && rows[2].run == 0 && rows[3].run == 0
+    assert rows[4].run == 2 && rows[5].run == 0 && rows[6].run == 1 && rows[7].run == 0
+    assert rows[2].offset == 38.0 && rows[5].offset == 0.0
+    let view = list_view(5, 128.0, 160.0)
+    view.pending = 9
+    let plan = panel_list(view, rows[0..3])
+    assert plan.extent == 205.0 && plan.pending == 2 && plan.confirm.y == 82.0
+    assert plan.head.first == 1 && plan.head.end == 2 && plan.tail.end == 2
+    view.pending = 4
+    let reverse = panel_list(view, rows[4..6])
+    assert reverse.extent == 161.0 && reverse.pending == 2 && reverse.confirm.y == 44.0
+    assert reverse.tail.end == 2
+}
+
+test "arrows and paging across mixed heights only focus actions present at the destination" {
+    let rows = list_sessions()
+    rows[1] = BoardRow { widget: 17, action: 17, height: 38.0 }
+    rows[2].offset = -38.0
+    let view = list_view(5, 0.0, 126.0)
+    view.current = 1
+    view.column = 13
+    view.key = 7
+    let down = panel_list(view, rows)
+    assert down.focus == 2 && down.column == 0 && down.reveal.y == 82.0
+    view.key = 13
+    let jump = panel_list(view, rows)
+    assert jump.focus == 3 && jump.column == 13 && jump.reveal.y == 166.0
+    assert jump.extent == 202.0 && jump.next.first == 2
+    view.current = 2
+    view.column = 1
+    view.key = 11
+    assert panel_list(view, rows).column == 1
+    view.pending = 18
+    assert panel_list(view, rows).column == 2
+    view.column = 2
+    view.key = 7
+    let remove = panel_list(view, rows)
+    assert remove.focus == 3 && remove.column == 1 && remove.reveal.y == 167.0
+}
+
+test "mixed search keeps Home and End local while Tab skips intervening empty groups" {
+    let rows = Vec.filled<BoardRow>(12, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(256, 0)
+    let entries = [
+        BoardEntry { kind: 9, index: 1, space: 1 },
+        BoardEntry { kind: 9, index: 2, space: 1 },
+        BoardEntry { kind: 4, index: 3, space: 1 },
+        BoardEntry { kind: 4, index: 4, space: 1 }
+    ]
+    let result = board_search(Session { panel: 9 }, [], entries, [], [], mut rows, mut bytes)
+    assert result.rows == 7 && rows[0].run == 7 && rows[3].argument == 0
+    let view = list_view(9, 28.0, 108.0)
+    let plan = panel_list(view, rows[0..7])
+    assert plan.head.first == 1 && plan.head.end == 3 && plan.extent == 242.0
+    assert plan.previous.end == 0 && plan.next.first == 5 && plan.next.end == 6
+    view.current = 2
+    view.key = 9
+    let last = panel_list(view, rows[0..7])
+    assert last.focus == 3 && last.reveal.y == 68.0 && last.reveal.h == 34.0
+    view.current = 6
+    view.key = 8
+    let first = panel_list(view, rows[0..7])
+    assert first.focus == 6 && first.reveal.y == 164.0 && first.reveal.h == 36.0
+    view.top = 164.0
+    view.bottom = 208.0
+    view.key = 0
+    assert panel_list(view, rows[0..7]).previous.first == 2
+    rows[0].argument = 4294967295
+    view.key = 9
+    assert panel_list(view, rows[0..7]).focus == 6
+}

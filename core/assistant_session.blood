@@ -1,0 +1,183 @@
+namespace walden
+
+// One-shot consent covers one read of the active document. Text is held
+// by the native editor, never inside the route or across a DLL call.
+priv const GRANT_SELECTION: u32 = 13
+priv const READ_SELECTION: u32 = 38
+priv const SELECTION_READY: u32 = 14
+priv const ASK_LOCAL: u32 = 40
+priv const LOCAL_ANSWER: u32 = 2
+priv const END_EXCHANGE: u32 = 39
+priv const READING: u32 = 1
+priv const ASKING: u32 = 2
+priv const READ_TIMEOUT_NS: u64 = 3_000_000_000
+// Inventory and local inference each have a bounded native transport wait.
+priv const CHAT_TIMEOUT_NS: u64 = 225_000_000_000
+
+priv const NEED_PROMPT: u32 = 1
+priv const EMPTY_SELECTION: u32 = 2
+priv const STALE_SELECTION: u32 = 3
+priv const SELECTION_TIMEOUT: u32 = 4
+priv const LOCAL_TIMEOUT: u32 = 5
+priv const NO_DOCUMENT: u32 = 6
+priv const LOCAL_CANCELLED: u32 = 7
+priv const MODEL_UNAVAILABLE: u32 = 8
+priv const LOCAL_DRAINING: u32 = 9
+
+@repr(C) @derive(Copy)
+pub struct Conversation {
+    pending: u32 = 0
+    notice: u32 = 0
+    owner: u32 = 0
+    has_excerpt: u32 = 0
+    generation: u64 = 0
+    ticket: u64 = 0
+    until_ns: u64 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct LocalEvent {
+    kind: u32
+    id: u32
+    ticket: u64 = 0
+    now_ns: u64 = 0
+    generation: u64 = 0
+    ready: u32 = 0
+    empty: u32 = 0
+    valid_model: u32 = 0
+    failed: u32 = 0
+    occupied: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct LocalEffects {
+    read: u32 = 0
+    preview: u32 = 0
+    submit: u32 = 0
+    include_excerpt: u32 = 0
+    show: u32 = 0
+    clear: u32 = 0
+}
+
+priv fn chat_visible(state: Session, id: u32) -> bool {
+    id != 0 && state.active == id && state.presentation == 0 && state.panel == 2
+}
+
+priv fn end_chat(mut chat: Conversation, notice: u32) -> LocalEffects {
+    chat = Conversation { notice }
+    LocalEffects { clear: 1 }
+}
+
+priv fn read_selection(mut state: Session, mut tabs: [Tab], mut chat: Conversation, event: LocalEvent) -> LocalEffects {
+    if chat.has_excerpt != 0 { return LocalEffects {} }
+    if event.ready == 0 || event.generation == 0 {
+        chat.notice = NO_DOCUMENT
+        return LocalEffects {}
+    }
+    // The grant and its consumption are indivisible to the event queue.
+    // Never wait for JavaScript while a grant is still reusable.
+    if transition(mut state, mut tabs, GRANT_SELECTION, event.id) == 0 { return LocalEffects {} }
+    if transition(mut state, mut tabs, SELECTION_READY, event.id) == 0 {
+        state.grant = 0
+        return LocalEffects {}
+    }
+    chat = Conversation {
+        pending: READING, ticket: event.ticket, owner: event.id,
+        generation: event.generation, until_ns: limit_ns(event.now_ns, READ_TIMEOUT_NS)
+    }
+    LocalEffects { read: 1 }
+}
+
+priv fn question(mut chat: Conversation, event: LocalEvent) -> LocalEffects {
+    if event.valid_model == 0 || event.empty != 0 {
+        chat.notice = NEED_PROMPT
+        return LocalEffects {}
+    }
+    if event.occupied != 0 {
+        chat.notice = LOCAL_DRAINING
+        return LocalEffects {}
+    }
+    let include = chat.has_excerpt
+    if include != 0 && (chat.owner != event.id || event.ready == 0 || event.generation != chat.generation) {
+        return end_chat(mut chat, STALE_SELECTION)
+    }
+    chat = Conversation {
+        pending: ASKING, owner: event.id, ticket: event.ticket, generation: event.generation,
+        until_ns: limit_ns(event.now_ns, CHAT_TIMEOUT_NS)
+    }
+    LocalEffects { submit: 1, include_excerpt: include }
+}
+
+priv fn chat_timeout(chat: Conversation) -> u32 {
+    if chat.pending == READING { SELECTION_TIMEOUT } else { LOCAL_TIMEOUT }
+}
+
+priv fn local_delivery(mut chat: Conversation, event: LocalEvent) -> LocalEffects {
+    if chat.ticket != event.ticket || chat.owner != event.id { return LocalEffects {} }
+    let excerpt = event.kind == SELECTION_READY
+    if excerpt && chat.pending != READING { return LocalEffects {} }
+    if !excerpt && chat.pending != ASKING { return LocalEffects {} }
+    if event.now_ns >= chat.until_ns {
+        let reason = chat_timeout(chat)
+        return end_chat(mut chat, reason)
+    }
+    if chat.generation != event.generation || (excerpt && event.ready == 0) {
+        return end_chat(mut chat, STALE_SELECTION)
+    }
+    if !excerpt {
+        if event.failed != 0 { return end_chat(mut chat, MODEL_UNAVAILABLE) }
+        chat = Conversation {}
+        return LocalEffects { show: 1 }
+    }
+    if event.empty != 0 {
+        chat = Conversation { notice: EMPTY_SELECTION }
+        return LocalEffects {}
+    }
+    chat = Conversation { owner: event.id, generation: event.generation, has_excerpt: 1 }
+    LocalEffects { preview: 1 }
+}
+
+@export("walden_assist_v3")
+pub fn assist(mut state: Session, mut tabs: [Tab], mut chat: Conversation, event: LocalEvent) -> LocalEffects {
+    if !chat_visible(state, event.id) { return LocalEffects {} }
+    if event.kind == END_EXCHANGE {
+        let message = if chat.pending == ASKING { LOCAL_CANCELLED } else { 0 }
+        return end_chat(mut chat, message)
+    }
+    if event.ticket == 0 { return LocalEffects {} }
+    if event.kind == SELECTION_READY || event.kind == LOCAL_ANSWER {
+        return local_delivery(mut chat, event)
+    }
+    if chat.pending != 0 { return LocalEffects {} }
+    if event.kind == READ_SELECTION { return read_selection(mut state, mut tabs, mut chat, event) }
+    if event.kind == ASK_LOCAL { return question(mut chat, event) }
+    LocalEffects {}
+}
+
+priv fn chat_deadline(mut wake: WakePlan, state: Session, mut chat: Conversation, now: u64) {
+    if chat.pending == 0 { return }
+    let shown = chat_visible(state, chat.owner)
+    if shown && now < chat.until_ns {
+        wake.next_ns = std.num.min(wake.next_ns, chat.until_ns - now)
+        return
+    }
+    let reason = if shown { chat_timeout(chat) } else { 0 }
+    end_chat(mut chat, reason)
+    wake.stop_chat = 1
+    wake.redraw = 1
+}
+
+priv fn chat_notice(status: u32) -> str {
+    match status {
+        NEED_PROMPT => "Preencha o nome do modelo local e a pergunta.",
+        EMPTY_SELECTION => "Selecione um trecho da página antes de permitir a leitura.",
+        STALE_SELECTION => "A página mudou. Selecione o trecho novamente para incluí-lo.",
+        SELECTION_TIMEOUT => "A página não respondeu. Você pode tentar outra vez ou perguntar sem o trecho.",
+        LOCAL_TIMEOUT => "O modelo demorou demais. O Walden deixou de aguardar a resposta.",
+        NO_DOCUMENT => "Espere a página terminar de carregar para permitir a leitura.",
+        LOCAL_CANCELLED => "O Walden deixou de aguardar. O modelo local pode continuar processando o pedido.",
+        MODEL_UNAVAILABLE => "Não foi possível iniciar a consulta local. Tente novamente.",
+        LOCAL_DRAINING => "O pedido anterior ainda está terminando. Aguarde antes de tentar novamente.",
+        _ => "",
+    }
+}

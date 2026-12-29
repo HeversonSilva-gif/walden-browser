@@ -1,0 +1,128 @@
+namespace walden
+
+// Physical outer pixels. Reserve the measured frame and scale only client
+// minima and spacing. All divisions round the minimum outwards.
+@derive(Copy)
+priv struct TileLimits {
+    min_w: u64 = 0
+    min_h: u64 = 0
+    frame_w: u64 = 0
+    frame_h: u64 = 0
+    gap: u64 = 0
+}
+
+priv fn tile_metrics(mut limits: TileLimits, item: TileWindow) -> bool {
+    let dpi = item.dpi.to_u64()
+    let w = (195 * dpi + 95) / 96
+    let h = (110 * dpi + 95) / 96
+    let x = item.frame_w.to_u64()
+    let y = item.frame_h.to_u64()
+    if item.current.w.to_u64() < w + x || item.current.h.to_u64() < h + y { return false }
+    limits.min_w = std.num.max(limits.min_w, w)
+    limits.min_h = std.num.max(limits.min_h, h)
+    limits.frame_w = std.num.max(limits.frame_w, x)
+    limits.frame_h = std.num.max(limits.frame_h, y)
+    limits.gap = std.num.max(limits.gap, (6 * dpi + 95) / 96)
+    true
+}
+
+@derive(Copy)
+priv struct TileSize {
+    w: u64 = 0
+    h: u64 = 0
+}
+
+priv fn tile_size(width: u64, height: u64, m: TileLimits) -> TileSize {
+    if width < m.min_w + m.frame_w || height < m.min_h + m.frame_h { return TileSize {} }
+    let rw = width - m.frame_w
+    let rh = height - m.frame_h
+    let w = std.num.min(rw, std.num.max(m.min_w, rh * 16 / 9))
+    let h = std.num.min(rh, std.num.max(m.min_h, (w * 9 + 8) / 16))
+    TileSize { w: w + m.frame_w, h: h + m.frame_h }
+}
+
+@derive(Copy)
+priv struct TileGrid {
+    columns: u64 = 0
+    lines: u64 = 0
+    slots: u64 = 0
+    x: i64 = 0
+    y: i64 = 0
+    cell: TileSize = TileSize {}
+    gap: u64 = 0
+}
+
+// At most 28 candidates per free strip. The featured window occupies a
+// two-by-two block. Remaining windows keep tab order around that block.
+priv fn try_tiles(mut best: TileGrid, area: PlayerBox, m: TileLimits, slots: u64, span: u64, gap: u64) {
+    if area.right <= area.left || area.bottom <= area.top { return }
+    let width = (area.right - area.left).to_u64()
+    let height = (area.bottom - area.top).to_u64()
+    for i in 0..slots {
+        let columns = i + 1
+        let lines = (slots + columns - 1) / columns
+        if columns < span || lines < span { continue }
+        let dx = (columns - 1) * gap
+        let dy = (lines - 1) * gap
+        if width <= dx || height <= dy { continue }
+        let cell = tile_size((width - dx) / columns, (height - dy) / lines, m)
+        if cell.w <= best.cell.w { continue }
+        best = TileGrid {
+            columns, lines, slots, cell, gap,
+            x: area.left + ((width - dx - cell.w * columns) / 2).to_i64(),
+            y: area.top + ((height - dy - cell.h * lines) / 2).to_i64()
+        }
+    }
+}
+
+// PiPs are always on top. Keep the native Resources controls reachable.
+priv fn tile_grid(area: PlayerBox, controls: Bounds, m: TileLimits, count: u64, featured: bool) -> TileGrid {
+    let slots = if featured { count + 3 } else { count }
+    let span: u64 = if featured { 2 } else { 1 }
+    let keep = player_box(controls)
+    let best = TileGrid {}
+    let clear = common_span(area.left, area.right, keep.left, keep.right) == 0 ||
+        common_span(area.top, area.bottom, keep.top, keep.bottom) == 0
+    for gap in [m.gap, 0] {
+        if clear {
+            try_tiles(mut best, area, m, slots, span, gap)
+        } else {
+            try_tiles(mut best, PlayerBox { right: keep.left, ..area }, m, slots, span, gap)
+            try_tiles(mut best, PlayerBox { left: keep.right, ..area }, m, slots, span, gap)
+            try_tiles(mut best, PlayerBox { bottom: keep.top, ..area }, m, slots, span, gap)
+            try_tiles(mut best, PlayerBox { top: keep.bottom, ..area }, m, slots, span, gap)
+        }
+        if best.columns != 0 { break }
+    }
+    best
+}
+
+priv fn place_tiles(mut rows: [TileWindow], g: TileGrid, limits: TileLimits, hero: u64) {
+    let dx = g.cell.w + g.gap
+    let dy = g.cell.h + g.gap
+    let slot: u64 = 0
+    for i in 0..rows.len() {
+        let size = g.cell
+        let x: u64 = 0
+        let y: u64 = 0
+        if i == hero {
+            size = tile_size(dx + g.cell.w, dy + g.cell.h, limits)
+            x = (dx + g.cell.w - size.w) / 2
+            y = (dy + g.cell.h - size.h) / 2
+        } else {
+            if hero < rows.len() {
+                while slot / g.columns < 2 && slot % g.columns < 2 { slot = slot + 1 }
+            }
+            let line = slot / g.columns
+            x = slot % g.columns * dx
+            y = line * dy
+            if line + 1 == g.lines { x = x + (g.columns * g.lines - g.slots) * dx / 2 }
+            if hero < rows.len() && rows.len() == 2 && g.columns == 3 { y = dy / 2 }
+            slot = slot + 1
+        }
+        rows[i].target = Bounds {
+            x: window_pixel(g.x + x.to_i64()), y: window_pixel(g.y + y.to_i64()),
+            w: size.w.to_u32(), h: size.h.to_u32()
+        }
+    }
+}

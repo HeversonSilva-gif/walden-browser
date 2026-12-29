@@ -1,0 +1,124 @@
+namespace walden
+
+// All coordinates are absolute outer-window pixels. Signed wide intermediates
+// keep a monitor on the left or above the primary display in the same system.
+@derive(Copy)
+priv struct PlayerBox {
+    left: i64
+    top: i64
+    right: i64
+    bottom: i64
+}
+
+priv fn player_box(rect: Bounds) -> PlayerBox {
+    let left = rect.x.to_i64()
+    let top = rect.y.to_i64()
+    PlayerBox { left, top, right: left + rect.w.to_i64(), bottom: top + rect.h.to_i64() }
+}
+
+priv fn common_span(a: i64, b: i64, c: i64, d: i64) -> u64 {
+    let lo = std.num.max(a, c)
+    let hi = std.num.min(b, d)
+    if lo < hi { (hi - lo).to_u64() } else { 0 }
+}
+
+priv fn window_pixel(value: i64) -> i32 {
+    std.num.clamp(value, -2147483648, 2147483647).to_i32()
+}
+
+priv fn displacement(x: i64, y: i64) -> u64 {
+    if x < y { (y - x).to_u64() } else { (x - y).to_u64() }
+}
+
+@derive(Copy)
+priv struct PlayerScore {
+    x: i64
+    y: i64
+    covered: u64 = 0
+    distance: u64 = 0
+    obscured: u32 = 0
+}
+
+priv fn score_player(x: i64, y: i64, w: i64, h: i64, target: Corner, others: [PlayerBox]) -> PlayerScore {
+    let score = PlayerScore {
+        x, y, distance: displacement(x, target.left.to_i64()) + displacement(y, target.top.to_i64())
+    }
+    for peer in others {
+        let width = common_span(x, x + w, peer.left, peer.right)
+        if width == 0 { continue }
+        let height = common_span(y, y + h, peer.top, peer.bottom)
+        if height == 0 { continue }
+        let overlap = width * height
+        score.covered = score.covered + std.num.min(overlap, std.u64.MAX - score.covered)
+        // Prefer leaving the existing title bars usable on crowded displays.
+        if y <= peer.top && x <= peer.left && x + w >= peer.right {
+            score.obscured = score.obscured + 1
+        }
+    }
+    score
+}
+
+// Iteration order of the host window map must not break a tie.
+priv fn better_player(candidate: PlayerScore, best: PlayerScore) -> bool {
+    if candidate.obscured != best.obscured { return candidate.obscured < best.obscured }
+    if candidate.covered != best.covered { return candidate.covered < best.covered }
+    if candidate.distance != best.distance { return candidate.distance < best.distance }
+    if candidate.y != best.y { return candidate.y > best.y }
+    candidate.x > best.x
+}
+
+priv fn add_edge(mut axis: Vec<i64>, value: i64, min: i64, max: i64) {
+    if value < min || value > max { return }
+    for edge in axis {
+        if edge == value { return }
+    }
+    axis.push(value)
+}
+
+priv fn player_edges(first: i64, limit: i64, extent: i64, target: i64, others: [PlayerBox], horizontal: bool) -> Vec<i64> {
+    let last = std.num.max(first, limit - extent)
+    let points = Vec.with_capacity<i64>(3 + 3 * others.len())
+    add_edge(mut points, target, first, last)
+    add_edge(mut points, first, first, last)
+    add_edge(mut points, last, first, last)
+    for item in others {
+        let start = if horizontal { item.left } else { item.top }
+        let end = if horizontal { item.right } else { item.bottom }
+        add_edge(mut points, start - extent, first, last)
+        add_edge(mut points, end, first, last)
+        // A staggered alternative keeps a grab area when tiling is impossible.
+        add_edge(mut points, start + 24, first, last)
+    }
+    points
+}
+
+@export("walden_pip_origin_v1")
+pub fn pip_origin(work: Bounds, width: u32, height: u32, number: u32, occupied: [Bounds]) -> Corner {
+    let preferred = pip_corner(work.w, work.h, width, height, number)
+    let area = player_box(work)
+    let target = Corner {
+        left: window_pixel(area.left + preferred.left.to_i64()),
+        top: window_pixel(area.top + preferred.top.to_i64())
+    }
+    if occupied.len() == 0 || occupied.len() >= 25 || width == 0 || height == 0 { return target }
+    let peers = Vec.with_capacity<PlayerBox>(occupied.len())
+    for rect in occupied {
+        let item = player_box(rect)
+        if common_span(area.left, area.right, item.left, item.right) == 0 { continue }
+        if common_span(area.top, area.bottom, item.top, item.bottom) == 0 { continue }
+        peers.push(item)
+    }
+    let w = width.to_i64()
+    let h = height.to_i64()
+    let best = score_player(target.left.to_i64(), target.top.to_i64(), w, h, target, peers)
+    if best.covered == 0 { return target }
+    let xs = player_edges(area.left, area.right, w, best.x, peers, true)
+    let ys = player_edges(area.top, area.bottom, h, best.y, peers, false)
+    for y in ys {
+        for x in xs {
+            let pick = score_player(x, y, w, h, target, peers)
+            if better_player(pick, best) { best = pick }
+        }
+    }
+    Corner { left: window_pixel(best.x), top: window_pixel(best.y) }
+}

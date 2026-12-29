@@ -1,23 +1,23 @@
 //! Névoa. All coordinates are logical points. The two vector sheets are
 //! rasterized during the build, the background is decoded once on launch.
+use crate::model::{board::Brush, visual};
 use egui::{
     Align2, Color32 as Color, FontFamily, FontId, Image, Pos2, Rect, Response, Sense, StrokeKind,
     TextureHandle, TextureOptions, Ui, pos2, vec2,
 };
 
 include!(concat!(env!("OUT_DIR"), "/icons.rs"));
-pub const BG: Color = Color::from_rgb(228, 234, 237);
 pub const FG: Color = Color::from_rgb(25, 47, 67);
-pub const INK: Color = Color::from_rgb(29, 56, 73);
 pub const BASE: Color = Color::from_rgb(238, 243, 246);
 pub const MUTED: Color = Color::from_rgb(52, 79, 100);
 pub const DIM: Color = Color::from_rgb(80, 101, 121);
 pub const ACCENT: Color = Color::from_rgb(37, 100, 130);
-pub const HOVER: Color = Color::from_rgb(213, 224, 230);
 pub const PANEL: Color = Color::from_rgb(251, 253, 254);
 pub const LINE: Color = Color::from_rgb(205, 217, 225);
-pub const WHITE: Color = Color::WHITE;
-pub const FADED: Color = Color::from_rgb(155, 173, 186);
+
+pub fn bounds(r: visual::Bounds) -> Rect {
+    area(r.x, r.y, r.w, r.h)
+}
 
 pub fn area(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w.max(0.), h.max(0.)))
@@ -54,16 +54,52 @@ pub fn tap(ui: &Ui, id: impl egui::AsIdSalt, r: Rect) -> Response {
     ui.interact(r, ui.scope_id().with(id), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
-pub fn shadow(ui: &Ui, r: Rect, radius: u8) {
-    for spread in (1..=8).rev() {
-        let n = spread as f32;
-        fill(
-            ui,
-            r.translate(vec2(0., n * 0.8)).expand(n),
-            radius + spread,
-            Color::from_rgba_unmultiplied(41, 80, 110, 3),
-        );
+
+pub fn focus_ring(ui: &Ui, rect: Rect, radius: u8) {
+    let ring = &visual::nevoa().focus;
+    let painter = ui.painter();
+    painter.rect_stroke(
+        rect.expand(ring.halo_width),
+        radius,
+        (ring.halo_width, ink(ring.halo)),
+        StrokeKind::Inside,
+    );
+    painter.rect_stroke(
+        rect,
+        radius,
+        (ring.width, ink(ring.ink)),
+        StrokeKind::Inside,
+    );
+}
+
+// Reusable palette entries are shared with the panels. Other brushes arrive as RGBA.
+pub fn ink(value: u32) -> Color {
+    const PALETTE: [Color; 8] = [
+        Color::TRANSPARENT,
+        FG,
+        BASE,
+        MUTED,
+        DIM,
+        ACCENT,
+        PANEL,
+        LINE,
+    ];
+    PALETTE.get(value as usize).copied().unwrap_or_else(|| {
+        let [r, g, b, a] = value.to_be_bytes();
+        Color::from_rgba_unmultiplied(r, g, b, a)
+    })
+}
+
+pub fn feedback(ui: &Ui, hit: &Response, style: &visual::Style, brush: Brush) -> Color {
+    let background = if hit.hovered() {
+        brush.hover
+    } else {
+        brush.fill
+    };
+    if background != 0 {
+        fill(ui, hit.rect, style.radius as u8, ink(background));
     }
+    ink(brush.ink)
 }
 
 pub struct Art {
@@ -107,10 +143,11 @@ impl Art {
         }
         ctx.set_fonts(fonts);
         ctx.set_visuals(egui::Visuals::light());
+        let theme = visual::nevoa();
         ctx.global_style_mut(|s| {
-            s.animation_time = 0.1;
+            s.animation_time = theme.transition;
             s.visuals.override_text_color = Some(FG);
-            s.visuals.selection.bg_fill = Color::from_rgb(179, 214, 230);
+            s.visuals.selection.bg_fill = ink(theme.selection);
             s.visuals.selection.stroke.color = FG;
         });
         let image = image::load_from_memory_with_format(
@@ -180,40 +217,44 @@ impl Art {
         );
     }
 
-    pub fn wordmark(&self, ui: &Ui, center: Pos2, sz: f32) {
+    pub fn wordmark(&self, ui: &Ui, center: Pos2, sz: f32, name: &str, color: Color) {
+        let style = visual::nevoa().wordmark;
         let mut job = egui::text::LayoutJob::default();
         job.append(
-            "Walden",
+            name,
             0.,
             egui::TextFormat {
                 font_id: FontId::new(sz, self.serif.clone()),
-                color: INK,
-                extra_letter_spacing: -sz * 0.056,
+                color,
+                extra_letter_spacing: sz * style.tracking,
                 ..Default::default()
             },
         );
         let texture = ui.painter().layout_job(job);
-        let mark = sz * 0.88;
-        let gap = sz * 0.16;
+        let mark = sz * style.logo;
+        let gap = sz * style.gap;
         let left = center.x - (texture.size().x + mark + gap) / 2.;
         self.icon(
             ui,
             "W",
-            pos2(left + mark / 2., center.y - mark * 0.015),
+            pos2(left + mark / 2., center.y - mark * style.logo_lift),
             mark,
-            INK,
+            color,
         );
         ui.painter().galley(
             pos2(
                 left + mark + gap,
-                center.y - texture.size().y / 2. - sz * 0.045,
+                center.y - texture.size().y / 2. - sz * style.type_lift,
             ),
             texture,
-            INK,
+            color,
         );
     }
 
     pub fn backdrop(&self, ui: &Ui, r: Rect, corner: u8) {
+        if !r.is_positive() {
+            return;
+        }
         let src = self.backdrop.resolution_vec2();
         let scale = (r.width() / src.x).max(r.height() / src.y);
         let uv = Rect::from_center_size(pos2(0.5, 0.5), r.size() / (src * scale));
@@ -223,46 +264,32 @@ impl Art {
             .paint_at(ui, r);
     }
 
-    pub fn tool(
+    pub(crate) fn row_content(
         &self,
         ui: &Ui,
         r: Rect,
-        name: &str,
-        tip: &str,
-        active: bool,
-        enabled: bool,
-    ) -> bool {
-        let response = tap(ui, (name, tip, r.left() as i32, r.top() as i32), r);
-        if enabled && (response.hovered() || active) {
-            fill(ui, r, 10, HOVER)
-        }
-        let color = if !enabled {
-            FADED
-        } else if active {
-            ACCENT
-        } else {
-            MUTED
-        };
-        self.icon(ui, name, r.center(), 17., color);
-        enabled && response.on_hover_text(tip).clicked()
-    }
-
-    pub fn row(&self, ui: &Ui, r: Rect, key: &str, icon: &str, text: &str, active: bool) -> bool {
-        let response = tap(ui, (key, r.top() as i32), r);
-        if response.hovered() || active {
-            fill(ui, r, 9, if active { BASE } else { HOVER })
-        }
-        let color = if active { ACCENT } else { MUTED };
-        self.icon(ui, icon, pos2(r.left() + 16., r.center().y), 17., color);
-        if r.width() > 44. {
+        icon: &str,
+        text: &str,
+        color: Color,
+        theme: &visual::Theme,
+    ) {
+        let style = &theme.row;
+        self.icon(
+            ui,
+            icon,
+            pos2(r.left() + theme.row_icon_x, r.center().y),
+            style.icon_size,
+            color,
+        );
+        if r.width() > theme.row_min_width {
             line(
                 ui,
-                r.shrink2(vec2(0., 1.)).with_min_x(r.left() + 34.),
+                r.shrink2(vec2(0., 1.))
+                    .with_min_x(r.left() + theme.row_label_x),
                 text,
-                14.,
+                style.font_size,
                 color,
             )
         }
-        response.on_hover_text(text).clicked()
     }
 }

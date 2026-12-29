@@ -1,0 +1,135 @@
+namespace walden
+
+test "usable means both a complete document and a submission from its generation" {
+    let state = TimingState {}
+    let rows = Vec.filled<TimingSample>(64, TimingSample {})
+    let opening = [
+        TimingSignal { kind: TIME_OPEN, id: 2, ns: 10 },
+        TimingSignal { kind: TIME_FRAME, id: 2, generation: 3, ns: 12 },
+        TimingSignal { kind: TIME_DOCUMENT, id: 2, generation: 4, ns: 18, ready: 1, revoke: 1 },
+        TimingSignal { kind: TIME_FRAME, id: 8, generation: 4, ns: 19 },
+        TimingSignal { kind: TIME_FRAME, id: 2, generation: 4, ns: 9 }
+    ]
+    assert timing_events(mut state, mut rows, opening, 0) == 0
+    assert state.pending.id == 2 && rows[0].open_ns == 0
+    let rest = [
+        TimingSignal { kind: TIME_FRAME, id: 2, generation: 4, ns: 21 },
+        TimingSignal { kind: TIME_FRAME, id: 2, generation: 4, ns: 22 },
+        TimingSignal { kind: TIME_RESUME, id: 2, ns: 30 },
+        TimingSignal { kind: TIME_FRAME, id: 2, generation: 6, ns: 40 },
+        TimingSignal { kind: TIME_DOCUMENT, id: 2, generation: 6, ns: 52, ready: 1 }
+    ]
+    assert timing_events(mut state, mut rows, rest, 3) == 1
+    assert rows[0].open_ns == 11 && rows[1].open_ns == 0 && rows[0].resume_ns == 22
+    assert state.pending.id == 0 && state.first.generation == 0 && state.hidden == 3
+}
+
+test "a superseded switch, a replacement, a failure and a hidden surface never become samples" {
+    let state = TimingState {}
+    let rows = Vec.filled<TimingSample>(64, TimingSample {})
+    let events = [
+        TimingSignal { kind: TIME_SWITCH, id: 1, generation: 8, ns: 10 },
+        TimingSignal { kind: TIME_SWITCH, id: 2, generation: 9, ns: 20 },
+        TimingSignal { kind: TIME_FRAME, id: 1, generation: 8, ns: 25 },
+        TimingSignal { kind: TIME_CANCEL, id: 1 },
+        TimingSignal { kind: TIME_FRAME, id: 2, generation: 9, ns: 35 },
+        TimingSignal { kind: TIME_SWITCH, id: 1, generation: 8, ns: 40 },
+        TimingSignal { kind: TIME_DOCUMENT, id: 1, generation: 10, ns: 45, ready: 1, revoke: 1 },
+        TimingSignal { kind: TIME_OPEN, id: 3, ns: 50 },
+        TimingSignal { kind: TIME_DOCUMENT, id: 3, failed: 1, ns: 60 },
+        TimingSignal { kind: TIME_CANCEL, id: 3 },
+        TimingSignal { kind: TIME_RESUME, id: 5, ns: 70 },
+        TimingSignal { kind: TIME_CANCEL },
+        TimingSignal { kind: TIME_FRAME, id: 5, generation: 12, ns: 80 },
+        TimingSignal { kind: TIME_OPEN, id: 6, ns: 90 },
+        TimingSignal { kind: TIME_DOCUMENT, id: 6, generation: 13, ready: 1, blank: 1, ns: 95 }
+    ]
+    timing_events(mut state, mut rows, events, 0)
+    assert state.failed == 1 && state.cancelled == 4
+    assert rows[0].switch_ns == 15 && rows[1].switch_ns == 0
+    assert rows[0].open_ns == 0 && rows[0].resume_ns == 0 && state.pending.id == 0
+}
+
+test "an oversized timing batch cannot alter a live attempt or the cached counts" {
+    let state = TimingState { hidden: 4 }
+    let rows = Vec.filled<TimingSample>(64, TimingSample {})
+    let start = [TimingSignal { kind: TIME_SWITCH, id: 8, generation: 5, ns: 90 }]
+    assert timing_events(mut state, mut rows, start, 0) == 0
+    let events = Vec.filled<TimingSignal>(65, TimingSignal { kind: TIME_CANCEL })
+    assert timing_events(mut state, mut rows, events, 9) == 0
+    assert state.pending.id == 8 && state.cancelled == 0 && state.hidden == 4
+    let done = [TimingSignal { kind: TIME_FRAME, id: 8, generation: 5, ns: 100 }]
+    assert timing_events(mut state, mut rows, done, 0) == 1
+    assert rows[0].switch_ns == 10 && state.pending.id == 0
+}
+
+test "PiP compares deferred deliveries to their own periods without changing the wake" {
+    let tabs = Vec.filled<Tab>(18, Tab { id: 1, space: 1, floating: 1 })
+    let frames = [
+        PendingFrame { id: 1, received: 2, submitted: 1, elapsed_ns: 31000000, floating: 1, focused: 1 },
+        PendingFrame { id: 2, received: 2, submitted: 1, elapsed_ns: 31000000, floating: 1 }
+    ]
+    let wake = deadline(Session {}, tabs, Deadlines {}, mut frames)
+    assert wake.next_ns == 2000000 && frames[0].period_ms == 33 && frames[1].period_ms == 83
+    let events = [
+        TimingSignal { kind: TIME_PIP, period_ms: frames[0].period_ms, ns: 66000000 },
+        TimingSignal { kind: TIME_PIP, period_ms: frames[1].period_ms, ns: 100000000 },
+        TimingSignal { kind: TIME_PIP, period_ms: 83, ns: 82000000 },
+        TimingSignal { kind: TIME_PIP, ns: 100000000 }
+    ]
+    let state = TimingState {}
+    let rows = Vec.filled<TimingSample>(64, TimingSample {})
+    timing_events(mut state, mut rows, events, 0)
+    assert state.scheduled == 2 && state.late == 1
+}
+
+test "a redraw disarms an old deferral once and idle or disabled probes never request a write" {
+    let tabs = [Tab { id: 1, space: 1, floating: 1 }]
+    let clock = Deadlines { measuring: 1 }
+    let probe = TimingProbe { seen: 7, deferred_ms: 33 }
+    let frames = [PendingFrame { id: 1, received: 7, submitted: 7, elapsed_ns: 1, floating: 1, redraw: 1, probe }]
+    let redraw = deadline(Session {}, tabs, clock, mut frames)
+    assert redraw.next_ns == 32999999 && frames[0].probe.refresh == 1 && frames[0].probe.deferred_ms == 0
+    frames[0].redraw = 0
+    assert deadline(Session {}, tabs, clock, mut frames).next_ns == std.u64.MAX
+    assert frames[0].probe.refresh == 0 && frames[0].paint == 0
+    frames[0].received = 8
+    assert deadline(Session {}, tabs, clock, mut frames).next_ns == redraw.next_ns
+    assert frames[0].probe.refresh == 1
+    assert deadline(Session {}, tabs, Deadlines {}, mut frames).next_ns == redraw.next_ns
+    assert frames[0].probe.refresh == 0 && frames[0].paint == 0
+}
+
+test "independent columns wrap at 64 and a report never sorts the stored observations" {
+    let state = TimingState {}
+    let rows = Vec.filled<TimingSample>(64, TimingSample {})
+    for i in 0..65 {
+        let events = [
+            TimingSignal { kind: TIME_SWITCH, id: 2, generation: 7, ns: 1 },
+            TimingSignal { kind: TIME_FRAME, id: 2, generation: 7, ns: (i + 1) * 1000000 + 1 }
+        ]
+        timing_events(mut state, mut rows, events, 0)
+    }
+    assert state.switch_next == 1 && state.open_next == 0 && state.resume_next == 0
+    assert timing_line(rows, TIME_SWITCH, "T") == "T (64) · mediana 34 ms · p95 62 ms"
+    assert rows[0].switch_ns == 65000000 && rows[1].switch_ns == 2000000
+    assert timing_line(rows, TIME_OPEN, "A") == "A · sem amostras"
+    rows[0].open_ns = 50
+    assert timing_line(rows, TIME_OPEN, "A") == "A (1) · última <1 ms"
+    for i in 0..19 { rows[i].open_ns = (20 - i) * 1000000 }
+    assert timing_line(rows, TIME_OPEN, "A") == "A (19) · mediana 11 ms"
+    rows[19].open_ns = 1000000
+    assert timing_line(rows, TIME_OPEN, "A") == "A (20) · mediana 11 ms · p95 19 ms"
+}
+
+test "the inactive report has only opt-in and a short output stays untouched" {
+    let rows = Vec.filled<BoardRow>(12, BoardRow { widget: 0 })
+    let text = Vec.filled<u8>(2048, 0)
+    let state = TimingState {}
+    let head = timing_report(state, [], mut rows, mut text)
+    assert head.rows == 2 && panel_route(RESOURCES, rows[1], 0).code == 130
+    let samples = Vec.filled<TimingSample>(64, TimingSample {})
+    let short = Vec.filled<u8>(2, 77)
+    assert timing_report(state, samples, mut rows, mut short).rows == 0
+    assert rows[1].action == 130 && short[0] == 77
+}

@@ -1,0 +1,218 @@
+namespace walden
+
+priv fn board_search(state: Session, query: [u8], items: [BoardEntry], fields: [SearchField], source: [u8], mut rows: [BoardRow], mut bytes: [u8]) -> BoardHeader {
+    let clauses = Vec.filled<SearchClause>(SEARCH_PARTS, SearchClause {})
+    let plan = catalog_plan(state, query, mut clauses)
+    if plan.error != 0 { return BoardHeader {} }
+    query_catalog(state, plan, query, clauses[0..plan.count.to_u64()], items, fields, source, mut rows, mut bytes)
+}
+
+priv fn search_fields(values: [str], mut source: std.bytes.Bytes) -> Vec<SearchField> {
+    let fields = Vec.with_capacity<SearchField>(values.len())
+    for value in values {
+        fields.push(SearchField { start: source.len().to_u32(), size: value.len().to_u32() })
+        source.push_str(value)
+    }
+    fields
+}
+
+test "bookmarks rank exact and prefix first and keep newest ties without leaking tabs" {
+    let source = std.bytes.Bytes.new()
+    let fields = search_fields(["Clube do café", "Café editorial", "CAFE", "Café", "Cafezal", "Mais Café", "Café", "Café"], mut source)
+    let items = [
+        BoardEntry { kind: 4, space: 1, index: 10, end: 1 },
+        BoardEntry { kind: 4, space: 1, index: 20, end: 2 },
+        BoardEntry { kind: 4, space: 1, index: 30, end: 3 },
+        BoardEntry { kind: 4, space: 1, index: 40, end: 4 },
+        BoardEntry { kind: 4, space: 1, index: 50, end: 5 },
+        BoardEntry { kind: 4, space: 1, index: 60, end: 6 },
+        BoardEntry { kind: 9, space: 1, index: 70, end: 7 },
+        BoardEntry { kind: 4, space: 2, index: 80, end: 8 }
+    ]
+    let state = Session { panel: 4, space: 1 }
+    let rows = Vec.filled<BoardRow>(12, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(512, 0)
+    let query = std.bytes.of_str("CAFÉ")
+    assert board_search(state, query, items, fields, source, mut rows, mut bytes).rows == 6
+    let expected = [40u32, 30, 50, 20, 60, 10]
+    for i in 0..expected.len() {
+        assert rows[i].action == expected[i] && rows[i].style == 4 && rows[i].widget == 18
+        assert rows[i].height == 36.0 && read_label(bytes, rows[i].icon) == "star"
+    }
+    assert rows[0].other.size == 0 && result_route(4, rows[0]).arg == 40
+    state.space = 2
+    assert board_search(state, query, items, fields, source, mut rows, mut bytes).rows == 1
+    assert rows[0].action == 80
+}
+
+test "terms cross fields but quoted text stays together and saved pages restore by session index" {
+    let source = std.bytes.Bytes.new()
+    let fields = search_fields([
+        "Porto", "https://rio.invalid/azul",
+        "Voltar", "Mapa do Rio Azul", "https://porto.invalid/",
+        "Rio azul e o Porto",
+        "Porto Rio", "Azul",
+        "Refúgio", "Rio Azul", "https://porto.invalid/"
+    ], mut source)
+    let items = [
+        BoardEntry { kind: 9, space: 1, index: 90, end: 2 },
+        BoardEntry { kind: 1, space: 1, index: 10, linked: 1, end: 5 },
+        BoardEntry { kind: 1, space: 1, index: 12, end: 6 },
+        BoardEntry { kind: 4, space: 1, index: 2, end: 8 },
+        BoardEntry { kind: 5, pages: 1, space: 1, index: 8, end: 11 }
+    ]
+    let state = Session { panel: 9, space: 1 }
+    let rows = Vec.filled<BoardRow>(9, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(512, 0)
+    let words = std.bytes.of_str("  porto   RIO\tazul ")
+    assert board_search(state, words, items, fields, source, mut rows, mut bytes).rows == 9
+    assert rows[1].style == 9 && rows[1].action == 90
+    assert rows[1].other.size == 0 && result_route(9, rows[1]).arg == 90
+    assert read_label(bytes, rows[5].label) == "Favoritos"
+    assert rows[6].style == 4 && rows[6].action == 2
+    let phrase = std.bytes.of_str("\"rio azul\" porto")
+    assert board_search(state, phrase, items, fields, source, mut rows, mut bytes).rows == 7
+    assert read_label(bytes, rows[0].label) == "Abas" && read_label(bytes, rows[1].label) == "Notas"
+    assert rows[2].action == 12 && rows[2].style == 0
+    assert rows[3].action == 10 && rows[3].style == 1
+    assert read_label(bytes, rows[4].label) == "Favoritos" && read_label(bytes, rows[5].label) == "Sessões"
+    assert rows[6].action == 8 && rows[6].style == 5 && read_label(bytes, rows[6].icon) == "folder"
+    let label = std.bytes.of_str("refugio")
+    assert board_search(state, label, items, fields, source, mut rows, mut bytes).rows == 5
+    assert rows[4].style == 5 && rows[4].action == 8
+    let empty = std.bytes.of_str("  \"\" ")
+    assert board_search(state, empty, items, fields, source, mut rows, mut bytes).rows == 7
+    assert rows[6].style == 4 && rows[6].action == 2
+}
+
+test "tabs retain native order for ties and unicode substrings survive accent folding" {
+    let source = std.bytes.Bytes.new()
+    let fields = search_fields(["Guia de Ação 日本🌱", "AÇÃO", "Ação agora", "ação", "Guia de ação"], mut source)
+    let items = [
+        BoardEntry { kind: 9, space: 3, index: 51, end: 1 },
+        BoardEntry { kind: 9, space: 3, index: 73, end: 2 },
+        BoardEntry { kind: 9, space: 3, index: 65, end: 3 },
+        BoardEntry { kind: 9, space: 3, index: 14, end: 4 },
+        BoardEntry { kind: 9, space: 3, index: 6, end: 5 }
+    ]
+    let state = Session { panel: 9, space: 3 }
+    let rows = Vec.filled<BoardRow>(9, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(512, 0)
+    let query = std.bytes.of_str("acao")
+    assert board_search(state, query, items, fields, source, mut rows, mut bytes).rows == 8
+    let expected = [73u32, 14, 65, 51, 6]
+    for i in 0..expected.len() {
+        assert rows[i + 1].action == expected[i] && rows[i + 1].style == 9 && rows[i + 1].height == 34.0
+    }
+    let fragment = std.bytes.of_str("本🌱  çã")
+    assert board_search(state, fragment, items, fields, source, mut rows, mut bytes).rows == 4
+    assert rows[1].action == 51
+    let typing = std.bytes.of_str("\"de ação 日")
+    assert board_search(state, typing, items, fields, source, mut rows, mut bytes).rows == 4
+    assert rows[1].action == 51
+}
+
+test "unfiltered collections need only metadata and never show saved sessions" {
+    let items = [
+        BoardEntry { kind: 1, space: 1, index: 6, end: 0 },
+        BoardEntry { kind: 5, pages: 1, space: 1, index: 9, end: 0 },
+        BoardEntry { kind: 9, space: 1, index: 42, end: 0 },
+        BoardEntry { kind: 4, space: 1, index: 5, end: 0 }
+    ]
+    let state = Session { panel: 9, space: 1 }
+    let rows = Vec.filled<BoardRow>(8, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(512, 0)
+    let empty = Vec.new<u8>()
+    let fields = Vec.new<SearchField>()
+    assert board_search(state, empty, items, fields, empty, mut rows, mut bytes).rows == 6
+    assert rows[1].action == 42 && rows[3].action == 6 && rows[5].action == 5
+    state.panel = 4
+    state.space = 2
+    assert board_search(state, empty, items, fields, empty, mut rows, mut bytes).rows == 1
+    assert read_label(bytes, rows[0].label) == "Use Ctrl+D em uma página para guardá-la."
+    let query = std.bytes.of_str("ausente")
+    assert board_search(state, query, items, fields, empty, mut rows, mut bytes).rows == 1
+    assert read_label(bytes, rows[0].label) == "Nenhum resultado neste espaço."
+}
+
+test "invalid input and short output never publish partial search results" {
+    let state = Session { panel: 9, space: 2 }
+    let query = std.bytes.of_str("a")
+    let items = [BoardEntry { kind: 9, space: 2, index: 777, end: 2 }]
+    let fields = [SearchField { size: 1 }, SearchField { start: 1, size: 1 }]
+    let rows = Vec.filled<BoardRow>(5, BoardRow { widget: 99 })
+    let bytes = Vec.filled<u8>(512, 71)
+    let source = std.bytes.of_str("ab")
+    let invalid = [97u8, 255]
+    assert board_search(state, query, items, fields, invalid, mut rows, mut bytes).rows == 0
+    assert board_search(state, invalid, items, fields, source, mut rows, mut bytes).rows == 0
+    let long_query = Vec.filled<u8>(2049, 97)
+    assert board_search(state, long_query, items, fields, source, mut rows, mut bytes).rows == 0
+    fields[1].start = 4294967295
+    assert board_search(state, query, items, fields, source, mut rows, mut bytes).rows == 0
+    fields[1].start = 0
+    assert board_search(state, query, items, fields, source, mut rows, mut bytes).rows == 0
+    fields[1].start = 1
+    items[0].end = 3
+    assert board_search(state, query, items, fields, source, mut rows, mut bytes).rows == 0
+    items[0].end = 1
+    assert board_search(state, query, items, fields, source, mut rows, mut bytes).rows == 0
+    items[0].end = 2
+    let short_rows = Vec.filled<BoardRow>(3, BoardRow { widget: 98 })
+    let short_text = Vec.filled<u8>(2, 65)
+    assert board_search(state, query, items, fields, source, mut short_rows, mut bytes).rows == 0
+    assert board_search(state, query, items, fields, source, mut rows, mut short_text).rows == 0
+    assert short_rows[0].widget == 98 && short_text[0] == 65
+    state.focus = 1
+    assert board_search(state, query, items, fields, source, mut rows, mut bytes).rows == 0
+    state.focus = 0
+    state.presentation = 1
+    assert board_search(state, query, items, fields, source, mut rows, mut bytes).rows == 0
+    state.presentation = 0
+    state.panel = 1
+    assert board_search(state, query, items, fields, source, mut rows, mut bytes).rows == 0
+    state.panel = 9
+    state.space = 0
+    assert board_search(state, query, items, fields, source, mut rows, mut bytes).rows == 0
+    assert rows[0].widget == 99 && bytes[0] == 71
+}
+
+test "collection plans budget the rows and hide even errors outside the authorized space" {
+    let state = Session { panel: 1, space: 2 }
+    let clauses = Vec.filled<SearchClause>(SEARCH_PARTS, SearchClause {})
+    let plan = search_plan(state, [], mut clauses)
+    assert plan.space == 2 && plan.notes == 1 && plan.pages == 0 && plan.bodies == 0
+    let entries = [BoardEntry { kind: 1, index: 7, space: 2, linked: 1, seconds: 3672 }]
+    let rows = Vec.filled<BoardRow>((plan.base_rows + plan.item_rows).to_u64(), BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>((plan.base_bytes + plan.item_bytes).to_u64(), 0)
+    assert catalog(state, plan, [], [], entries, [], [], mut rows, mut bytes).rows == 2
+    assert rows[0].action == 7 && read_label(bytes, rows[1].icon) == "Retomar em 1:01:12"
+    state.panel = 5
+    let saved = search_plan(state, [], mut clauses)
+    assert saved.recent == 1 && saved.sessions == 1 && saved.pages == 0 && saved.item_limit > SEARCH_ITEMS
+    saved.error = 6
+    state.focus = 1
+    assert search_plan(state, [], mut clauses).space == 0
+    assert catalog(state, saved, [], [], [], [], [], mut rows, mut bytes).rows == 0
+    state.focus = 0
+    state.space = 1
+    assert catalog(state, saved, [], [], [], [], [], mut rows, mut bytes).rows == 0
+    assert rows[0].action == 7 && read_label(bytes, rows[1].icon) == "Retomar em 1:01:12"
+}
+
+test "the text budget for global search does not grow with the number of hits" {
+    let state = Session { panel: 9, space: 3 }
+    let clauses = Vec.filled<SearchClause>(SEARCH_PARTS, SearchClause {})
+    let plan = catalog_plan(state, [], mut clauses)
+    assert plan.item_bytes == 0
+    let items = Vec.filled<BoardEntry>(1024, BoardEntry { kind: 4, index: 0, space: 3 })
+    for i in 0..items.len() { items[i].index = i.to_u32() }
+    let rows = Vec.filled<BoardRow>(items.len() + 4, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(plan.base_bytes.to_u64(), 0)
+    let first = query_catalog(state, plan, [], [], items[0..1], [], [], mut rows, mut bytes)
+    let all = query_catalog(state, plan, [], [], items, [], [], mut rows, mut bytes)
+    assert first.bytes != 0 && first.bytes == all.bytes && all.rows == first.rows + 1023
+    assert rows[0].run == 1027 && rows[2].argument == 1024 && rows[3].action == 1023 && rows[1026].action == 0
+    let route = result_route(9, rows[3])
+    assert route.code == FOLLOW_BOOKMARK && route.arg == 1023
+}

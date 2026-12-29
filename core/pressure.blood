@@ -1,0 +1,78 @@
+namespace walden
+
+// The monitor is active only while Resources is open. These are advisory
+// thresholds for Windows as a whole, never an estimate per tab. Commitment
+// can run out even when the working sets still fit in physical memory.
+priv const LOW_PHYSICAL: u32 = 1
+priv const LOW_COMMIT: u32 = 2
+
+priv fn small_budget(free: u64, limit: u64, parts: u64) -> bool {
+    limit != 0 && limit != std.u64.MAX && free <= limit / parts
+}
+
+priv fn low_budgets(usage: Usage) -> u32 {
+    let low: u32 = 0
+    if small_budget(usage.available_mib, usage.total_mib, 10) { low = LOW_PHYSICAL }
+    if small_budget(usage.headroom_mib, usage.limit_mib, 20) { low = low + LOW_COMMIT }
+    low
+}
+
+// Require three consecutive complete samples over at least two seconds.
+// A gap, invalid value or group change restarts the window in record_usage.
+priv fn sustained_pressure(points: [MeterPoint]) -> u32 {
+    if points.len() < 3 { return 0 }
+    let first = points.len() - 3
+    if points[first].age_ms < 2000 { return 0 }
+    let physical = true
+    let commit = true
+    for i in first..points.len() {
+        let low = points[i].low
+        if low % 2 == 0 { physical = false }
+        if low < LOW_COMMIT { commit = false }
+    }
+    domain_flag(physical) + LOW_COMMIT * domain_flag(commit)
+}
+
+priv fn pressure_notice(mut doc: Document, pressure: u32) {
+    if pressure == 0 { return }
+    let detail = match pressure {
+        LOW_PHYSICAL => "O computador ficou com até 10% de RAM disponível nas últimas três leituras.",
+        LOW_COMMIT => "A margem de compromisso do Windows ficou em até 5% nas últimas três leituras.",
+        _ => "Nas últimas três leituras, a RAM disponível ficou em até 10% e a margem de compromisso em até 5%.",
+    }
+    paragraph(mut doc, detail)
+}
+
+// Show the longest useful interval first. When several cutoffs would pick
+// exactly the same pages, show only one. No pressure signal can start a scan.
+priv fn idle_option(mut doc: Document, minutes: u32, count: u64) {
+    let description = if count == 1 { "Revisar 1 aba" } else { "Revisar $count abas" }
+    let label = store_label(mut doc, "$description · há $minutes min ou mais")
+    doc.rows.push(BoardRow { widget: 10, action: SCAN_BEGIN, argument: minutes, label })
+}
+
+priv fn idle_filters(mut doc: Document, tasks: [BoardTask], state: BoardState) {
+    let hour: u64 = 0
+    let quarter: u64 = 0
+    let short: u64 = 0
+    for task in tasks {
+        if task.tab.space != state.space || task.site != 1 || task.tab.suspendable == 0 { continue }
+        if task.away >= 60 { hour = hour + 1 }
+        if task.away >= 15 { quarter = quarter + 1 }
+        if task.away >= 5 { short = short + 1 }
+    }
+    let early = short > quarter && state.trend.pressure != 0
+    if !early && quarter == 0 { return }
+    let start = doc.rows.len()
+    let label = store_label(mut doc, "Fora de foco neste espaço")
+    doc.rows.push(BoardRow { widget: 14, label })
+    paragraph(mut doc, "O tempo conta desde que você saiu da aba. A revisão confere a página antes de oferecer a suspensão.")
+    if hour != 0 { idle_option(mut doc, 60, hour) }
+    if quarter > hour { idle_option(mut doc, 15, quarter) }
+    if early { idle_option(mut doc, 5, short) }
+    doc.rows[start].action = (doc.rows.len() - start - 1).to_u32()
+}
+
+priv fn review_window(minutes: u32) -> bool {
+    minutes == 0 || minutes == 5 || minutes == 15 || minutes == 60
+}

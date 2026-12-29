@@ -1,0 +1,135 @@
+namespace walden
+
+test "review is scoped to the active space and cannot release a page on the first pass" {
+    let state = Session { active: 1, panel: RESOURCES }
+    let tabs = [Tab { id: 1, space: 1 }, Tab { id: 2, space: 1 },
+        Tab { id: 3, space: 1, floating: 1 }, Tab { id: 4, space: 2 },
+        Tab { id: 5, space: 1, sleeping: 1 }, Tab { id: 6, space: 1 }]
+    let rows = Vec.filled<Candidate>(tabs.len(), Candidate {})
+    for i in 0..tabs.len() { rows[i] = Candidate { id: tabs[i].id, generation: 20 + i } }
+    let batch = Sweep {}
+    let start = InspectEvent { kind: SCAN_BEGIN, next: 12 }
+    let first = inspect_tabs(state, tabs, mut batch, mut rows, start)
+    assert first.probe == 2 && first.pause == 0 && batch.phase == SCANNING
+    assert rows[0].id == 0 && rows[2].id == 0 && rows[3].id == 0 && rows[4].id == 0
+    let reply = InspectEvent { kind: SCAN_REPORT, id: 2, generation: 21, ticket: 12, next: 13 }
+    let step = inspect_tabs(state, tabs, mut batch, mut rows, reply)
+    assert step.probe == 6 && step.pause == 0 && rows[1].choice == INCLUDED
+    assert inspect_tabs(state, tabs, mut batch, mut rows, reply).probe == 0
+    assert batch.ticket == 13 && rows[5].choice == QUEUED
+    reply.id = 6
+    reply.ticket = 13
+    reply.generation = 25
+    reply.risk = 3
+    assert inspect_tabs(state, tabs, mut batch, mut rows, reply).pause == 0
+    assert rows[5].choice == BLOCKED && rows[5].risk == 3 && batch.phase == CHOOSING
+    let apply = InspectEvent { kind: SCAN_APPLY, ticket: 12, next: 15 }
+    let retry = inspect_tabs(state, tabs, mut batch, mut rows, apply)
+    assert retry.probe == 2 && retry.pause == 0 && batch.phase == CONFIRMING
+    reply.id = 2
+    reply.ticket = 15
+    reply.generation = 21
+    reply.risk = 0
+    let done = inspect_tabs(state, tabs, mut batch, mut rows, reply)
+    assert done.pause == 2 && done.probe == 0 && batch.phase == FINISHED
+    assert rows[1].choice == RELEASED && rows[5].choice == BLOCKED
+    assert inspect_tabs(state, tabs, mut batch, mut rows, reply).pause == 0
+}
+
+test "new work, lost callbacks, playback, changed generations and PiP after confirmation are protected" {
+    for cause in 0..12 {
+        let state = Session { panel: RESOURCES, active: 1 }
+        let tabs = [Tab { id: 2, space: 1 }]
+        let rows = [Candidate { id: 2, generation: 16, choice: INCLUDED }]
+        let batch = Sweep { owner: 1, space: 1, phase: CONFIRMING, series: 7, ticket: 10, until_ns: 100 }
+        let answer = InspectEvent { kind: SCAN_REPORT, id: 2, ticket: 10, generation: 16 }
+        if cause == 0 { answer.generation = 17 }
+        else if cause == 9 { tabs[0].floating = 1 }
+        else if cause == 10 { answer.now_ns = 100 }
+        else if cause == 11 { tabs[0].space = 2 }
+        else { answer.risk = cause.to_u32() }
+        let plan = inspect_tabs(state, tabs, mut batch, mut rows, answer)
+        assert plan.pause == 0 && rows[0].choice == BLOCKED
+    }
+}
+
+test "overlapping reviews, stale controls and cancelled inspection never authorize a reply" {
+    let state = Session { active: 1, panel: RESOURCES }
+    let tabs = [Tab { id: 2, space: 1 }]
+    let rows = [Candidate { id: 2, generation: 90, choice: INCLUDED }]
+    let batch = Sweep { phase: CHOOSING, series: 2, owner: 1, space: 1, until_ns: 6000 }
+    let ask = InspectEvent { kind: SCAN_TOGGLE, ticket: 1, id: 2, next: 50 }
+    assert inspect_tabs(state, tabs, mut batch, mut rows, ask).pause == 0
+    assert rows[0].choice == INCLUDED
+    ask.ticket = 2
+    assert inspect_tabs(state, tabs, mut batch, mut rows, ask).pause == 0
+    assert rows[0].choice == OMITTED
+    assert inspect_tabs(state, tabs, mut batch, mut rows, ask).probe == 0
+    assert rows[0].choice == INCLUDED
+    ask.kind = SCAN_APPLY
+    assert inspect_tabs(state, tabs, mut batch, mut rows, ask).probe == 2
+    ask.kind = SCAN_STOP
+    assert inspect_tabs(state, tabs, mut batch, mut rows, ask).pause == 0
+    assert batch.phase == 0
+    ask.kind = SCAN_REPORT
+    ask.ticket = 50
+    ask.generation = 90
+    assert inspect_tabs(state, tabs, mut batch, mut rows, ask).pause == 0
+}
+
+test "inspection timers use a single wake and expire without polling or implicit approval" {
+    let state = Session { active: 1, panel: RESOURCES }
+    let tabs = [Tab { id: 2, space: 1 }]
+    let rows = [Candidate { id: 2, generation: 12, choice: QUEUED }]
+    let batch = Sweep { phase: SCANNING, owner: 1, space: 1, series: 8, ticket: 10, until_ns: 81 }
+    let wake = WakePlan {}
+    sweep_timer(mut wake, state, mut batch, 80)
+    assert wake.next_ns == 1 && wake.sweep == 0
+    sweep_timer(mut wake, state, mut batch, 81)
+    assert wake.sweep == 1 && wake.next_ns == 0
+    let timeout = InspectEvent { kind: SCAN_TIMEOUT, ticket: 8, now_ns: 81 }
+    assert inspect_tabs(state, tabs, mut batch, mut rows, timeout).pause == 0
+    assert rows[0].choice == BLOCKED && rows[0].risk == UNVERIFIED
+    assert batch.phase == CHOOSING && batch.until_ns == 81 + CONSENT_NS
+    sweep_timer(mut wake, state, mut batch, 81 + CONSENT_NS)
+    assert batch.phase == 0 && wake.redraw == 1
+}
+
+test "changing owner, panel, workspace or presentation cancels review before a release" {
+    for task in 0..4 {
+        let state = Session { active: 1, panel: RESOURCES }
+        let tabs = [Tab { id: 2, space: 1 }]
+        let rows = [Candidate { id: 2, generation: 120, choice: INCLUDED }]
+        let batch = Sweep { phase: CONFIRMING, owner: 1, space: 1, series: 8, ticket: 20, until_ns: 81 }
+        if task == 0 { state.active = 2 }
+        else if task == 1 { state.panel = 0 }
+        else if task == 2 { state.space = 3 }
+        else { state.presentation = 1 }
+        let input = InspectEvent { kind: SCAN_REPORT, id: 2, ticket: 20, now_ns: 5, generation: 120 }
+        assert inspect_tabs(state, tabs, mut batch, mut rows, input).pause == 0
+        assert batch.phase == 0
+    }
+}
+
+test "only eligible choices in a ready review have a toggle and an explicit apply button" {
+    let tasks = [
+        BoardTask { tab: Tab { id: 2, space: 1 }, choice: INCLUDED },
+        BoardTask { tab: Tab { id: 3, space: 1 }, choice: BLOCKED, risk: 1 },
+        BoardTask { tab: Tab { id: 4, space: 1 }, choice: OMITTED }
+    ]
+    let state = BoardState { panel: RESOURCES, space: 1, sweep: CHOOSING }
+    let rows = Vec.filled<BoardRow>(40, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(2048, 0)
+    let page = board(state, [], [], [], tasks, mut rows, mut bytes)
+    let toggles: u64 = 0
+    let submit = false
+    for i in 0..page.rows.to_u64() {
+        let entry = rows[i]
+        if entry.widget == 4 && entry.action == SCAN_APPLY { submit = true }
+        if entry.widget == 15 && entry.style == SCAN_TOGGLE {
+            toggles = toggles + 1
+            assert entry.action == 2 || entry.action == 4
+        }
+    }
+    assert toggles == 2 && submit
+}

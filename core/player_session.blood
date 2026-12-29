@@ -1,0 +1,132 @@
+namespace walden
+
+// A hit test may reach the UI after a second right-click. A detach script
+// can finish after navigation, suspension or a timeout. The host applies a
+// compensation only to the matching style, never to a newer player's DOM.
+priv const PLAYER_QUERY: u32 = 1
+priv const PLAYER_CHOICE: u32 = 2
+priv const PLAYER_ATTACH: u32 = 10
+priv const HIT_WINDOW_NS: u64 = 2_000_000_000
+priv const DETACH_WINDOW_NS: u64 = 5_000_000_000
+
+@repr(C) @derive(Copy)
+pub struct PendingPlayer {
+    id: u32 = 0
+    origin: u32 = 0
+    generation: u64 = 0
+    ticket: u64 = 0
+    until_ns: u64 = 0
+    expired: u32 = 0
+}
+
+@repr(C)
+pub struct PlayerEvent {
+    kind: u32
+    reply: DomainReply
+    menu: DomainContext = DomainContext { chosen: 0, id: 0 }
+    ticket: u64 = 0
+    now_ns: u64 = 0
+    elapsed_ns: u64 = 0
+    compatible: u32 = 0
+}
+
+@repr(C)
+pub struct PlayerPlan {
+    menu: u32 = 0
+    choice: DomainChoice = DomainChoice {}
+    player: DomainFloat = DomainFloat {}
+    occupied: u32 = 0
+}
+
+priv fn player_tab(tabs: [Tab], id: u32) -> bool {
+    if id == 0 { return false }
+    for tab in tabs {
+        if tab.id == id { return tab.sleeping == 0 && tab.floating == 0 }
+    }
+    false
+}
+
+priv fn reserve_player(state: Session, tabs: [Tab], mut requests: [PendingPlayer], event: PlayerEvent) -> PlayerPlan {
+    let reply = event.reply
+    let menu = event.menu
+    if menu.id != reply.id || domain_delivery(state, reply).context == 0 { return PlayerPlan {} }
+    if menu.chosen != MENU_PIP || menu.video == 0 {
+        return PlayerPlan { choice: domain_context(state, menu) }
+    }
+    if reply.player != 0 || !player_tab(tabs, reply.id) || reply.generation == 0 || event.ticket == 0 {
+        return PlayerPlan {}
+    }
+    let used: u32 = 0
+    let free = requests.len()
+    for i in 0..requests.len() {
+        let item = requests[i]
+        if item.id == 0 {
+            free = i
+            continue
+        }
+        if item.id == reply.id || item.ticket == event.ticket { return PlayerPlan { occupied: 1 } }
+        used = used + 1
+    }
+    let slots = pip_slots(tabs)
+    menu.slots = if slots > used && free < requests.len() { slots - used } else { 0 }
+    let choice = domain_context(state, menu)
+    if choice.begin_pip != 0 {
+        requests[free] = PendingPlayer {
+            id: reply.id, origin: state.active, generation: reply.generation, ticket: event.ticket,
+            until_ns: limit_ns(event.now_ns, DETACH_WINDOW_NS)
+        }
+    }
+    PlayerPlan { choice }
+}
+
+priv fn accept_player(mut state: Session, mut tabs: [Tab], mut requests: [PendingPlayer],
+                      event: PlayerEvent) -> DomainFloat {
+    let reply = event.reply
+    if event.ticket == 0 || reply.id == 0 { return DomainFloat {} }
+    for i in 0..requests.len() {
+        let held = requests[i]
+        if held.id != reply.id || held.ticket != event.ticket { continue }
+        requests[i] = PendingPlayer {}
+        if held.expired != 0 || event.now_ns >= held.until_ns || held.generation != reply.generation ||
+            domain_delivery(state, reply).page == 0 || reply.player != 0 || !player_tab(tabs, reply.id) {
+            return DomainFloat { revert: event.compatible }
+        }
+        if event.compatible != 1 { return DomainFloat { missing: 1, revert: 1 } }
+        // Detachment, eligibility flags, placement ordinal and title masking
+        // are all resolved against the same live set of tabs.
+        let detached = step(mut state, mut tabs, PLAYER_ATTACH, reply.id)
+        return domain_float(state, 1, detached, pip_slots(tabs))
+    }
+    DomainFloat {}
+}
+
+@export("walden_player_v3")
+pub fn player_event(mut state: Session, mut tabs: [Tab], mut requests: [PendingPlayer],
+                    event: PlayerEvent) -> PlayerPlan {
+    if event.kind == PLAYER_QUERY {
+        if event.elapsed_ns >= HIT_WINDOW_NS { return PlayerPlan {} }
+        let result = domain_delivery(state, event.reply)
+        return PlayerPlan { menu: result.context }
+    }
+    if event.kind == PLAYER_CHOICE { return reserve_player(state, tabs, mut requests, event) }
+    if event.kind == PLAYER_ATTACH {
+        return PlayerPlan { player: accept_player(mut state, mut tabs, mut requests, event) }
+    }
+    PlayerPlan {}
+}
+
+priv fn player_deadlines(mut wake: WakePlan, state: Session, tabs: [Tab], mut requests: [PendingPlayer], now: u64) {
+    for item in mut requests {
+        if item.id == 0 { continue }
+        if now >= item.until_ns || !player_tab(tabs, item.id) {
+            item.expired = 1
+            wake.retire_players = 1
+            if item.origin == state.active && state.presentation == 0 && now >= item.until_ns {
+                wake.player_notice = 1
+                wake.redraw = 1
+            }
+        } else {
+            wake.next_ns = std.num.min(wake.next_ns, item.until_ns - now)
+        }
+    }
+}

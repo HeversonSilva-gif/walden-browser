@@ -1,0 +1,107 @@
+namespace walden
+
+test "review keeps the original profile index and the direct restore row" {
+    let state = Session { panel: 5 }
+    let entries = [
+        BoardEntry { kind: 5, space: 1, index: 2, pages: 5 },
+        BoardEntry { kind: 5, space: 2, index: 4, pages: 6 },
+        BoardEntry { kind: 5, space: 1, index: 7, pages: 0 }
+    ]
+    let rows = Vec.filled<BoardRow>(6, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(512, 0)
+    assert board_items(state, entries, mut rows, mut bytes).rows == 2
+    assert rows[0].action == 7 && rows[0].argument == 0
+    assert rows[1].widget == 17 && rows[1].action == 2 && rows[1].argument == 80
+}
+
+test "review chooses the nearest retained page and remaps its rank" {
+    let state = Session { panel: 5 }
+    let items = Vec.filled<ReviewItem>(5, ReviewItem { space: 1 })
+    let rows = Vec.filled<BoardRow>(16, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(2048, 0)
+    let event = ReviewEvent { kind: 80, space: 1, selected: 2 }
+    let plan = restore_review(state, event, mut items, mut rows, mut bytes)
+    assert plan.count == 5 && plan.selected == 2
+    assert rows[7].style == 1 && read_label(bytes, rows[7].label) == "3 · Ativa"
+    event.kind = 81
+    event.index = 2
+    plan = restore_review(state, event, mut items, mut rows, mut bytes)
+    assert items[2].marked == 0 && plan.count == 4 && plan.selected == 2
+    assert read_label(bytes, rows[8].label) == "4 · Ativa"
+    event.index = 3
+    plan = restore_review(state, event, mut items, mut rows, mut bytes)
+    assert plan.count == 3 && plan.selected == 1
+    assert read_label(bytes, rows[6].label) == "2 · Ativa"
+    event.index = 0
+    plan = restore_review(state, event, mut items, mut rows, mut bytes)
+    assert plan.count == 2 && plan.selected == 0
+}
+
+test "empty and oversized selections remain editable without a restore action" {
+    let state = Session { panel: 5, last_id: 4294967294 }
+    let items = Vec.filled<ReviewItem>(3, ReviewItem { space: 1 })
+    let rows = Vec.filled<BoardRow>(16, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(2048, 0)
+    let event = ReviewEvent { kind: 82, space: 1, selected: 0 }
+    let plan = restore_review(state, event, mut items, mut rows, mut bytes)
+    assert plan.count == 3 && plan.ready == 0 && rows[8].argument == 0
+    items[0].opened = 1
+    items[2].opened = 1
+    event.kind = 84
+    plan = restore_review(state, event, mut items, mut rows, mut bytes)
+    assert plan.count == 1 && plan.selected == 0 && plan.ready == 1 && rows[8].argument == 85
+    assert items[0].marked == 0 && items[1].marked == 1 && items[2].marked == 0
+    event.kind = 83
+    plan = restore_review(state, event, mut items, mut rows, mut bytes)
+    assert plan.count == 0 && plan.head.bytes > 0 && rows[8].argument == 0
+    event.kind = 84
+    assert restore_review(state, event, mut items, mut rows, mut bytes).count == 0
+}
+
+test "review pages have bounded controls and absolute page indices" {
+    let state = Session { panel: 5 }
+    let items = Vec.filled<ReviewItem>(257, ReviewItem { space: 1, marked: 1 })
+    let rows = Vec.filled<BoardRow>(16, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(2048, 0)
+    let event = ReviewEvent { kind: 88, space: 1, selected: 256, first: 248 }
+    let plan = restore_review(state, event, mut items, mut rows, mut bytes)
+    assert plan.first == 256 && plan.head.rows == 8
+    assert rows[5].action == 87 && rows[5].argument == 0
+    assert rows[6].argument == 256 && rows[6].widget == 81
+    event.first = plan.first
+    event.kind = 81
+    assert restore_review(state, event, mut items, mut rows, mut bytes).head.bytes == 0
+    event.index = 256
+    plan = restore_review(state, event, mut items, mut rows, mut bytes)
+    assert plan.count == 256 && plan.selected == 255 && items[256].marked == 0
+    event.kind = 87
+    plan = restore_review(state, event, mut items, mut rows, mut bytes)
+    assert plan.first == 248 && plan.head.rows == 15 && rows[13].argument == 255
+}
+
+test "invalid scope, owner, flags, indices or short output never mutate the choices" {
+    let state = Session { panel: 5 }
+    let items = Vec.filled<ReviewItem>(2, ReviewItem { space: 1 })
+    let rows = Vec.filled<BoardRow>(16, BoardRow { widget: 99 })
+    let bytes = Vec.filled<u8>(2048, 42)
+    let event = ReviewEvent { kind: 80, space: 1, selected: 0 }
+    for invalid in [Session {}, Session { panel: 5, space: 2 }, Session { panel: 5, focus: 1 },
+        Session { panel: 5, presentation: 1 }] {
+        assert restore_review(invalid, event, mut items, mut rows, mut bytes).head.bytes == 0
+    }
+    items[1].space = 2
+    assert restore_review(state, event, mut items, mut rows, mut bytes).head.bytes == 0
+    items[1].space = 1
+    items[1].opened = 2
+    assert restore_review(state, event, mut items, mut rows, mut bytes).head.bytes == 0
+    items[1].opened = 0
+    event.selected = 2
+    assert restore_review(state, event, mut items, mut rows, mut bytes).head.bytes == 0
+    event.selected = 0
+    let tiny = Vec.filled<u8>(1, 27)
+    assert restore_review(state, event, mut items, mut rows, mut tiny).head.bytes == 0
+    let short = Vec.filled<BoardRow>(1, BoardRow { widget: 58 })
+    assert restore_review(state, event, mut items, mut short, mut bytes).head.bytes == 0
+    assert tiny[0] == 27 && short[0].widget == 58 && rows[0].widget == 99 && bytes[0] == 42
+    assert items[0].marked == 0 && items[1].marked == 0
+}

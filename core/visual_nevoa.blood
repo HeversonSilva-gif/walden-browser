@@ -1,0 +1,114 @@
+namespace walden
+
+// Only the seven roles also used by native panels refer to the host palette.
+// Dedicated Névoa colors are unmultiplied RGBA. Zero denotes no brush.
+@derive(Copy)
+priv struct VisualInk {
+    foreground: u32 = 1
+    base: u32 = 2
+    muted: u32 = 3
+    dim: u32 = 4
+    accent: u32 = 5
+    panel: u32 = 6
+    line: u32 = 7
+    background: u32 = 0xe4eaedff
+    ink: u32 = 0x1d3849ff
+    hover: u32 = 0xd5e0e6ff
+    white: u32 = 0xffffffff
+    faded: u32 = 0x9badbaff
+}
+
+@repr(C) @derive(Copy)
+pub struct VisualPaint {
+    fill: u32 = 0
+    text: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct VisualStyle {
+    normal: VisualPaint
+    hot: VisualPaint
+    current: VisualPaint
+    disabled: VisualPaint
+    radius: u32
+    icon_size: f32 = 17.0
+    font_size: f32 = 14.0
+}
+
+// In both the display list and the panel theme, disabled and selected
+// controls retain their colors under the pointer.
+@repr(C) @derive(Copy)
+pub struct VisualBrush { ink: u32, fill: u32, hover: u32 }
+
+priv fn visual_brush(style: VisualStyle, active: bool, enabled: bool) -> VisualBrush {
+    let paint = if !enabled { style.disabled }
+        else if active { style.current } else { style.normal }
+    let hover = if enabled && !active { style.hot.fill } else { paint.fill }
+    VisualBrush { ink: paint.text, fill: paint.fill, hover }
+}
+
+@repr(C) @derive(Copy)
+pub struct VisualWordmark {
+    tracking: f32 = -0.056
+    logo: f32 = 0.88
+    gap: f32 = 0.16
+    logo_lift: f32 = 0.015
+    type_lift: f32 = 0.045
+}
+
+// Draw an inner stroke with a light halo on both the pale toolbar and photo.
+@repr(C) @derive(Copy)
+pub struct VisualFocus {
+    ink: u32
+    halo: u32
+    width: f32 = 2.0
+    halo_width: f32 = 1.0
+    radius: u32 = 9
+}
+
+@repr(C)
+pub struct VisualNevoa {
+    focus: VisualFocus
+    wordmark: VisualWordmark = VisualWordmark {}
+    tool: VisualStyle
+    row: VisualStyle
+    primary: VisualStyle
+    // Rows use the final egui width after scrollbar allocation.
+    row_icon_x: f32 = 16.0
+    row_label_x: f32 = 34.0
+    row_min_width: f32 = 44.0
+    grip_inset_x: f32 = 2.0
+    grip_inset_y: f32 = 12.0
+    selection: u32 = 0xb3d6e6ff
+    transition: f32 = 0.1
+    loading_rate: f32 = 3.6
+    loading_ms: u32 = 55
+    toast_ms: u32 = 4000
+    note_ms: u32 = 2000
+}
+
+// Resolve the interaction states once, not in an FFI call per widget.
+@export("walden_visual_nevoa")
+pub fn visual_nevoa() -> VisualNevoa {
+    nevoa_theme()
+}
+
+priv fn nevoa_theme() -> VisualNevoa {
+    let c = VisualInk {}
+    let tool = VisualStyle {
+        normal: VisualPaint { text: c.muted },
+        hot: VisualPaint { fill: c.hover, text: c.muted },
+        current: VisualPaint { fill: c.hover, text: c.accent },
+        disabled: VisualPaint { text: c.faded },
+        radius: 10
+    }
+    let row = VisualStyle { current: VisualPaint { fill: c.base, text: c.accent }, radius: 9, ..tool }
+    let primary = VisualStyle {
+        normal: VisualPaint { fill: c.accent, text: c.white },
+        hot: VisualPaint { fill: c.ink, text: c.white },
+        current: VisualPaint { fill: c.accent, text: c.white },
+        disabled: VisualPaint { fill: c.faded, text: c.white },
+        radius: 10
+    }
+    VisualNevoa { tool, row, primary, focus: VisualFocus { ink: c.accent, halo: c.white } }
+}

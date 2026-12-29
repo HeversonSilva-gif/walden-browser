@@ -7,6 +7,8 @@ pub struct Tab {
     floating: u32 = 0
     sleeping: u32 = 0
     selected: u32 = 0
+    suspendable: u32 = 0
+    pinned: u32 = 0
 }
 
 priv fn count_floating(tabs: [Tab]) -> u32 {
@@ -17,8 +19,7 @@ priv fn count_floating(tabs: [Tab]) -> u32 {
     count
 }
 
-@export("walden_pip_slots")
-pub fn pip_slots(tabs: [Tab]) -> u32 {
+priv fn pip_slots(tabs: [Tab]) -> u32 {
     let used = count_floating(tabs)
     if used >= 25 { 0 } else { 25 - used }
 }
@@ -30,7 +31,6 @@ test "the PiP budget includes every space" {
 
 // Only limit presentation. Audio, playback clocks and user input continue
 // at their original rates. A focused video retains the full PiP cadence.
-@export("walden_frame_period")
 pub fn frame_period(count: u32, floating: u32, focused: u32) -> u32 {
     if floating == 0 { return 16 }
     if count <= 4 || focused != 0 { return 33 }

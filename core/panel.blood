@@ -1,0 +1,238 @@
+namespace walden
+
+priv const PANEL_CAPTION: f32 = 22.0
+
+// The board owns the copy, styles and action choices. Egui measures native
+// controls and wrapped text using the available width after scrolling.
+@repr(C) @derive(Copy)
+pub struct PanelFont { size: f32, ink: u32 }
+
+@repr(C) @derive(Copy)
+pub struct PanelPair { left: PanelFont, right: PanelFont }
+
+@repr(C)
+pub struct PanelLook {
+    title: PanelFont
+    caption: PanelFont
+    body: PanelFont
+    group: PanelFont
+    note: PanelFont
+    status: PanelFont
+    available: PanelFont
+    choice: VisualBrush
+    selected: VisualBrush
+    close: VisualBrush
+    primary: VisualBrush
+    corner: u32 = 14
+    title_x: f32 = 25.0
+    title_y: f32 = 27.0
+    title_gap: f32 = 18.0
+    title_lift: f32 = 1.0
+    gap_x: f32 = 4.0
+    gap_y: f32 = 6.0
+    caption_height: f32 = PANEL_CAPTION
+    button_height: f32 = 35.0
+    before_rule: f32 = 5.0
+    rule_height: f32 = 1.0
+    after_rule: f32 = 4.0
+    editor: WidgetFrame
+    words: u32 = 0
+}
+
+// Resolved once per process. Styles are indexed by BoardRow.style, and
+// the button descriptions use the same order as horizontal navigation.
+@export("walden_panel_look_v3")
+pub fn panel_look(mut headings: [PanelFont], mut meters: [PanelPair], mut fields: [WidgetField],
+                  mut buttons: [WidgetButton], mut text: [u8]) -> PanelLook {
+    let c = VisualInk {}
+    let skin = nevoa_theme()
+    let dim = PanelFont { size: 13.0, ink: c.dim }
+    let muted = PanelFont { size: 13.0, ink: c.muted }
+    let large = PanelFont { size: 24.0, ink: c.accent }
+    let small = PanelFont { size: 16.0, ink: c.accent }
+    let look = PanelLook {
+        title: PanelFont { size: 18.0, ink: c.foreground },
+        caption: PanelFont { size: 12.5, ink: c.dim },
+        body: PanelFont { size: 14.0, ink: c.muted },
+        group: PanelFont { size: 14.0, ink: c.accent },
+        note: dim, status: dim, available: PanelFont { size: 13.0, ink: c.accent },
+        choice: visual_brush(skin.row, false, true),
+        selected: visual_brush(skin.row, true, true),
+        close: visual_brush(skin.tool, false, true),
+        // Egui already dims the entire disabled button scope.
+        primary: visual_brush(skin.primary, false, true),
+        editor: WidgetFrame { font: PanelFont { size: 14.5, ink: c.foreground }, fill: c.base, edge: c.line }
+    }
+    let size: u64 = 0
+    for i in 0..PANEL_CONTROLS { size = size + widget_control(i).name.len() }
+    if headings.len() < 4 || meters.len() < 4 || fields.len() < 3 ||
+        buttons.len() < PANEL_CONTROLS || text.len() < size { return look }
+    headings[1] = PanelFont { size: 22.0, ink: c.foreground }
+    headings[2] = small
+    headings[3] = PanelFont { size: 38.0, ink: c.accent }
+    meters[0] = PanelPair { left: muted, right: muted }
+    meters[1] = PanelPair { left: large, right: large }
+    meters[2] = PanelPair { left: large, right: small }
+    meters[3] = PanelPair { left: muted, right: PanelFont { size: 14.0, ink: c.foreground } }
+    fields[0] = WidgetField {}
+    fields[1] = WidgetField { rows: 5, limit: 12000 }
+    fields[2] = WidgetField { change: LOCATE_EDIT, enter: LOCATE_NEXT, previous: LOCATE_PREVIOUS }
+    for i in 0..PANEL_CONTROLS {
+        let control = widget_control(i)
+        let bytes = std.bytes.of_str(control.name)
+        let start = look.words.to_u64()
+        let label = BoardText { start: look.words, size: bytes.len().to_u32() }
+        buttons[i] = WidgetButton { column: control.column, slot: control.slot, kind: control.kind, label }
+        for j in 0..bytes.len() { text[start + j] = bytes[j] }
+        look.words = look.words + bytes.len().to_u32()
+    }
+    look
+}
+
+// 16 and 17 already mean back and forward on a visual route. Keep the
+// session action numbers and notebook events 43..50 in their own domains.
+priv const FOLLOW_NOTE: u32 = 101
+priv const FOLLOW_BOOKMARK: u32 = 102
+priv const OPEN_SESSION: u32 = 103
+priv const REMOVE_NOTE: u32 = 106
+priv const REMOVE_SESSION: u32 = 107
+priv const AUTO_UPDATES: u32 = 108
+priv const KEEP_AWAKE: u32 = 109
+priv const ACCEPT_SLEEP: u32 = 110
+
+priv fn result_route(panel: u32, row: BoardRow) -> VisualRoute {
+    if panel == 4 && row.style != 4 { return VisualRoute {} }
+    if panel != 4 && panel != 9 { return VisualRoute {} }
+    match row.style {
+        9 => VisualRoute { code: 3, arg: row.action },
+        0 => visual_open_panel(1),
+        1 => VisualRoute { code: FOLLOW_NOTE, arg: row.action },
+        4 => VisualRoute { code: FOLLOW_BOOKMARK, arg: row.action },
+        5 => VisualRoute { code: OPEN_SESSION, arg: row.action },
+        _ => VisualRoute {},
+    }
+}
+
+// Static buttons resolve while publishing the board. For contextual rows,
+// slot 0 selects the title, 1 the tool, 2 the confirmation and 3 the review.
+// Deletion still requires visual_remove on the live panel, space and index.
+// Slot-zero controls are resolved when publishing the document. Reject
+// actions belonging to a different panel or reserved for callbacks. A
+// cached control cannot impersonate confirmation of a list deletion.
+priv fn panel_control(panel: u32, row: BoardRow) -> VisualRoute {
+    let code = row.action
+    let arg = row.argument
+    let allowed = match panel {
+        1 => arg == 0 && (code == KEY_SAVE_NOTE || (code >= CANCEL_EDIT && code <= LINK_NOTE)),
+        2 => arg == 0 && (code == READ_SELECTION || code == ASK_LOCAL || code == END_EXCHANGE),
+        3 => code == 41 && arg == 0,
+        5 => {
+            if code == ACCEPT_RECOVERY {
+                row.widget == 10 && arg >= ENABLE_RECOVERY && arg <= DISABLE_RECOVERY
+            } else {
+                arg == 0 && (code == 42 || code == 84 || (code >= ENABLE_RECOVERY && code <= RETRY_RECOVERY))
+            }
+        },
+        6 => code == 4 && library_space(arg),
+        7 => match code {
+            7 => arg == 6 || arg == 8 || arg == 9 || arg == 10 || arg == LOCATE_PANEL,
+            8 | 9 => arg == 0,
+            34 => arg == 1 || arg == 2,
+            _ => false,
+        },
+        RESOURCES => match code {
+            SCAN_BEGIN => arg == 0 || arg == 5 || arg == 15 || arg == 60,
+            SCAN_APPLY | SCAN_STOP | MARK_METER | CLEAR_METER | 130 | 131 | 132 => arg == 0,
+            TILE_GRID | TILE_FEATURE | TILE_UNDO | TILE_RETURN => library_space(arg),
+            _ => false,
+        },
+        10 => (code == 36 && arg <= 1) || ((code == 35 || code == 37) && arg == 0),
+        _ => false,
+    }
+    if allowed { VisualRoute { code, arg } } else { VisualRoute {} }
+}
+
+@export("walden_panel_route_v4")
+pub fn panel_input(state: Session, row: BoardRow, slot: u32, mut target: VisualTarget) -> VisualRoute {
+    let route = panel_route(state.panel, row, slot)
+    if route.code != REMOVE_NOTE && route.code != REMOVE_SESSION { return route }
+    // Consume the pending target even if native storage later rejects the edit.
+    // Neither a stale control nor a repeated close can reuse a confirmation.
+    let action = visual_remove(state, target, route.arg.to_u64(), visual_flag(slot == 2))
+    target = VisualTarget {}
+    if action == 1 && slot == 1 {
+        target = VisualTarget { panel: state.panel, space: state.space, index: route.arg.to_u64() }
+    }
+    if action == 2 && slot == 2 { route } else { VisualRoute {} }
+}
+
+priv fn panel_route(panel: u32, row: BoardRow, slot: u32) -> VisualRoute {
+    let none = VisualRoute {}
+    if panel == LOCATE_PANEL { return locate_route(row, slot) }
+    if panel == LEAVE_PANEL {
+        if slot == 0 && row.widget == 4 && (row.action == LEAVE_CANCEL || row.action == LEAVE_ACCEPT) {
+            return VisualRoute { code: row.action }
+        }
+        return none
+    }
+    if panel == 5 && slot == 3 && row.widget == 17 && row.argument == 80 {
+        return VisualRoute { code: 80, arg: row.action }
+    }
+    if panel == 0 || panel > 10 || slot > 2 { return none }
+    let arg = row.action
+    if slot != 0 {
+        return match row.widget {
+            16 if panel == 1 => VisualRoute { code: REMOVE_NOTE, arg },
+            17 if panel == 5 => VisualRoute { code: REMOVE_SESSION, arg },
+            19 if panel == 5 && slot == 1 => VisualRoute { code: FORGET_TAB, arg },
+            20 if panel == 1 && slot == 1 && row.icon.size != 0 => VisualRoute { code: FOLLOW_NOTE, arg },
+            _ => none,
+        }
+    }
+    match row.widget {
+        3 | 4 | 10 => panel_control(panel, row),
+        11 if panel == 10 => VisualRoute { code: AUTO_UPDATES, arg: visual_flag(row.style == 0) },
+        15 if panel == RESOURCES && row.style == SCAN_TOGGLE => VisualRoute { code: SCAN_TOGGLE, arg },
+        15 if panel == RESOURCES && row.style == 1 => VisualRoute { code: 12, arg },
+        17 if panel == 5 => VisualRoute { code: OPEN_SESSION, arg },
+        81 if panel == 5 => VisualRoute { code: 81, arg: row.argument },
+        18 => result_route(panel, row),
+        19 if panel == 5 => VisualRoute { code: REOPEN_TAB, arg },
+        19 if panel == 8 => VisualRoute { code: if row.style == 1 { ACCEPT_SLEEP } else { KEEP_AWAKE }, arg },
+        20 if panel == 1 => VisualRoute { code: EDIT_ENTRY, arg },
+        _ => none,
+    }
+}
+
+// Off-screen neighbors, page jumps and legacy arrow navigation must agree
+// on which rows actually take focus. The reverse cursor is exclusive.
+priv fn panel_focusable(row: BoardRow) -> bool {
+    row.widget != 1 && (row.widget != 15 || row.style == 1 || row.style == SCAN_TOGGLE)
+}
+
+priv fn panel_seek(rows: [BoardRow], cursor: u64, forward: bool) -> u64 {
+    let at = cursor
+    while at <= rows.len() {
+        if forward {
+            if at == rows.len() { break }
+        } else {
+            if at == 0 { break }
+            at = at - 1
+        }
+        if panel_focusable(rows[at]) { return at }
+        if forward { at = at + 1 }
+    }
+    rows.len()
+}
+
+// Positions are never widget IDs.
+priv fn panel_move(rows: [BoardRow], current: u64, key: u32) -> u64 {
+    if current >= rows.len() { return rows.len() }
+    match key {
+        6 => panel_seek(rows, current, false),
+        7 => panel_seek(rows, current + 1, true),
+        8 => panel_seek(rows, 0, true),
+        9 => panel_seek(rows, rows.len(), false),
+        _ => rows.len(),
+    }
+}

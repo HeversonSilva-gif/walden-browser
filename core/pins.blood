@@ -1,0 +1,79 @@
+namespace walden
+
+// Pinning changes order within one workspace. It never activates or wakes a
+// background page. Saved sessions remember how many leading tabs are pinned.
+priv const TAB_PIN: u32 = 59
+
+// Count only the consecutive prefix of pinned tabs in this workspace. IDs
+// in other spaces can be interleaved anywhere in the native allocation.
+priv fn pin_boundary(tabs: [Tab], space: u32) -> u64 {
+    let after: u64 = 0
+    for i in 0..tabs.len() {
+        let row = tabs[i]
+        if row.space != space || row.id == 0 { continue }
+        if row.pinned == 0 { break }
+        after = i + 1
+    }
+    after
+}
+
+// When a tab changes group, move it only if it breaks the prefix.
+// This also preserves the old slot when transferring between spaces.
+priv fn fit_group(mut tabs: [Tab], place: TabPlace) {
+    let current = tabs[place.index]
+    let target = place.index
+    if current.pinned != 0 {
+        for i in place.first..place.index {
+            if tabs[i].space == current.space && tabs[i].pinned == 0 {
+                target = i
+                break
+            }
+        }
+    } else {
+        for i in (place.index + 1)..(place.last + 1) {
+            if tabs[i].space == current.space && tabs[i].pinned != 0 { target = i }
+        }
+    }
+    let _ = move_within(mut tabs, place, target)
+}
+
+priv fn reveal_tab(mut plan: DomainEffects, action: DomainAction, ordinal: u64) {
+    if action.visible == 0 { return }
+    if ordinal < action.first { plan.reveal = ordinal + 1 }
+    else if ordinal - action.first >= action.visible {
+        plan.reveal = ordinal - action.visible + 2
+    }
+}
+
+priv fn toggle_pin(mut state: Session, mut tabs: [Tab], action: DomainAction) -> DomainEffects {
+    if state.presentation != 0 || state.panel == LEAVE_PANEL { return DomainEffects {} }
+    let place = tab_place(tabs, state.space, action.arg)
+    if !place.found { return DomainEffects {} }
+    let tab = tabs[place.index]
+    if tab.sleeping != 0 && tab.pinned == 0 { return DomainEffects {} }
+    tabs[place.index].pinned = domain_flag(tab.pinned == 0)
+    fit_group(mut tabs, place)
+    capabilities(mut tabs, state.active)
+    let result = DomainEffects { accepted: 1 }
+    let active = tab_place(tabs, state.space, state.active)
+    if active.found { reveal_tab(mut result, action, active.ordinal) }
+    result
+}
+
+// Arrow gestures and first/last commands must respect the same boundary as
+// the menu. Return positions local to the group, preserving absolute slots.
+priv fn order_group(tabs: [Tab], place: TabPlace) -> TabPlace {
+    let tab = tabs[place.index]
+    let local = TabPlace { found: true, index: place.index }
+    for i in place.first..(place.last + 1) {
+        let other = tabs[i]
+        if other.space != tab.space || other.id == 0 || other.pinned != tab.pinned { continue }
+        if local.count == 0 { local.first = i }
+        if i < place.index { local.left = i }
+        if i == place.index { local.ordinal = local.count }
+        if i > place.index && local.right == 0 { local.right = i }
+        local.last = i
+        local.count = local.count + 1
+    }
+    local
+}

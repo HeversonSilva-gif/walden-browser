@@ -1,0 +1,172 @@
+namespace walden
+
+test "clean page leaves once and ignores a duplicated reply" {
+    for kind in [LEAVE_CLOSE, LEAVE_RELOAD, LEAVE_BACK, LEAVE_FORWARD, LEAVE_URL] {
+        let state = Session { active: 3 }
+        let item = [LeavePage { id: 3, generation: 77, ready: 1, back: 1, forward: 1 }]
+        let hold = Leave {}
+        let request = InspectEvent { kind, id: 3, next: 17 }
+        let start = leave(mut state, mut hold, item, item, request)
+        assert start.probe == 3 && start.run == 0
+        assert leave(mut state, mut hold, item, item, request).run == 0
+        let reply = InspectEvent { kind: LEAVE_REPLY, id: 3, ticket: 17, generation: 77, next: 18 }
+        let accepted = leave(mut state, mut hold, item, item, reply)
+        assert accepted.run == kind && accepted.target == 3 && hold.verb == 0
+        assert leave(mut state, mut hold, item, item, reply).run == 0
+    }
+}
+
+test "a held request cannot change its own target or confirm itself" {
+    let state = Session { active: 3, panel: 2, grant: 3 }
+    let tabs = [LeavePage { id: 2, generation: 7, ready: 1 }]
+    let hold = Leave {}
+    let request = InspectEvent { kind: LEAVE_CLOSE, id: 2, next: 80 }
+    assert leave(mut state, mut hold, tabs, tabs, request).probe == 2
+    let answer = InspectEvent { kind: LEAVE_REPLY, id: 2, generation: 7, risk: 7, ticket: 80 }
+    assert leave(mut state, mut hold, tabs, tabs, answer).review == 1
+    assert hold.edits == 1 && hold.media == 1 && hold.frames == 1 && hold.unknown == 0
+    assert state.panel == LEAVE_PANEL && state.grant == 0
+    let again = leave(mut state, mut hold, tabs, tabs, request)
+    assert again.run == 0 && again.probe == 0 && hold.confirm == 1
+    let choice = InspectEvent { kind: LEAVE_ACCEPT, ticket: 79 }
+    assert leave(mut state, mut hold, tabs, tabs, choice).run == 0
+    choice.ticket = 80
+    let done = leave(mut state, mut hold, tabs, tabs, choice)
+    assert done.run == LEAVE_CLOSE && done.target == 2
+    assert state.panel == 2 && state.grant == 0
+}
+
+test "timeout reports unverified documents and confirmation expires without action" {
+    let state = Session { active: 4 }
+    let tabs = [LeavePage { id: 2, generation: 4, ready: 1 }, LeavePage { id: 4, generation: 9, ready: 1 }]
+    let hold = Leave {}
+    let start = InspectEvent { kind: LEAVE_EXIT, id: 4, next: 110, now_ns: 3, drafts: 1 }
+    assert leave(mut state, mut hold, tabs, tabs, start).probe == 2
+    let wake = WakePlan {}
+    leave_timer(mut wake, state, hold, 9)
+    assert wake.next_ns == PROBE_NS - 6 && wake.leave == 0
+    leave_timer(mut wake, state, hold, PROBE_NS + 3)
+    assert wake.next_ns == 0 && wake.leave == 1
+    let tick = InspectEvent { kind: LEAVE_TICK, now_ns: 3 + PROBE_NS }
+    let first = leave(mut state, mut hold, tabs, tabs, tick)
+    assert first.review == 1 && first.probe == 0 && first.run == 0 && hold.unknown == 2
+    tick.now_ns = hold.until_ns
+    let last = leave(mut state, mut hold, tabs, tabs, tick)
+    assert last.cancelled == 1 && last.run == 0 && hold.verb == 0 && state.panel == 0
+}
+
+test "a page or workspace switch after inspecting prevents discard" {
+    for issue in 0..9 {
+        let state = Session { active: 2 }
+        let tabs = [LeavePage { id: 2, generation: 4, ready: 1 }]
+        let hold = Leave {}
+        let start = InspectEvent { kind: LEAVE_RELOAD, id: 2, next: 110 }
+        assert leave(mut state, mut hold, tabs, tabs, start).probe == 2
+        let input = InspectEvent { kind: LEAVE_REPLY, ticket: 110, id: 2, risk: 1, generation: 4 }
+        assert leave(mut state, mut hold, tabs, tabs, input).review == 1
+        let now = [tabs[0]]
+        let yes = InspectEvent { kind: LEAVE_ACCEPT, ticket: 110 }
+        if issue == 0 { now[0].id = 5 }
+        else if issue == 1 { now[0].generation = 9 }
+        else if issue == 2 { now[0].floating = 1 }
+        else if issue == 3 { state.space = 2 }
+        else if issue == 4 { state.active = 9 }
+        else if issue == 5 { state.panel = 1 }
+        else if issue == 6 { state.presentation = 1 }
+        else if issue == 7 { now[0].ready = 0 }
+        else { yes.kind = LEAVE_CANCEL }
+        let result = leave(mut state, mut hold, tabs, now, yes)
+        assert result.run == 0 && result.cancelled == 1 && hold.verb == 0
+    }
+}
+
+test "a pending restart still requires the Updates panel and preserves its native check" {
+    let state = Session { active: 1, panel: 7 }
+    let pages = [LeavePage { id: 1 }]
+    let hold = Leave {}
+    let start = InspectEvent { kind: LEAVE_RESTART, id: 1, next: 123, drafts: 1 }
+    assert leave(mut state, mut hold, pages, pages, start).cancelled == 1
+    state.panel = 10
+    assert leave(mut state, mut hold, pages, pages, start).review == 1
+    assert domain_restart(state, 1, 1) == 0
+    let yes = InspectEvent { kind: LEAVE_ACCEPT, ticket: 123, drafts: 1 }
+    assert leave(mut state, mut hold, pages, pages, yes).run == LEAVE_RESTART
+    assert state.panel == 10 && domain_restart(state, 1, 0) == 0
+    assert domain_restart(state, 0, 1) == 0 && domain_restart(state, 1, 1) == 1
+}
+
+test "closing Walden checks all live documents, ignores empty tabs and detects a changed set" {
+    let state = Session { active: 1 }
+    let pages = [LeavePage { id: 1, generation: 2, ready: 1 }, LeavePage { id: 3 },
+        LeavePage { id: 7, generation: 8, ready: 1 }]
+    let hold = Leave {}
+    let start = InspectEvent { kind: LEAVE_EXIT, id: 1, next: 31 }
+    assert leave(mut state, mut hold, pages, pages, start).probe == 1
+    let reply = InspectEvent { kind: LEAVE_REPLY, id: 1, generation: 2, next: 32, ticket: 31 }
+    assert leave(mut state, mut hold, pages, pages, reply).probe == 7
+    assert leave(mut state, mut hold, pages, pages, reply).run == 0
+    reply.id = 7
+    reply.generation = 8
+    reply.risk = 2
+    reply.ticket = 32
+    assert leave(mut state, mut hold, pages, pages, reply).review == 1
+    assert hold.media == 1 && hold.edits == 0 && hold.unknown == 0
+    let yes = InspectEvent { kind: LEAVE_ACCEPT, ticket: 31 }
+    let changed = [pages[0], pages[2]]
+    assert leave(mut state, mut hold, pages, changed, yes).cancelled == 1
+}
+
+test "presentation warning stays generic and Escape only cancels" {
+    let state = Session { active: 2, presentation: 1, focus: 1, panel: LEAVE_PANEL }
+    let hold = Leave { verb: LEAVE_EXIT, presentation: 1, confirm: 1, drafts: 2, edits: 3, frames: 1, media: 1 }
+    let input = BoardState { panel: state.panel, presentation: 1, pending: hold }
+    let rows = Vec.filled<BoardRow>(14, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(2048, 0)
+    let out = board(input, [], [], [], [], mut rows, mut bytes)
+    assert out.rows > 0
+    let text = std.bytes.to_str(bytes[0..out.bytes.to_u64()]) ?? ""
+    assert text.contains("Cancelar") && text.contains("Fechar o Walden")
+    assert !text.contains("nota") && !text.contains("rascunho") && !text.contains("reprodução")
+    let escape = std.bytes.of_str("Escape")
+    assert domain_shortcut(state, DomainKey {}, escape).code == LEAVE_CANCEL
+    assert domain_shortcut(state, DomainKey { repeated: 1 }, escape).code == KEY_HANDLED
+    assert panel_route(LEAVE_PANEL, BoardRow { widget: 4, action: LEAVE_ACCEPT }, 0).code == LEAVE_ACCEPT
+    assert panel_route(LEAVE_PANEL, BoardRow { widget: 4, action: SCAN_APPLY }, 0).code == 0
+}
+
+test "a rejected gesture releases native state and cannot skip the active document" {
+    let state = Session { active: 2 }
+    let pages = [LeavePage { id: 1 }]
+    let hold = Leave {}
+    let ask = InspectEvent { kind: LEAVE_EXIT, id: 2, next: 4 }
+    assert leave(mut state, mut hold, pages, pages, ask).cancelled == 1
+    state.active = 1
+    assert leave(mut state, mut hold, pages, pages, ask).cancelled == 1
+    ask.kind = LEAVE_URL
+    ask.id = 1
+    ask.next = 0
+    assert leave(mut state, mut hold, pages, pages, ask).cancelled == 1
+    assert hold.verb == 0
+}
+
+test "an unsaved note created while inspecting the last page blocks exit" {
+    let state = Session { active: 5 }
+    let hold = Leave {}
+    let pages = [LeavePage { id: 5, ready: 1, generation: 1 }]
+    let ask = InspectEvent { id: 5, kind: LEAVE_EXIT, next: 4 }
+    assert leave(mut state, mut hold, pages, pages, ask).probe == 5
+    let reply = InspectEvent { kind: LEAVE_REPLY, id: 5, generation: 1, ticket: 4, drafts: 1 }
+    let first = leave(mut state, mut hold, pages, pages, reply)
+    assert first.run == 0 && first.review == 1 && hold.drafts == 1
+    let confirm = InspectEvent { kind: LEAVE_ACCEPT, ticket: 4, drafts: 2 }
+    assert leave(mut state, mut hold, pages, pages, confirm).cancelled == 1
+}
+
+test "a sleep warning cannot replace a pending leave warning" {
+    let state = Session { active: 1, space: 1, panel: LEAVE_PANEL }
+    let tabs = [Tab {id: 1, space: 1}, Tab {id: 2, space: 1, suspendable: 1}]
+    let rows = [SleepReview { id: 2, owner: 1, risk: PROBING, until_ns: 1 }]
+    let wake = WakePlan {}
+    review_deadlines(mut wake, state, tabs, 2, mut rows)
+    assert wake.review == 0 && rows[0].id == 0 && state.panel == LEAVE_PANEL
+}

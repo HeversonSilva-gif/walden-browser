@@ -43,14 +43,13 @@ use winit::{
 enum Wake {
     Servo,
     Repaint(Instant),
-    Changed(Id),
-    Navigation(Id),
-    Failed(Id),
-    Context(Id, u64, PhysicalPosition<f64>, Option<u32>),
-    Float(Id, u64, bool),
+    Document(Id, u64),
+    Context(Id, u64, u64, PhysicalPosition<f64>, Option<u32>),
+    Float(Id, u64, u64, bool),
     Selection(Id, u64, u64, String),
     Answer(Id, u64, String),
     Captured(Id, u64, Capture, store::Link),
+    Located(model::locate::Event, String),
     Updated(updates::Report, bool),
 }
 
@@ -87,12 +86,14 @@ impl ApplicationHandler<Wake> for App {
     }
     fn window_event(&mut self, e: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if let Some(b) = self.browser.as_mut() {
-            b.window_event(e, id, event)
+            b.window_event(e, id, event);
+            b.flush();
         }
     }
     fn user_event(&mut self, e: &ActiveEventLoop, event: Wake) {
         if let Some(b) = self.browser.as_mut() {
-            b.user_event(e, event)
+            b.user_event(e, event);
+            b.flush();
         }
     }
     fn about_to_wait(&mut self, e: &ActiveEventLoop) {

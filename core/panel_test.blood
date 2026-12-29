@@ -1,0 +1,201 @@
+namespace walden
+
+test "panel styling has one UTF-8 confirmation and bounded output tables" {
+    let blank = PanelFont { size: 0.0, ink: 0 }
+    let headings = Vec.filled<PanelFont>(4, blank)
+    let meters = Vec.filled<PanelPair>(4, PanelPair { left: blank, right: blank })
+    let fields = Vec.filled<WidgetField>(3, WidgetField {})
+    let buttons = Vec.filled<WidgetButton>(5, WidgetButton {})
+    let short = Vec.filled<u8>(1, 99)
+    assert panel_look(mut headings, mut meters, mut fields, mut buttons, mut short).words == 0
+    assert short[0] == 99 && meters[1].left.size == 0.0 && buttons[1].column == 0
+    let text = Vec.filled<u8>(96, 0)
+    let few = Vec.filled<WidgetButton>(4, WidgetButton {})
+    assert panel_look(mut headings, mut meters, mut fields, mut few, mut text).words == 0
+    assert fields[1].limit == 180 && few[2].column == 0 && text[0] == 0
+    let look = panel_look(mut headings, mut meters, mut fields, mut buttons, mut text)
+    assert read_label(text, buttons[4].label) == "Confirmar exclusão"
+    assert read_label(text, buttons[2].label) == "Restaurar tudo"
+    assert read_label(text, buttons[3].label) == "Revisar"
+    assert look.words == buttons[4].label.start + buttons[4].label.size
+    assert look.editor.font.size == 14.5 && look.editor.padding == 10
+    assert fields[0].limit == 180 && fields[0].enter == 0 && fields[1].rows == 5
+    assert fields[1].limit == 12000 && fields[1].change == 0 && fields[2].limit == 180
+    assert fields[2].enter == LOCATE_NEXT && fields[2].previous == LOCATE_PREVIOUS && fields[2].change == LOCATE_EDIT
+    assert look.caption_height == 22.0 && look.button_height == 35.0
+    assert headings[1].size == 22.0 && headings[3].size == 38.0
+    assert meters[2].left.size == 24.0 && meters[2].right.size == 16.0
+    assert meters[3].right.ink == 1
+}
+
+test "only emitted note controls and their original indices can be activated" {
+    let rows = Vec.filled<BoardRow>(8, BoardRow { widget: 0 })
+    let text = Vec.filled<u8>(512, 0)
+    let state = Session { panel: 1, space: 1 }
+    let notes = [
+        BoardEntry { kind: 1, space: 1, index: 3, linked: 1 },
+        BoardEntry { kind: 1, space: 2, index: 7, linked: 1 },
+        BoardEntry { kind: 1, space: 1, index: 9 }
+    ]
+    assert board_items(state, notes, mut rows, mut text).rows == 4
+    let edit = panel_route(1, rows[1], 0)
+    assert edit.code == 43 && edit.arg == 9
+    assert panel_route(1, rows[1], 1).code == 0
+    let follow = panel_route(1, rows[3], 1)
+    assert follow.code == FOLLOW_NOTE && follow.arg == 3
+    assert panel_route(1, rows[0], 0).code == 0
+    assert panel_route(1, rows[0], 1).code == REMOVE_NOTE
+    assert panel_route(1, rows[0], 2).arg == 9
+    assert panel_route(5, rows[0], 2).code == 0
+    for code in 44..49 {
+        let choice = BoardRow { widget: 3, action: code.to_u32() }
+        assert panel_route(1, choice, 0).code == code.to_u32()
+    }
+}
+
+test "closed tabs, sleep decisions and saved sessions have separate commands" {
+    let closed = BoardRow { widget: 19, action: 4294967295 }
+    let reopen = panel_route(5, closed, 0)
+    assert reopen.code == REOPEN_TAB && reopen.arg == 4294967295
+    assert panel_route(5, closed, 1).code == FORGET_TAB
+    assert panel_route(5, closed, 2).code == 0
+    assert panel_route(8, closed, 0).code == KEEP_AWAKE
+    assert panel_route(8, closed, 1).code == 0
+    assert panel_route(8, BoardRow { widget: 19, action: 4, style: 1 }, 0).code == ACCEPT_SLEEP
+    let saved = BoardRow { widget: 17, action: 13 }
+    assert panel_route(5, saved, 0).code == OPEN_SESSION
+    assert panel_route(5, saved, 2).code == REMOVE_SESSION
+    assert panel_route(1, saved, 2).code == 0
+    assert panel_route(10, BoardRow { widget: 11, style: 1 }, 0).arg == 0
+    assert panel_route(10, BoardRow { widget: 11 }, 0).arg == 1
+}
+
+test "search routes keep the source of equal indices and the original tab id" {
+    let hit = BoardRow { widget: 18, action: 87 }
+    let notes = panel_route(9, hit, 0)
+    assert notes.code == 7 && notes.arg == 1
+    hit.style = 1
+    assert panel_route(9, hit, 0).code == FOLLOW_NOTE
+    assert panel_route(4, hit, 0).code == 0
+    hit.style = 4
+    assert panel_route(4, hit, 0).code == FOLLOW_BOOKMARK
+    hit.style = 5
+    assert panel_route(9, hit, 0).code == OPEN_SESSION
+    hit.style = 9
+    let tab = panel_route(9, hit, 0)
+    assert tab.code == 3 && tab.arg == 87
+    assert panel_route(9, hit, 1).code == 0
+}
+
+test "list navigation skips disabled readings and never activates a row" {
+    let rows = [
+        BoardRow { widget: 15, action: 3 },
+        BoardRow { widget: 15, action: 4, style: 1 },
+        BoardRow { widget: 15, action: 5 },
+        BoardRow { widget: 15, action: 6, style: 1 },
+        BoardRow { widget: 15, action: 7 }
+    ]
+    assert panel_route(8, rows[0], 0).code == 0
+    assert panel_route(8, rows[1], 0).code == 12
+    assert panel_move(rows, 1, 7) == 3 && panel_move(rows, 3, 6) == 1
+    assert panel_move(rows, 3, 8) == 1 && panel_move(rows, 1, 9) == 3
+    assert panel_move(rows, 1, 6) == rows.len() && panel_move(rows, 3, 7) == rows.len()
+    assert panel_move(rows, 5, 9) == rows.len() && panel_move(rows, 1, 2) == rows.len()
+    assert panel_move([], 0, 8) == 0
+}
+
+test "bulk review buttons and row toggles do not map to direct sleep or individual consent" {
+    let start = BoardRow { widget: 4, action: SCAN_BEGIN }
+    assert panel_route(RESOURCES, start, 0).code == SCAN_BEGIN && SCAN_BEGIN != ACCEPT_SLEEP
+    let toggle = BoardRow { widget: 15, action: 77, style: SCAN_TOGGLE }
+    let change = panel_route(RESOURCES, toggle, 0)
+    assert change.arg == 77 && change.code == SCAN_TOGGLE
+    assert panel_route(1, toggle, 0).code == 0
+    assert panel_route(RESOURCES, toggle, 1).code == 0
+    assert panel_route(RESOURCES, BoardRow { widget: 15, action: 77, style: 2 }, 0).code == 0
+}
+
+test "panel deletion commits once and a stale workspace cannot authorize it" {
+    let state = Session { panel: 5 }
+    let row = BoardRow { widget: 17, action: 7 }
+    let pending = VisualTarget {}
+    assert panel_input(state, row, 2, mut pending).code == 0
+    assert panel_input(state, row, 1, mut pending).code == 0
+    assert pending.panel == 5 && pending.space == 1 && pending.index == 7
+    state.space = 2
+    assert panel_input(state, row, 2, mut pending).code == 0 && pending.panel == 0
+    state.space = 1
+    assert panel_input(state, row, 1, mut pending).code == 0
+    assert panel_input(state, row, 1, mut pending).code == 0 && pending.panel == 0
+    assert panel_input(state, row, 1, mut pending).code == 0
+    let result = panel_input(state, row, 2, mut pending)
+    assert result.code == REMOVE_SESSION && result.arg == 7 && pending.panel == 0
+    assert panel_input(state, row, 2, mut pending).code == 0
+    state.panel = 1
+    let note = BoardRow { widget: 16, action: 7 }
+    assert panel_input(state, note, 1, mut pending).code == 0
+    state.presentation = 1
+    assert panel_input(state, note, 2, mut pending).code == 0 && pending.panel == 0
+}
+
+test "cached panel brushes agree with the scene for hover, current rows, tools and primary actions" {
+    let blank = PanelFont { size: 0.0, ink: 0 }
+    let headings = Vec.filled<PanelFont>(4, blank)
+    let meters = Vec.filled<PanelPair>(4, PanelPair { left: blank, right: blank })
+    let fields = Vec.filled<WidgetField>(3, WidgetField {})
+    let buttons = Vec.filled<WidgetButton>(5, WidgetButton {})
+    let text = Vec.filled<u8>(96, 0)
+    let look = panel_look(mut headings, mut meters, mut fields, mut buttons, mut text)
+    assert look.words > 0
+    assert buttons[0].kind == 11 && buttons[1].kind == 10
+    assert buttons[2].kind == 17 && buttons[3].kind == 17 && buttons[4].kind == 17
+    assert buttons[0].slot == buttons[2].slot && buttons[0].column != buttons[2].column
+    let skin = nevoa_theme()
+    let row = VisualNode { kind: 11 }
+    visual_face(mut row, skin.row)
+    assert row.ink == look.choice.ink && row.fill == look.choice.fill && row.hover == look.choice.hover
+    assert row.fill == 0 && row.hover == skin.row.hot.fill && row.hover != 0
+    row.active = 1
+    visual_face(mut row, skin.row)
+    assert row.ink == look.selected.ink && row.fill == look.selected.fill && row.hover == look.selected.hover
+    assert row.hover == row.fill && row.ink == skin.row.current.text
+    let close = VisualNode { kind: 10 }
+    visual_face(mut close, skin.tool)
+    assert close.ink == look.close.ink && close.fill == look.close.fill && close.hover == look.close.hover
+    let primary = VisualNode { kind: 17 }
+    visual_face(mut primary, skin.primary)
+    assert primary.ink == look.primary.ink && primary.fill == look.primary.fill
+    assert primary.hover == look.primary.hover && primary.hover != primary.fill
+    primary.enabled = 0
+    primary.active = 1
+    visual_face(mut primary, skin.primary)
+    assert primary.fill == skin.primary.disabled.fill && primary.hover == primary.fill
+    assert look.primary.fill == skin.primary.normal.fill && look.primary.fill != primary.fill
+}
+
+test "primary panel commands cannot cross into native replies or other panels" {
+    let row = BoardRow { widget: 10, action: TILE_GRID, argument: 2 }
+    assert widget_row(RESOURCES, row).action == TILE_GRID
+    assert widget_row(5, row).action == 0
+    row.argument = 4
+    assert widget_row(RESOURCES, row).action == 0
+    row.action = SCAN_BEGIN
+    row.argument = 15
+    assert widget_row(RESOURCES, row).argument == 15
+    row.action = SCAN_REPORT
+    row.argument = 0
+    assert panel_route(RESOURCES, row, 0).code == 0
+    row.action = LOCAL_ANSWER
+    assert panel_route(2, row, 0).code == 0
+    row.action = ASK_LOCAL
+    assert panel_route(2, row, 0).code == ASK_LOCAL
+    assert panel_route(1, row, 0).code == 0
+    row.action = REMOVE_SESSION
+    assert panel_route(5, row, 0).code == 0
+    row.action = ACCEPT_RECOVERY
+    assert panel_route(5, row, 0).code == 0
+    row.argument = DISABLE_RECOVERY
+    assert panel_route(5, row, 0).code == ACCEPT_RECOVERY
+    row.argument = RETRY_RECOVERY
+    assert panel_route(5, row, 0).code == 0
+}

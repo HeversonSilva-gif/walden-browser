@@ -154,15 +154,11 @@ impl Shield {
 }
 
 fn byte_range(s: &str, len: usize) -> Option<(usize, usize)> {
-    let (left, right) = s.strip_prefix("bytes=")?.split_once('-')?;
-    let first = left.parse::<usize>().ok()?;
-    let last = len.checked_sub(1)?;
-    let end = if right.is_empty() {
-        last
-    } else {
-        right.parse::<usize>().ok()?.min(last)
-    };
-    (first <= end).then_some((first, end))
+    let range = crate::model::clip_range(s, len);
+    let first = usize::try_from(range.first).ok()?;
+    let count = usize::try_from(range.length).ok()?;
+    let end = first.checked_add(count.checked_sub(1)?)?;
+    (end < len).then_some((first, end))
 }
 
 // Reserved, offline host. No server or filesystem access is exposed to content.

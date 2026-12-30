@@ -1,6 +1,10 @@
 //! Additional Windows process mitigations for Servo's script and layout workers.
 //! These flags deliberately leave JIT enabled. They cannot restrict filesystem
 //! or network access like a full AppContainer sandbox.
+//!
+//! As provas da PoC AppContainer (Entrega 1, Frente A) também vivem aqui,
+//! atrás de WALDEN_POC_APPCONTAINER=1; o lançamento dentro do container fica
+//! no patch do servo-constellation preparado por scripts/motor.py.
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetProcessMitigationPolicy, ProcessChildProcessPolicy,
     ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy, SetProcessMitigationPolicy,
@@ -74,4 +78,252 @@ pub fn restrict_content() -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+// ===== Prova de conceito: AppContainer (Entrega 1, Frente A) =====
+
+/// Ativa o caminho experimental da PoC (lançamento e provas).
+const POC_ENV: &str = "WALDEN_POC_APPCONTAINER";
+/// Perfil AppContainer do processo de conteúdo. O nome precisa ser igual
+/// ao do lançamento (scripts/motor.py, módulo walden_appcontainer).
+const POC_PERFIL: &str = "Walden.PoC.Conteudo";
+
+/// O caminho experimental da PoC está ativo nesta execução?
+fn poc_ativa() -> bool {
+    std::env::var(POC_ENV).as_deref() == Ok("1")
+}
+
+struct PocToken {
+    em_container: bool,
+    sid: Option<String>,
+    integridade: Option<String>,
+}
+
+/// Provas 1 e 4 executadas dentro do processo de conteúdo, antes de o
+/// Servo iniciar. Nenhuma prova derruba o processo: cada resultado é um
+/// dado para VALIDACAO.md, não um erro fatal.
+pub fn poc_provas_conteudo() {
+    if !poc_ativa() {
+        return;
+    }
+    let mut linhas = vec![format!(
+        "poc-inicio {}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    )];
+    let token = poc_token();
+    linhas.push(format!("prova1-appcontainer {}", token.em_container));
+    if let Some(sid) = token.sid.as_ref() {
+        linhas.push(format!("prova1-sid {sid}"));
+    }
+    if let Some(integridade) = token.integridade.as_ref() {
+        linhas.push(format!("prova1-integridade {integridade}"));
+    }
+    linhas.push(format!("prova4-perfil {}", poc_sonda_perfil()));
+    linhas.push(format!("prova4-instalacao {}", poc_sonda_instalacao()));
+    linhas.push(format!("prova4-execucao {}", poc_sonda_execucao()));
+    poc_registrar(linhas, &token);
+}
+
+#[allow(non_snake_case)]
+fn poc_token() -> PocToken {
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree};
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation,
+        TOKEN_APPCONTAINER_INFORMATION, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenAppContainerSid,
+        TokenIntegrityLevel, TokenIsAppContainer,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let mut resultado = PocToken {
+        em_container: false,
+        sid: None,
+        integridade: None,
+    };
+    let mut token = std::ptr::null_mut();
+    // SAFETY: consulta de somente leitura ao token do próprio processo.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return resultado;
+    }
+    let mut em_container: u32 = 0;
+    let mut tamanho = 0u32;
+    // SAFETY: endereço e tamanho exatos da estrutura esperada.
+    let ok = unsafe {
+        // TokenIsAppContainer devolve um DWORD único (a estrutura
+        // TOKEN_IS_APPCONTAINER_INFO não existe no windows-sys 0.61).
+        GetTokenInformation(
+            token,
+            TokenIsAppContainer,
+            (&raw mut em_container).cast(),
+            size_of::<u32>() as u32,
+            &mut tamanho,
+        )
+    };
+    resultado.em_container = ok != 0 && em_container != 0;
+
+    // Buffer genérico: TokenAppContainerSid e TokenIntegrityLevel devolvem
+    // a estrutura seguida do SID dentro do mesmo buffer.
+    let mut buffer = [0u8; 256];
+    if resultado.em_container {
+        let mut container = TOKEN_APPCONTAINER_INFORMATION {
+            TokenAppContainer: std::ptr::null_mut(),
+        };
+        let ok = unsafe {
+            GetTokenInformation(
+                token,
+                TokenAppContainerSid,
+                (&raw mut container).cast(),
+                size_of::<TOKEN_APPCONTAINER_INFORMATION>() as u32,
+                &mut tamanho,
+            )
+        };
+        if ok != 0 && !container.TokenAppContainer.is_null() {
+            let mut texto: *mut u16 = std::ptr::null_mut();
+            // SAFETY: SID válido devolvido pela consulta anterior.
+            if unsafe { ConvertSidToStringSidW(container.TokenAppContainer, &mut texto) } != 0
+                && !texto.is_null()
+            {
+                unsafe {
+                    let mut fim = 0usize;
+                    while *texto.add(fim) != 0 {
+                        fim += 1;
+                    }
+                    resultado.sid = Some(String::from_utf16_lossy(std::slice::from_raw_parts(
+                        texto, fim,
+                    )));
+                    LocalFree(texto.cast());
+                }
+            }
+        }
+        let ok = unsafe {
+            GetTokenInformation(
+                token,
+                TokenIntegrityLevel,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as u32,
+                &mut tamanho,
+            )
+        };
+        if ok != 0 {
+            let rotulo = unsafe { (&*buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label };
+            if !rotulo.Sid.is_null() {
+                // SAFETY: SID devolvido pela consulta; a última
+                // subautoridade do rótulo é o nível de integridade.
+                let rid = unsafe {
+                    let contador = *GetSidSubAuthorityCount(rotulo.Sid) as usize;
+                    if contador > 0 {
+                        *GetSidSubAuthority(rotulo.Sid, (contador - 1) as u32)
+                    } else {
+                        0
+                    }
+                };
+                resultado.integridade = Some(format!("0x{rid:04x}"));
+            }
+        }
+    }
+    // SAFETY: token aberto acima, apenas consulta.
+    unsafe { CloseHandle(token) };
+    resultado
+}
+
+/// Tenta gravar um arquivo sonda e relata o resultado com o código do
+/// sistema (5 = acesso negado). 3 (caminho inexistente) deixa a prova
+/// inconclusiva e é resolvido pelo roteiro de validação.
+fn poc_sonda(caminho: &std::path::Path) -> String {
+    match std::fs::write(caminho, b"sonda") {
+        Ok(()) => {
+            // Limpa somente o arquivo que a própria sonda criou.
+            let _ = std::fs::remove_file(caminho);
+            "PERMITIDA (inesperado)".into()
+        }
+        Err(e) if e.raw_os_error() == Some(5) => "negada".into(),
+        Err(e) if e.raw_os_error() == Some(3) => "inconclusiva (caminho inexistente)".into(),
+        Err(e) => format!("inconclusiva ({e})"),
+    }
+}
+
+/// Prova 4a: o perfil do usuário em %LOCALAPPDATA%\Walden não entra na
+/// DACL de AppContainers padrão.
+fn poc_sonda_perfil() -> String {
+    let Some(base) = std::env::var_os("LOCALAPPDATA") else {
+        return "inconclusiva (LOCALAPPDATA ausente)".into();
+    };
+    poc_sonda(
+        &std::path::Path::new(&base)
+            .join("Walden")
+            .join("poc-sonda.tmp"),
+    )
+}
+
+/// Prova 4b: a pasta de instalação recebe, do roteiro de validação, apenas
+/// leitura/execução para o SID do container.
+fn poc_sonda_instalacao() -> String {
+    match std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|p| p.to_path_buf()))
+    {
+        Some(diretorio) => poc_sonda(&diretorio.join("poc-sonda.tmp")),
+        None => "inconclusiva (sem pasta de instalação)".into(),
+    }
+}
+
+/// Prova 4c: a execução de programas já é negada pelo mitigador
+/// NoChildProcessCreation (restrict_content). O AppContainer é uma segunda
+/// camada: um processo filho herdaria as restrições do container.
+fn poc_sonda_execucao() -> String {
+    match std::process::Command::new("cmd.exe")
+        .arg("/c")
+        .arg("echo")
+        .arg("sonda")
+        .spawn()
+    {
+        Ok(mut filho) => {
+            let _ = filho.kill();
+            let _ = filho.wait();
+            "PERMITIDA (inesperado)".into()
+        }
+        Err(e) if e.raw_os_error() == Some(5) => "negada (NoChildProcessCreation)".into(),
+        Err(e) => format!("inconclusiva ({e})"),
+    }
+}
+
+/// Grava as provas na pasta AC do próprio container (escrita permitida por
+/// definição) ou, fora do container, em %TEMP%. Um arquivo por processo.
+fn poc_registrar(linhas: Vec<String>, token: &PocToken) {
+    let destino = if token.em_container {
+        std::env::var_os("LOCALAPPDATA").map(|base| {
+            std::path::Path::new(&base)
+                .join("Packages")
+                .join(POC_PERFIL)
+                .join("AC")
+                .join("poc-conteudo.log")
+        })
+    } else {
+        None
+    };
+    let destino = destino.or_else(|| {
+        std::env::var_os("TEMP")
+            .or_else(|| std::env::var_os("TMP"))
+            .map(|temp| std::path::Path::new(&temp).join("walden-poc-conteudo.log"))
+    });
+    let Some(destino) = destino else {
+        return;
+    };
+    if let Some(pasta) = destino.parent() {
+        let _ = std::fs::create_dir_all(pasta);
+    }
+    let destino = destino.with_file_name(format!("poc-conteudo-{}.log", std::process::id()));
+    let registro = linhas.join("\n");
+    let _ = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&destino)
+        .and_then(|mut arquivo| {
+            use std::io::Write;
+            arquivo.write_all(registro.as_bytes())?;
+            arquivo.write_all(b"\n")
+        });
 }

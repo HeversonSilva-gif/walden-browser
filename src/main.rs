@@ -126,6 +126,9 @@ fn main() -> Result<(), String> {
             .filter(|t| !t.is_empty() && t.len() <= 512 && args.next().is_none())
             .ok_or("Parâmetros do processo de conteúdo inválidos")?;
         isolation::restrict_content().map_err(|e| format!("Falha na proteção do processo. {e}"))?;
+        // Provas da PoC AppContainer (Entrega 1): inofensivas fora do caminho
+        // experimental e inofensivas mesmo dentro dele.
+        isolation::poc_provas_conteudo();
         servo::run_content_process(token);
         return Ok(());
     }

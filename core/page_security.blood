@@ -223,10 +223,35 @@ pub fn cert_seen(title: [u8], url: [u8], latched: u32) -> u32 {
 }
 
 // Keep a certificate interrupt until the destination load has finished.
-// A finished page is judged by its current title, including an empty title.
+// After that, every later notice judges the current title, including an empty title.
 @export("walden_cert_latch_v1")
 pub fn cert_latch(latched: u32, finished: u32) -> u32 {
     page_flag(latched != 0 && finished == 0)
+}
+
+// Reload and Back start a wait. The wait ends only when that load finishes.
+// A title-only notice leaves the wait unchanged.
+@export("walden_cert_wait_v1")
+pub fn cert_wait(waiting: u32, cert: u32, revoke: u32, load: u32, ready: u32) -> u32 {
+    let started = cert != 0 && (revoke != 0 || (load != 0 && ready == 0))
+    let held = waiting != 0 || started
+    let open = load == 0 || ready == 0
+    page_flag(held && open)
+}
+
+// A finished certificate error document is not a ready page.
+@export("walden_cert_page_ready_v1")
+pub fn cert_page_ready(ready: u32, interrupted: u32) -> u32 {
+    let open = interrupted == 0
+    page_flag(ready != 0 && open)
+}
+
+// After the warning lifts, a completed destination can be ready again.
+// A title that arrives after the load still uses this restoration.
+@export("walden_cert_restore_ready_v1")
+pub fn cert_restore_ready(ready: u32, cleared: u32, complete: u32) -> u32 {
+    let restored = cleared != 0 && complete != 0
+    page_flag(ready != 0 || restored)
 }
 
 // A finished allow or deny is remembered for this origin and feature.

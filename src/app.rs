@@ -10,7 +10,7 @@ use crate::{
     ui::{Command, Info, Interface},
     window::Shell,
 };
-use servo::{Servo, ServoBuilder};
+use servo::{LoadStatus, Servo, ServoBuilder};
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -485,14 +485,17 @@ impl Browser {
                 info.background = Some(Instant::now());
             }
         }
+        info.cert_wait = page_security::cert_wait(info.cert_wait, info.cert, signal.revoke != 0, plan.load != 0, signal.ready != 0);
         let https = page.view.url().is_some_and(|url| url.scheme() == "https");
-        // O aviso fica até o destino terminar de carregar. Página pronta
-        // com título vazio e sem erro de certificado libera a aba.
-        let finished = plan.load != 0 && signal.ready != 0;
+        let finished = !info.cert_wait;
         let cert = page.cert_seen(page_security::cert_latch(info.cert, finished));
         if !cert && info.cert {
             info.cert = false;
             info.failed = false;
+            info.cert_wait = false;
+            let complete = matches!(page.view.load_status(), LoadStatus::Complete);
+            page.ready = page_security::cert_restore_ready(page.ready, true, complete);
+            if page.ready { page.ready_generation = page.generation(); }
         }
         let tls = page_security::tls(https || cert, !cert, false);
         if tls.action != 0 {
@@ -502,6 +505,7 @@ impl Browser {
             info.failed = true;
             info.cert = true;
             info.loading = false;
+            page.ready = page_security::cert_page_ready(page.ready, true);
             info.asking = false;
             info.permission_origin.clear();
             info.permission_feature = 0;

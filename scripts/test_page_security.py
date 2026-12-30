@@ -103,6 +103,8 @@ class Core:
             ctypes.c_size_t,
             ctypes.c_uint32,
         ]
+        self.lib.walden_cert_wait_v1.restype = ctypes.c_uint32
+        self.lib.walden_cert_wait_v1.argtypes = [ctypes.c_uint32] * 5
 
     def trap(self):
         self.assert_trap = self.lib.blood_last_trap_code()
@@ -209,6 +211,8 @@ class PageSecurityTests(unittest.TestCase):
         self.assertEqual(self.core.lib.walden_cert_title_v1(ordinary, len(ordinary)), 0)
         block = b"chrome:allowcert"
         self.assertEqual(self.core.lib.walden_cert_block_v1(block, len(block)), 1)
+        self.assertEqual(self.core.lib.walden_cert_wait_v1(1, 1, 0, 0, 0), 1)
+        self.assertEqual(self.core.lib.walden_cert_wait_v1(1, 1, 0, 1, 1), 0)
         self.assertEqual(self.core.lib.walden_page_cover_v1(1, 0), 1)
         self.assertEqual(self.core.lib.walden_permission_gate_v1(1, 0, 0), 1)
         seen_title = b"Example Domain"
@@ -244,8 +248,16 @@ class PageSecurityTests(unittest.TestCase):
         self.assertIn("if self.permission.borrow().is_some()", page)
         self.assertIn("cert_latch", app)
         self.assertIn("pip_hidden || self.delegate.cover.get()", page)
-        self.assertIn("signal.ready != 0", app)
+        self.assertIn("page_security::cert_wait", app)
+        self.assertIn("let finished = !info.cert_wait;", app)
+        self.assertIn("cert_page_ready", app)
+        self.assertIn("cert_restore_ready", app)
         self.assertIn("cert_latch(info.cert, finished)", app)
+        leaving = (ROOT / "src/app/leaving.rs").read_text(encoding="utf-8")
+        self.assertIn("page_security::cert_wait", leaving)
+        self.assertIn("walden_cert_wait_v1", adapter)
+        self.assertIn("walden_cert_page_ready_v1", adapter)
+        self.assertIn("walden_cert_restore_ready_v1", adapter)
         visual = (ROOT / "core/visual.blood").read_text(encoding="utf-8")
         self.assertIn("else if input.asking != 0", visual)
         self.assertLess(visual.find("else if input.asking != 0"), visual.find("else if input.floating != 0"))

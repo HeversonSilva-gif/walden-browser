@@ -91,6 +91,21 @@ pub fn cert_latch(latched: bool, finished: bool) -> bool {
     checked(unsafe { ffi::walden_cert_latch_v1(latched.into(), finished.into()) }) != 0
 }
 
+pub fn cert_wait(waiting: bool, cert: bool, revoke: bool, load: bool, ready: bool) -> bool {
+    // SAFETY: flags only.
+    checked(unsafe { ffi::walden_cert_wait_v1(waiting.into(), cert.into(), revoke.into(), load.into(), ready.into()) }) != 0
+}
+
+pub fn cert_page_ready(ready: bool, interrupted: bool) -> bool {
+    // SAFETY: flags only.
+    checked(unsafe { ffi::walden_cert_page_ready_v1(ready.into(), interrupted.into()) }) != 0
+}
+
+pub fn cert_restore_ready(ready: bool, cleared: bool, complete: bool) -> bool {
+    // SAFETY: flags only.
+    checked(unsafe { ffi::walden_cert_restore_ready_v1(ready.into(), cleared.into(), complete.into()) }) != 0
+}
+
 pub fn cert_seen(title: &str, url: &str, latched: bool) -> bool {
     // SAFETY: title and URL bytes are borrowed only for this call.
     checked(unsafe {

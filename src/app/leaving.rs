@@ -151,6 +151,10 @@ impl Browser {
                         rec.signal(timing::CANCEL, target, 0);
                     }
                     self.revoke(target, false);
+                    if let Some(info) = self.ui.pages.get_mut(&target) {
+                        info.cert_wait =
+                            page_security::cert_wait(info.cert_wait, info.cert, true, false, false);
+                    }
                     if let Some(page) = self.views.get_mut(&target) {
                         if step.run == 93 {
                             page.reload();

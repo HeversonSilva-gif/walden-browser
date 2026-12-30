@@ -19,6 +19,7 @@ pub struct Info {
     pub forward: bool,
     pub failed: bool,
     pub cert: bool,
+    pub(crate) cert_wait: bool,
     pub asking: bool,
     pub permission_origin: String,
     pub permission_feature: u32,

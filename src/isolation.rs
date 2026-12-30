@@ -51,12 +51,13 @@ pub fn restrict_content() -> std::io::Result<()> {
     // Entrega 2 (Frente A): o conteúdo só roda dentro do AppContainer
     // Walden.Conteudo, criado no lançamento pelo servo-constellation (patch
     // padrão de scripts/motor.py). A confirmação aqui, antes de
-    // servo::run_content_process, falha fechado: fora de um AppContainer,
-    // em um container cujo SID não é o derivado do perfil Walden.Conteudo
-    // (TokenIsAppContainer sozinho aceita qualquer AppContainer), ou sem a
-    // API de derivação para comparar, nenhum conteúdo é renderizado.
+    // servo::run_content_process, falha fechado: fora de um AppContainer, ou
+    // quando o SID do token e o SID derivado do perfil Walden.Conteudo não
+    // estão ambos presentes e iguais — TokenIsAppContainer sozinho aceita
+    // qualquer AppContainer, e um None de qualquer lado (captura ou derivação
+    // indisponível) nega, nunca passa.
     let estado = container_state();
-    if !estado.em_container || estado.sid != sid_do_perfil() {
+    if !estado.em_container || estado.sid.is_none() || estado.sid != sid_do_perfil() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             "processo de conteúdo fora do AppContainer Walden.Conteudo",

@@ -1,0 +1,32 @@
+namespace walden
+
+// Reason codes mirror the priv consts in validation.blood: 1 origem vazia,
+// 2 origem desconhecida, 3 tamanho acima do limite, 4 fora da janela.
+
+test "an empty or unknown origin never reaches the core" {
+    let empty = validate(0, 1, 100, 10, 5, 10, 60)
+    assert empty.ok == 0 && empty.reason == 1
+    let unknown = validate(7, 0, 100, 10, 5, 10, 60)
+    assert unknown.ok == 0 && unknown.reason == 2
+}
+
+test "a buffer longer than the declared limit is rejected" {
+    let verdict = validate(7, 1, 100, 101, 5, 10, 0)
+    assert verdict.ok == 0 && verdict.reason == 3
+    assert validate(7, 1, 100, 100, 5, 10, 0).ok == 1
+}
+
+test "a message outside its validity window is rejected" {
+    let expired = validate(7, 1, 0, 0, 5, 70, 60)
+    assert expired.ok == 0 && expired.reason == 4
+    // A timestamp ahead of the injected clock is also expired, never trusted.
+    let future = validate(7, 1, 0, 0, 11, 10, 60)
+    assert future.ok == 0 && future.reason == 4
+    assert validate(7, 1, 0, 0, 5, 64, 60).ok == 1
+    assert validate(7, 1, 0, 0, 5, 10, 0).ok == 1
+}
+
+test "a valid message passes every check" {
+    let verdict = validate(7, 1, 6000, 6000, 1000, 2000, 60000000000)
+    assert verdict.ok == 1 && verdict.reason == 0
+}

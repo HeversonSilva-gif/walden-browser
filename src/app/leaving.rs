@@ -30,6 +30,7 @@ impl Browser {
                 kind,
                 id,
                 ticket,
+                now_ns: self.ui.model.clock(),
                 ..Default::default()
             },
             None,

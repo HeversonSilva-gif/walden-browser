@@ -61,6 +61,7 @@ impl Page {
                     generation,
                     ticket,
                     result,
+                    now_ns: model::clock_ns(),
                     ..Default::default()
                 },
                 text,
@@ -128,6 +129,7 @@ impl Page {
                     generation,
                     ticket,
                     result,
+                    now_ns: model::clock_ns(),
                     ..Default::default()
                 },
                 String::new(),

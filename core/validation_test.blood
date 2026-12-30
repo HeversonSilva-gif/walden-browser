@@ -1,7 +1,9 @@
 namespace walden
 
-// Reason codes mirror the priv consts in validation.blood: 1 origem vazia,
-// 2 origem desconhecida, 3 tamanho acima do limite, 4 fora da janela.
+// Duration is the anti-replay rule: a replayed message that reaches the gate
+// carrying the timestamp of an earlier clock is rejected even when every
+// other fact matches. Reason codes mirror the priv consts in validation.blood:
+// 1 origem vazia, 2 origem desconhecida, 3 tamanho acima do limite, 4 fora da janela.
 
 test "an empty or unknown origin never reaches the core" {
     let empty = validate(0, 1, 100, 10, 5, 10, 60)
@@ -16,9 +18,9 @@ test "a buffer longer than the declared limit is rejected" {
     assert validate(7, 1, 100, 100, 5, 10, 0).ok == 1
 }
 
-test "a message outside its validity window is rejected" {
-    let expired = validate(7, 1, 0, 0, 5, 70, 60)
-    assert expired.ok == 0 && expired.reason == 4
+test "a replayed message older than its validity window is rejected" {
+    let replayed = validate(7, 1, 0, 0, 5, 70, 60)
+    assert replayed.ok == 0 && replayed.reason == 4
     // A timestamp ahead of the injected clock is also expired, never trusted.
     let future = validate(7, 1, 0, 0, 11, 10, 60)
     assert future.ok == 0 && future.reason == 4

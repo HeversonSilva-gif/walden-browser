@@ -136,6 +136,19 @@ test "feedback belongs to the native layer and return-video always names the sou
     let action = parts[error.count - 1]
     assert action.kind == 17 && action.route.code == LEAVE_RELOAD
     assert visual_string(text, action.label) == "Tentar novamente"
+    input.asking = 1
+    let prompt = visual_scene(session, input, visual_plan(session, input), tabs, mut parts, mut text)
+    let allow = false
+    let deny = false
+    let named = false
+    for i in prompt.toolbar_end..prompt.count {
+        let part = parts[i]
+        if part.source == 6 { named = true }
+        if part.kind == 17 && part.route.code == 170 { allow = true }
+        if part.kind == 17 && part.route.code == 171 { deny = true }
+    }
+    assert allow && deny && named
+    input.asking = 0
     let inconsistent = visual_plan(session, input)
     session.presentation = 0
     assert visual_scene(session, input, inconsistent, tabs, mut parts, mut text).ok == 0

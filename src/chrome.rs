@@ -413,6 +413,7 @@ impl Interface {
                 3 => space,
                 4 => &space[..space.chars().next().map_or(0, char::len_utf8)],
                 5 => self.message.as_ref().map_or("", |m| m.0.as_str()),
+                6 => self.pages[&self.model.active()].permission_origin.as_str(),
                 _ => scene.text(node.label),
             };
             let hit = if matches!(node.kind, 10..=13 | 17) {
@@ -563,7 +564,7 @@ impl Interface {
             60..=63 => Command::Inspect(route.code, id, self.model.batch.series),
             80..=88 => return self.review_action(route.code, id),
             90 | 91 => Command::Inspect(route.code, 0, self.model.leaving.series),
-            19 | 20 | 29 | 31 | 35 | 37..=42 | 44..=48 | 93..=95 => {
+            19 | 20 | 29 | 31 | 35 | 37..=42 | 44..=48 | 93..=95 | 170 | 171 => {
                 Command::Control(route.code, id)
             }
             111..=116 if self.model.show(Panel::InPage) => Command::Control(route.code, 0),

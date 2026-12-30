@@ -51,6 +51,7 @@ enum Wake {
     Captured(Id, u64, Capture, store::Link),
     Located(model::locate::Event, String),
     Updated(updates::Report, bool),
+    Permission(Id, u64),
 }
 
 #[derive(Clone)]

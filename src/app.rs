@@ -2,7 +2,7 @@ use crate::{
     Wake, Waker, agent,
     desktop::{self, Area, Result},
     input, media,
-    model::{self, Action, Id, Panel, domain, op, suspension, timing},
+    model::{self, Action, Id, Panel, domain, op, page_security, suspension, timing},
     network::Shield,
     page::{Capture, Page},
     smoke::Smoke,
@@ -77,6 +77,8 @@ pub struct Browser {
     tile_history: [Option<tiles::Last>; 3],
     surfaces: Vec<model::Surface>,
     pending_frames: Vec<model::PendingFrame>,
+    grants: Vec<(String, u32, bool)>,
+    pending_permission: Option<(Id, u32, String, servo::PermissionRequest)>,
 }
 
 impl Browser {
@@ -133,6 +135,8 @@ impl Browser {
             tile_history: Default::default(),
             surfaces: Vec::new(),
             pending_frames: Vec::new(),
+            grants: Vec::new(),
+            pending_permission: None,
         };
         if app.test.is_none() {
             app.shell.window.set_visible(true);
@@ -229,6 +233,11 @@ impl Browser {
 
     fn sync(&mut self) {
         self.surfaces.clear();
+        for (id, page) in &self.views {
+            let info = self.ui.pages.get(id);
+            let cover = info.is_some_and(|info| page_security::cover(info.failed || info.cert, info.asking));
+            page.set_cover(cover);
+        }
         self.surfaces.extend(self.views.values().map(Page::surface));
         let corner = self
             .ui
@@ -343,6 +352,7 @@ impl Browser {
         let Some((link, url)) = request else {
             return;
         };
+        self.forget_permission(Some(id));
         self.revoke(id, false);
         self.ui.editor = Default::default();
         self.ui.home_query.clear();
@@ -373,6 +383,7 @@ impl Browser {
                     .opts(servo::Opts {
                         multiprocess: true,
                         temporary_storage: true,
+                        ignore_certificate_errors: false,
                         ..Default::default()
                     })
                     .preferences(prefs)
@@ -466,6 +477,25 @@ impl Browser {
         {
             info.title = title.chars().take(220).collect()
         }
+        let https = page.view.url().is_some_and(|url| url.scheme() == "https");
+        let cert = page.cert_seen(info.cert);
+        let tls = page_security::tls(https || cert, !cert, false);
+        if tls.action != 0 {
+            if tls.keep_origin != 0 && let Some(url) = page.view.url().filter(model::web_url) {
+                info.url = url.into();
+            }
+            info.failed = true;
+            info.cert = true;
+            info.loading = false;
+            info.asking = false;
+            info.permission_origin.clear();
+            page.deny_permission();
+            self.pending.layout = true;
+            self.pending.redraw = true;
+            drop((page, info));
+            self.forget_permission(Some(id));
+            return;
+        }
         if plan.history != 0 {
             info.back = page.view.can_go_back();
             info.forward = page.view.can_go_forward();
@@ -532,7 +562,69 @@ impl Browser {
         self.pending.spin = true;
     }
 
+    fn forget_permission(&mut self, id: Option<Id>) {
+        if let Some((owner, _, _, request)) = self.pending_permission.take_if(|(owner, _, _, _)| {
+            id.is_none_or(|want| *owner == want)
+        }) {
+            request.deny();
+            if let Some(info) = self.ui.pages.get_mut(&owner) {
+                info.asking = false;
+                info.permission_origin.clear();
+            }
+        }
+        match id {
+            Some(id) => {
+                if let Some(page) = self.views.get(&id) {
+                    page.deny_permission();
+                }
+            }
+            None => self.views.values().for_each(Page::deny_permission),
+        }
+    }
+
+    fn permission(&mut self, id: Id, instance: u64) {
+        let Some(page) = self.views.get(&id) else { return };
+        let Some((feature, origin, request)) = page.take_permission() else { return };
+        let blocked = self.ui.pages.get(&id).is_some_and(|info| info.failed || info.cert);
+        if page_security::gate(page.instance() == instance, self.ui.model.active() == id, blocked) {
+            request.deny();
+            return;
+        }
+        match page_security::permission(&origin, feature, &self.grants).action {
+            page_security::ALLOW => request.allow(),
+            page_security::ASK => {
+                self.forget_permission(None);
+                if let Some(info) = self.ui.pages.get_mut(&id) {
+                    info.asking = true;
+                    info.permission_origin = origin.clone();
+                }
+                self.pending_permission = Some((id, feature, origin, request));
+                self.pending.layout = true;
+                self.pending.redraw = true;
+            }
+            _ => request.deny(),
+        }
+    }
+
+    fn answer_permission(&mut self, allow: bool) {
+        let Some((id, feature, origin, request)) = self.pending_permission.take() else { return };
+        let decision = page_security::answer(&origin, feature, allow);
+        let granted = decision.action == page_security::ALLOW;
+        if granted { request.allow() } else { request.deny() }
+        if page_security::remember(decision.action) {
+            self.grants.retain(|(stored, kind, _)| stored != &origin || *kind != feature);
+            self.grants.push((origin, feature, granted));
+        }
+        if let Some(info) = self.ui.pages.get_mut(&id) {
+            info.asking = false;
+            info.permission_origin.clear();
+        }
+        self.pending.layout = true;
+        self.pending.redraw = true;
+    }
+
     fn revoke(&mut self, id: Id, crashed: bool) {
+        self.forget_permission(Some(id));
         let effects = self.ui.model.dispatch(
             Action(op::REVOKE, id),
             domain::ActionFacts {
@@ -654,6 +746,7 @@ impl Browser {
             );
         }
         if effects.switched != 0 {
+            self.forget_permission(None);
             self.ui.pages.entry(id).or_default();
         }
         if effects.capture_note != 0 && !self.ui.keep_note() {
@@ -685,6 +778,9 @@ impl Browser {
             Command::Control(code @ 160..=166, answer) => {
                 self.ui.journal_action(code, answer);
                 self.pending.redraw = true;
+            }
+            Command::Control(code @ 170..=171, _) => {
+                self.answer_permission(code == 170);
             }
             Command::Control(code @ 140..=143, space) => return self.arrange_players(code, space),
             Command::Inspect(kind, id, ticket) => self.gesture(events, kind, id, ticket),

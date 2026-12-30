@@ -43,6 +43,9 @@ pub fn should_draw(active: u32, main_hidden: u32, floating: u32, video_hidden: u
         if video_hidden == 0 { return 1 }
         return 0
     }
+    // A covered main page stays hidden so a certificate warning or a
+    // permission prompt cannot be clicked through on the native surface.
+    if video_hidden != 0 { return 0 }
     if active != 0 && main_hidden == 0 { return 1 }
     0
 }
@@ -62,6 +65,7 @@ test "PiP is independent of main window visibility" {
     assert should_draw(1, 1, 0, 0) == 0
     assert should_draw(0, 1, 1, 0) == 1
     assert should_draw(1, 0, 1, 1) == 0
+    assert should_draw(1, 0, 0, 1) == 0
 }
 
 test "an update panel is hidden in presentation mode" {

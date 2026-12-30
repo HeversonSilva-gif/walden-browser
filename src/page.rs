@@ -3,15 +3,19 @@ use crate::{
     Wake,
     desktop::{self, Area, Graphics, Result},
     media,
-    model::{self, Id, PendingFrame, Surface, document, timing, web_url},
+    model::{self, Id, PendingFrame, Surface, document, page_security, timing, web_url},
     network::Shield,
     store::Link,
 };
 use servo::{
-    JSValue, LoadStatus, NavigationRequest, PermissionRequest, RenderingContext, Servo,
-    WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
+    JSValue, LoadStatus, NavigationRequest, PermissionFeature, PermissionRequest, RenderingContext,
+    Servo, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
 };
-use std::{cell::Cell, rc::Rc, time::Instant};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Instant,
+};
 use url::Url;
 use winit::{
     dpi::{LogicalSize, PhysicalPosition},
@@ -28,6 +32,24 @@ pub enum Capture {
     Sample(Option<u64>),
 }
 
+fn feature_code(feature: PermissionFeature) -> u32 {
+    match feature {
+        PermissionFeature::Geolocation => 1,
+        PermissionFeature::Notifications => 2,
+        PermissionFeature::Push => 3,
+        PermissionFeature::Midi => 4,
+        PermissionFeature::Camera => 5,
+        PermissionFeature::Microphone => 6,
+        PermissionFeature::Speaker => 7,
+        PermissionFeature::DeviceInfo => 8,
+        PermissionFeature::BackgroundSync => 9,
+        PermissionFeature::Bluetooth => 10,
+        PermissionFeature::PersistentStorage => 11,
+        PermissionFeature::ScreenWakeLock(_) => 12,
+        PermissionFeature::Gamepad => 13,
+    }
+}
+
 struct Delegate {
     id: Id,
     instance: u64,
@@ -38,6 +60,8 @@ struct Delegate {
     frames: Cell<u64>,
     frame_generation: Cell<u64>,
     generation: Cell<u64>,
+    permission: RefCell<Option<(u32, String, PermissionRequest)>>,
+    cover: Cell<bool>,
 }
 
 impl Delegate {
@@ -94,11 +118,21 @@ impl WebViewDelegate for Delegate {
         self.generation.set(document::token());
         self.notice(|n| n.crashed = 1);
     }
-    fn request_permission(&self, _: WebView, request: PermissionRequest) {
-        request.deny()
+    fn request_permission(&self, view: WebView, request: PermissionRequest) {
+        let feature = feature_code(request.feature());
+        let origin = view.url().as_ref().and_then(page_security::origin_of).unwrap_or_default();
+        if let Some((_, _, previous)) = self.permission.borrow_mut().take() {
+            previous.deny();
+        }
+        self.permission.replace(Some((feature, origin, request)));
+        let _ = self
+            .events
+            .send_event(Wake::Permission(self.id, self.instance));
     }
     fn request_navigation(&self, _: WebView, request: NavigationRequest) {
-        if web_url(&request.url) || request.url.as_str() == "about:blank" {
+        if page_security::cert_block(request.url.as_str()) {
+            request.deny()
+        } else if web_url(&request.url) || request.url.as_str() == "about:blank" {
             request.allow()
         } else {
             request.deny()
@@ -107,6 +141,11 @@ impl WebViewDelegate for Delegate {
     fn load_web_resource(&self, view: WebView, load: WebResourceLoad) {
         // The main request is the boundary for this document, including
         // reloads where Servo may omit the Started notification altogether.
+        if page_security::cert_block(load.request().url.as_url().as_str()) {
+            let url = load.request().url.as_url().clone();
+            load.intercept(servo::WebResourceResponse::new(url)).cancel();
+            return;
+        }
         if load.request().is_for_main_frame {
             self.blocked.set(0);
         }
@@ -176,6 +215,8 @@ impl Page {
             frames: Cell::new(0),
             frame_generation: Cell::new(0),
             generation: Cell::new(document::token()),
+            permission: RefCell::new(None),
+            cover: Cell::new(false),
         });
         let view = WebViewBuilder::new(servo, gfx.clone())
             .url(url)
@@ -207,6 +248,22 @@ impl Page {
     }
     pub fn frames(&self) -> u64 {
         self.delegate.frames.get()
+    }
+    pub fn set_cover(&self, cover: bool) {
+        self.delegate.cover.set(cover);
+    }
+    pub fn take_permission(&self) -> Option<(u32, String, PermissionRequest)> {
+        self.delegate.permission.borrow_mut().take()
+    }
+    pub fn deny_permission(&self) {
+        if let Some((_, _, request)) = self.take_permission() {
+            request.deny();
+        }
+    }
+    pub fn cert_seen(&self, latched: bool) -> bool {
+        let title = self.view.page_title().unwrap_or_default();
+        let url = self.view.url();
+        page_security::cert_seen(&title, url.as_ref().map_or("", |url| url.as_str()), latched)
     }
     pub fn can_sample(&self, link: &Link) -> bool {
         self.ready && matches!(self.view.load_status(), LoadStatus::Complete) && self.at_link(link)
@@ -257,6 +314,9 @@ impl Page {
     pub fn generation(&self) -> u64 {
         self.delegate.generation.get()
     }
+    pub fn instance(&self) -> u64 {
+        self.delegate.instance
+    }
     pub fn blocked(&self) -> u32 {
         self.delegate.blocked.get()
     }
@@ -264,12 +324,14 @@ impl Page {
         self.ready = false;
         self.resume = resume;
         self.delegate.requested();
+        self.deny_permission();
         self.view.load(url);
     }
     pub fn history(&mut self, back: bool) {
         // Invalidate pending borrows before the first asynchronous notice.
         // Fragment history need not trigger another load notification.
         self.delegate.requested();
+        self.deny_permission();
         if back {
             self.view.go_back(1);
         } else {
@@ -279,6 +341,7 @@ impl Page {
     pub fn reload(&mut self) {
         self.ready = false;
         self.delegate.requested();
+        self.deny_permission();
         self.view.reload();
     }
     pub fn surface(&self) -> Surface {
@@ -290,7 +353,7 @@ impl Page {
             id: self.delegate.id,
             visible: self.visible.into(),
             floating: self.pip.is_some().into(),
-            hidden: self.pip_hidden.into(),
+            hidden: (self.pip_hidden || self.delegate.cover.get()).into(),
             width: size.width,
             height: size.height,
             area: self.area,

@@ -1,0 +1,82 @@
+namespace walden
+
+test "unknown features and opaque origins are denied without asking" {
+    let empty = Vec.new<PageGrant>()
+    let blob = Vec.new<u8>()
+    assert permission_decide(std.bytes.of_str("https://exemplo.test"), 0, empty, blob).action == PERM_DENY
+    assert permission_decide(std.bytes.of_str("https://exemplo.test"), 99, empty, blob).action == PERM_DENY
+    assert permission_decide(std.bytes.of_str("about:blank"), FEAT_CAMERA, empty, blob).action == PERM_DENY
+    assert permission_decide(std.bytes.of_str("https://user@exemplo.test"), FEAT_MIC, empty, blob).action == PERM_DENY
+    assert permission_decide(std.bytes.of_str("https://exemplo.test/path"), FEAT_MIC, empty, blob).action == PERM_DENY
+}
+
+test "a first camera request asks and names no other origin" {
+    let empty = Vec.new<PageGrant>()
+    let blob = Vec.new<u8>()
+    let asked = permission_decide(std.bytes.of_str("https://camera.test"), FEAT_CAMERA, empty, blob)
+    assert asked.action == PERM_ASK && asked.keep_origin == 1 && asked.hide_page == 1
+    let other = permission_decide(std.bytes.of_str("https://outro.test"), FEAT_CAMERA, empty, blob)
+    assert other.action == PERM_ASK
+}
+
+test "a stored grant applies only to the same origin and feature" {
+    let origin = std.bytes.of_str("https://camera.test")
+    let grants = [PageGrant { feature: FEAT_CAMERA, allowed: 1, start: 0, len: origin.len().to_u32() }]
+    assert permission_decide(origin, FEAT_CAMERA, grants, origin).action == PERM_ALLOW
+    assert permission_decide(origin, FEAT_MIC, grants, origin).action == PERM_ASK
+    assert permission_decide(std.bytes.of_str("https://outro.test"), FEAT_CAMERA, grants, origin).action == PERM_ASK
+    let denied = [PageGrant { feature: FEAT_CAMERA, allowed: 0, start: 0, len: origin.len().to_u32() }]
+    assert permission_decide(origin, FEAT_CAMERA, denied, origin).action == PERM_DENY
+}
+
+test "plain http cannot receive camera or microphone even after a click" {
+    let empty = Vec.new<PageGrant>()
+    let blob = Vec.new<u8>()
+    assert permission_decide(std.bytes.of_str("http://exemplo.test"), FEAT_CAMERA, empty, blob).action == PERM_DENY
+    assert permission_answer(std.bytes.of_str("http://exemplo.test"), FEAT_MIC, 1).action == PERM_DENY
+    assert permission_decide(std.bytes.of_str("http://localhost:3000"), FEAT_CAMERA, empty, blob).action == PERM_ASK
+    assert permission_answer(std.bytes.of_str("https://exemplo.test"), FEAT_CAMERA, 1).action == PERM_ALLOW
+    assert permission_answer(std.bytes.of_str("https://exemplo.test"), FEAT_CAMERA, 0).action == PERM_DENY
+}
+
+test "notifications may be asked on http, storage stays per origin" {
+    let empty = Vec.new<PageGrant>()
+    let blob = Vec.new<u8>()
+    assert permission_decide(std.bytes.of_str("http://exemplo.test"), FEAT_NOTIFY, empty, blob).action == PERM_ASK
+    let origin = std.bytes.of_str("https://loja.test")
+    let grants = [PageGrant { feature: FEAT_STORAGE, allowed: 1, start: 0, len: origin.len().to_u32() }]
+    assert permission_decide(origin, FEAT_STORAGE, grants, origin).action == PERM_ALLOW
+}
+
+test "invalid certificates interrupt, keep the origin and never offer a bypass" {
+    let failed = tls_decide(1, 0, 0)
+    assert failed.action == 1 && failed.keep_origin == 1 && failed.hide_page == 1 && failed.bypass == 0
+    let ignored = tls_decide(1, 1, 1)
+    assert ignored.action == 1 && ignored.bypass == 0 && ignored.hide_page == 1
+    let ok = tls_decide(1, 1, 0)
+    assert ok.action == 0 && ok.hide_page == 0
+    let plain = tls_decide(0, 0, 0)
+    assert plain.action == 0
+}
+
+test "certificate error titles and allowcert posts are recognized" {
+    assert cert_title(std.bytes.of_str("Certificate error")) == 1
+    assert cert_title(std.bytes.of_str("Erro de certificado")) == 1
+    assert cert_title(std.bytes.of_str("Example Domain")) == 0
+    assert cert_block(std.bytes.of_str("chrome:allowcert")) == 1
+    assert cert_block(std.bytes.of_str("https://exemplo.test/")) == 0
+}
+
+test "a stale, background or interrupted page cannot receive a permission prompt" {
+    assert permission_gate(1, 1, 0) == 0
+    assert permission_gate(0, 1, 0) == 1
+    assert permission_gate(1, 0, 0) == 1
+    assert permission_gate(1, 1, 1) == 1
+    assert page_cover(1, 0) == 1 && page_cover(0, 1) == 1 && page_cover(0, 0) == 0
+    assert cert_seen(std.bytes.of_str("Certificate error"), std.bytes.of_str("https://exemplo.test/"), 0) == 1
+    assert cert_seen(std.bytes.of_str("Example Domain"), std.bytes.of_str("chrome:allowcert"), 0) == 1
+    assert cert_seen(std.bytes.of_str("Example Domain"), std.bytes.of_str("https://exemplo.test/"), 1) == 1
+    assert cert_seen(std.bytes.of_str("Example Domain"), std.bytes.of_str("https://exemplo.test/"), 0) == 0
+    assert permission_remember(PERM_ALLOW) == 1 && permission_remember(PERM_DENY) == 1
+    assert permission_remember(PERM_ASK) == 0
+}

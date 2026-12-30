@@ -143,6 +143,7 @@ pub fn poc_provas_conteudo() {
         linhas.push(format!("prova1-integridade {integridade}"));
     }
     linhas.push(format!("prova4-perfil {}", poc_sonda_perfil()));
+    linhas.push(format!("prova4-leitura {}", poc_sonda_leitura()));
     linhas.push(format!("prova4-instalacao {}", poc_sonda_instalacao()));
     linhas.push(format!("prova4-execucao {}", poc_sonda_execucao()));
     poc_registrar(linhas, &token);
@@ -183,27 +184,43 @@ fn container_state() -> ContainerState {
     };
     resultado.em_container = ok != 0 && em_container != 0;
 
-    // Buffer genérico: TokenAppContainerSid e TokenIntegrityLevel devolvem
-    // a estrutura seguida do SID dentro do mesmo buffer.
+    // Buffer genérico: TokenIntegrityLevel devolve a estrutura seguida do
+    // SID dentro do mesmo buffer.
     let mut buffer = [0u8; 256];
     if resultado.em_container {
-        // SAFETY: buffer com espaço para a estrutura e para o SID que a
-        // API escreve logo a seguir, no mesmo buffer.
-        let ok = unsafe {
+        // O SID do container é escrito pelo sistema logo após a estrutura
+        // TOKEN_APPCONTAINER_INFORMATION, dentro do MESMO buffer: uma
+        // chamada com local só da estrutura falha por buffer insuficiente
+        // e nunca devolve o SID. Consulta em duas chamadas: primeiro o
+        // tamanho necessário, depois a captura com buffer completo.
+        tamanho = 0;
+        let _ = unsafe {
             GetTokenInformation(
                 token,
                 TokenAppContainerSid,
-                buffer.as_mut_ptr().cast(),
-                buffer.len() as u32,
+                std::ptr::null_mut(),
+                0,
                 &mut tamanho,
             )
         };
-        if ok != 0 && tamanho as usize > size_of::<TOKEN_APPCONTAINER_INFORMATION>() {
-            // SAFETY: a consulta preencheu a estrutura no início do buffer.
-            let container =
-                unsafe { &*buffer.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>() };
-            if !container.TokenAppContainer.is_null() {
-                resultado.sid = sid_para_texto(container.TokenAppContainer);
+        if tamanho > 0 {
+            let mut sid_buffer = vec![0u8; tamanho as usize];
+            let ok = unsafe {
+                GetTokenInformation(
+                    token,
+                    TokenAppContainerSid,
+                    sid_buffer.as_mut_ptr().cast(),
+                    tamanho,
+                    &mut tamanho,
+                )
+            };
+            if ok != 0 {
+                // SAFETY: a consulta preencheu a estrutura no início do buffer.
+                let container =
+                    unsafe { &*sid_buffer.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>() };
+                if !container.TokenAppContainer.is_null() {
+                    resultado.sid = sid_para_texto(container.TokenAppContainer);
+                }
             }
         }
         let ok = unsafe {
@@ -340,6 +357,38 @@ fn poc_sonda_instalacao() -> String {
     {
         Some(diretorio) => poc_sonda(&diretorio.join("poc-sonda.tmp")),
         None => "inconclusiva (sem pasta de instalação)".into(),
+    }
+}
+
+/// Prova 4a (leitura): tentativa de LER o perfil do usuário em
+/// %LOCALAPPDATA%\Walden. A listagem mede o direito de leitura da pasta;
+/// quando ela é permitida, um arquivo existente também é lido. Um
+/// AppContainer comum pode não negar essa leitura — a sonda mede, não
+/// presume.
+fn poc_sonda_leitura() -> String {
+    let Some(base) = std::env::var_os("LOCALAPPDATA") else {
+        return "inconclusiva (LOCALAPPDATA ausente)".into();
+    };
+    let perfil = std::path::Path::new(&base).join("Walden");
+    match std::fs::read_dir(&perfil) {
+        Err(e) if e.raw_os_error() == Some(5) => "negada (listagem)".into(),
+        Err(e) if e.raw_os_error() == Some(2) || e.raw_os_error() == Some(3) => {
+            "inconclusiva (pasta inexistente)".into()
+        }
+        Err(e) => format!("inconclusiva ({e})"),
+        Ok(entradas) => {
+            for entrada in entradas.flatten() {
+                let caminho = entrada.path();
+                if caminho.is_file() {
+                    return match std::fs::read(&caminho) {
+                        Ok(_) => "PERMITIDA (inesperado)".into(),
+                        Err(e) if e.raw_os_error() == Some(5) => "negada (arquivo)".into(),
+                        Err(e) => format!("inconclusiva ({e})"),
+                    };
+                }
+            }
+            "inconclusiva (sem arquivo para ler)".into()
+        }
     }
 }
 

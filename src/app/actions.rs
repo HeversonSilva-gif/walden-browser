@@ -68,6 +68,7 @@ impl Browser {
                         generation,
                         ticket,
                         risk: if stable { risk } else { 8 },
+                        now_ns: self.ui.model.clock(),
                         ..Default::default()
                     },
                     Some(link),
@@ -507,6 +508,7 @@ impl Browser {
                             .as_ref()
                             .is_some_and(|job| Arc::strong_count(job) > 1)
                             .into(),
+                        now_ns: self.ui.model.clock(),
                         ..Default::default()
                     },
                     None,
@@ -567,6 +569,7 @@ impl Browser {
                 self.ui.model.assist(model::LocalEvent {
                     kind: 2,
                     failed: 1,
+                    now_ns: self.ui.model.clock(),
                     ..event
                 });
                 self.ui.stop_job();
@@ -604,6 +607,7 @@ impl Browser {
                 reply: self.reply(id, generation),
                 ticket,
                 compatible: ok.into(),
+                now_ns: self.ui.model.clock(),
                 ..Default::default()
             })
             .player;
@@ -671,6 +675,7 @@ impl Browser {
         let decision = self.ui.model.player_event(domain::PlayerEvent {
             kind: 2,
             ticket,
+            now_ns: self.ui.model.clock(),
             reply: self.reply(id, page.generation()),
             menu: domain::Context {
                 chosen,

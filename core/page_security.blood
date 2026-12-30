@@ -222,11 +222,11 @@ pub fn cert_seen(title: [u8], url: [u8], latched: u32) -> u32 {
     page_flag(latched != 0 || cert_title(title) != 0 || cert_block(url) != 0)
 }
 
-// A navigation in progress drops the previous certificate interrupt so
-// reload and history can show a page whose certificate is valid again.
+// Keep a certificate interrupt until the destination load has finished.
+// A finished page is judged by its current title, including an empty title.
 @export("walden_cert_latch_v1")
-pub fn cert_latch(latched: u32, navigating: u32) -> u32 {
-    page_flag(latched != 0 && navigating == 0)
+pub fn cert_latch(latched: u32, finished: u32) -> u32 {
+    page_flag(latched != 0 && finished == 0)
 }
 
 // A finished allow or deny is remembered for this origin and feature.

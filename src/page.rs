@@ -354,7 +354,7 @@ impl Page {
             id: self.delegate.id,
             visible: self.visible.into(),
             floating: self.pip.is_some().into(),
-            hidden: (self.pip_hidden || (self.delegate.cover.get() && self.pip.is_none())).into(),
+            hidden: (self.pip_hidden || self.delegate.cover.get()).into(),
             width: size.width,
             height: size.height,
             area: self.area,

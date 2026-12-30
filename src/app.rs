@@ -477,13 +477,19 @@ impl Browser {
         {
             info.title = title.chars().take(220).collect()
         }
+        if plan.load != 0 {
+            page.ready = signal.ready != 0;
+            page.ready_generation = plan.ready_generation;
+            info.loading = !page.ready;
+            if info.loading && info.background.is_some() {
+                info.background = Some(Instant::now());
+            }
+        }
         let https = page.view.url().is_some_and(|url| url.scheme() == "https");
-        // Título vazio durante a navegação mantém o aviso. Um título novo
-        // que não é de certificado libera Recarregar e Voltar.
-        let cert = page.cert_seen(page_security::cert_latch(
-            info.cert && info.title.is_empty() && !page.ready,
-            false,
-        ));
+        // O aviso fica até o destino terminar de carregar. Página pronta
+        // com título vazio e sem erro de certificado libera a aba.
+        let finished = plan.load != 0 && signal.ready != 0;
+        let cert = page.cert_seen(page_security::cert_latch(info.cert, finished));
         if !cert && info.cert {
             info.cert = false;
             info.failed = false;
@@ -510,14 +516,6 @@ impl Browser {
         if plan.history != 0 {
             info.back = page.view.can_go_back();
             info.forward = page.view.can_go_forward();
-        }
-        if plan.load != 0 {
-            page.ready = signal.ready != 0;
-            page.ready_generation = plan.ready_generation;
-            info.loading = !page.ready;
-            if info.loading && info.background.is_some() {
-                info.background = Some(Instant::now());
-            }
         }
         if plan.forget_resume != 0 {
             page.resume = None;

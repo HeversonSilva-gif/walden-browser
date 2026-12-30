@@ -65,6 +65,8 @@ test "certificate error titles and allowcert posts are recognized" {
     assert cert_title(std.bytes.of_str("Example Domain")) == 0
     assert cert_title(std.bytes.of_str("How to fix a certificate error")) == 0
     assert cert_latch(1, 0) == 1 && cert_latch(1, 1) == 0 && cert_latch(0, 0) == 0
+    assert cert_seen(std.bytes.of_str(""), std.bytes.of_str("https://exemplo.test/"), 0) == 0
+    assert cert_seen(std.bytes.of_str(""), std.bytes.of_str("https://exemplo.test/"), 1) == 1
     assert cert_block(std.bytes.of_str("chrome:allowcert")) == 1
     assert cert_block(std.bytes.of_str("https://exemplo.test/")) == 0
 }

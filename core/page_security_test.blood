@@ -65,9 +65,12 @@ test "certificate error titles and allowcert posts are recognized" {
     assert cert_title(std.bytes.of_str("Example Domain")) == 0
     assert cert_title(std.bytes.of_str("How to fix a certificate error")) == 0
     assert cert_latch(1, 0) == 1 && cert_latch(1, 1) == 0 && cert_latch(0, 0) == 0
-    assert cert_wait(0, 1, 1, 0, 0) == 1 && cert_wait(1, 1, 0, 1, 0) == 1
-    assert cert_wait(1, 1, 0, 0, 0) == 1 && cert_wait(1, 1, 0, 1, 1) == 0
-    assert cert_wait(0, 0, 1, 1, 0) == 0
+    // O documento anterior ainda Complete não encerra a espera.
+    assert cert_wait(0, 1, 1, 1, 0, 0) == 1 && cert_wait(1, 1, 0, 1, 0, 0) == 1
+    assert cert_wait(1, 1, 0, 0, 1, 0) == 1 && cert_wait(1, 1, 0, 1, 1, 0) == 0
+    assert cert_wait(1, 1, 0, 1, 0, 1) == 0 && cert_wait(0, 0, 1, 1, 0, 0) == 0
+    assert cert_published(1, 1, 1) == 1 && cert_published(1, 1, 0) == 0 && cert_published(1, 0, 1) == 0
+    assert permission_requester(0).action == PERM_DENY && permission_requester(1).action == PERM_ASK
     assert cert_page_ready(1, 1) == 0 && cert_page_ready(1, 0) == 1
     assert cert_restore_ready(0, 1, 1) == 1 && cert_restore_ready(0, 1, 0) == 0
     // Depois que o destino terminou, o título atual decide, mesmo se chegou depois.

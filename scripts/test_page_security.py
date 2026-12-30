@@ -104,7 +104,9 @@ class Core:
             ctypes.c_uint32,
         ]
         self.lib.walden_cert_wait_v1.restype = ctypes.c_uint32
-        self.lib.walden_cert_wait_v1.argtypes = [ctypes.c_uint32] * 5
+        self.lib.walden_cert_wait_v1.argtypes = [ctypes.c_uint32] * 6
+        self.lib.walden_permission_requester_v1.restype = Decision
+        self.lib.walden_permission_requester_v1.argtypes = [ctypes.c_uint32]
 
     def trap(self):
         self.assert_trap = self.lib.blood_last_trap_code()
@@ -211,8 +213,11 @@ class PageSecurityTests(unittest.TestCase):
         self.assertEqual(self.core.lib.walden_cert_title_v1(ordinary, len(ordinary)), 0)
         block = b"chrome:allowcert"
         self.assertEqual(self.core.lib.walden_cert_block_v1(block, len(block)), 1)
-        self.assertEqual(self.core.lib.walden_cert_wait_v1(1, 1, 0, 0, 0), 1)
-        self.assertEqual(self.core.lib.walden_cert_wait_v1(1, 1, 0, 1, 1), 0)
+        self.assertEqual(self.core.lib.walden_cert_wait_v1(1, 1, 0, 1, 0, 0), 1)
+        self.assertEqual(self.core.lib.walden_cert_wait_v1(1, 1, 0, 1, 1, 0), 0)
+        unknown = self.core.lib.walden_permission_requester_v1(0)
+        self.core.trap()
+        self.assertEqual(unknown.action, 0)
         self.assertEqual(self.core.lib.walden_page_cover_v1(1, 0), 1)
         self.assertEqual(self.core.lib.walden_permission_gate_v1(1, 0, 0), 1)
         seen_title = b"Example Domain"
@@ -226,15 +231,16 @@ class PageSecurityTests(unittest.TestCase):
         self.assertIn("walden_permission_v1", self.header)
         self.assertIn("walden_tls_v1", self.header)
 
-    def test_host_applies_blood_and_does_not_deny_every_permission(self):
+    def test_host_applies_blood_and_denies_an_unknown_requester(self):
         page = (ROOT / "src/page.rs").read_text(encoding="utf-8")
         app = (ROOT / "src/app.rs").read_text(encoding="utf-8")
         chrome = (ROOT / "src/chrome.rs").read_text(encoding="utf-8")
         ui = (ROOT / "src/ui.rs").read_text(encoding="utf-8")
         adapter = (ROOT / "src/model/page_security.rs").read_text(encoding="utf-8")
-        self.assertNotIn("fn request_permission(&self, _: WebView, request: PermissionRequest) {\n        request.deny()", page)
-        self.assertIn("Wake::Permission", page)
-        self.assertIn("page_security::origin_of", page)
+        self.assertIn("page_security::permission_requester", page)
+        self.assertIn("request.deny()", page)
+        self.assertNotIn("view.url().as_ref().and_then(page_security::origin_of)", page)
+        self.assertNotIn("Wake::Permission", page)
         self.assertIn("ignore_certificate_errors: false", app)
         self.assertIn("page_security::permission", app)
         self.assertIn("page_security::tls", app)
@@ -245,11 +251,13 @@ class PageSecurityTests(unittest.TestCase):
         scene = (ROOT / "core/visual_scene.blood").read_text(encoding="utf-8")
         self.assertIn("Este site pede a câmera", scene)
         self.assertIn("pending_permission.is_some()", app)
-        self.assertIn("if self.permission.borrow().is_some()", page)
+        self.assertIn("walden_permission_requester_v1", adapter)
         self.assertIn("cert_latch", app)
         self.assertIn("pip_hidden || self.delegate.cover.get()", page)
         self.assertIn("page_security::cert_wait", app)
         self.assertIn("let finished = !info.cert_wait;", app)
+        self.assertIn("cert_began", app)
+        self.assertIn("LoadStatus::Complete", app)
         self.assertIn("cert_page_ready", app)
         self.assertIn("cert_restore_ready", app)
         self.assertIn("cert_latch(info.cert, finished)", app)
@@ -258,6 +266,7 @@ class PageSecurityTests(unittest.TestCase):
         self.assertIn("walden_cert_wait_v1", adapter)
         self.assertIn("walden_cert_page_ready_v1", adapter)
         self.assertIn("walden_cert_restore_ready_v1", adapter)
+        self.assertIn("walden_cert_published_v1", adapter)
         visual = (ROOT / "core/visual.blood").read_text(encoding="utf-8")
         self.assertIn("else if input.asking != 0", visual)
         self.assertLess(visual.find("else if input.asking != 0"), visual.find("else if input.floating != 0"))

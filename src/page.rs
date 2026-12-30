@@ -8,7 +8,7 @@ use crate::{
     store::Link,
 };
 use servo::{
-    JSValue, LoadStatus, NavigationRequest, PermissionFeature, PermissionRequest, RenderingContext,
+    JSValue, LoadStatus, NavigationRequest, PermissionRequest, RenderingContext,
     Servo, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
 };
 use std::{
@@ -32,24 +32,6 @@ pub enum Capture {
     Sample(Option<u64>),
 }
 
-fn feature_code(feature: PermissionFeature) -> u32 {
-    match feature {
-        PermissionFeature::Geolocation => 1,
-        PermissionFeature::Notifications => 2,
-        PermissionFeature::Push => 3,
-        PermissionFeature::Midi => 4,
-        PermissionFeature::Camera => 5,
-        PermissionFeature::Microphone => 6,
-        PermissionFeature::Speaker => 7,
-        PermissionFeature::DeviceInfo => 8,
-        PermissionFeature::BackgroundSync => 9,
-        PermissionFeature::Bluetooth => 10,
-        PermissionFeature::PersistentStorage => 11,
-        PermissionFeature::ScreenWakeLock(_) => 12,
-        PermissionFeature::Gamepad => 13,
-    }
-}
-
 struct Delegate {
     id: Id,
     instance: u64,
@@ -62,6 +44,8 @@ struct Delegate {
     generation: Cell<u64>,
     permission: RefCell<Option<(u32, String, PermissionRequest)>>,
     cover: Cell<bool>,
+    load_began: Cell<bool>,
+    icon_changed: Cell<bool>,
 }
 
 impl Delegate {
@@ -80,6 +64,8 @@ impl Delegate {
     fn requested(&self) {
         // Invalidate JS callbacks synchronously, before Servo sends Started.
         self.generation.set(document::token());
+        self.load_began.set(false);
+        self.icon_changed.set(false);
         if self.notices.get().is_some_and(|n| n.crashed == 0) {
             self.notices.set(None);
         }
@@ -95,6 +81,7 @@ impl WebViewDelegate for Delegate {
         self.notice(|n| n.title = 1)
     }
     fn notify_favicon_changed(&self, _: WebView) {
+        self.icon_changed.set(true);
         self.notice(|n| n.favicon = 1)
     }
     fn notify_history_changed(&self, _: WebView, _: Vec<Url>, _: usize) {
@@ -109,6 +96,9 @@ impl WebViewDelegate for Delegate {
         if started {
             self.generation.set(document::token());
         }
+        if !matches!(status, LoadStatus::Complete) {
+            self.load_began.set(true);
+        }
         self.notice(|n| {
             n.status = 1;
             n.started |= u32::from(started);
@@ -118,17 +108,10 @@ impl WebViewDelegate for Delegate {
         self.generation.set(document::token());
         self.notice(|n| n.crashed = 1);
     }
-    fn request_permission(&self, view: WebView, request: PermissionRequest) {
-        let feature = feature_code(request.feature());
-        let origin = view.url().as_ref().and_then(page_security::origin_of).unwrap_or_default();
-        if self.permission.borrow().is_some() {
-            request.deny();
-            return;
-        }
-        self.permission.replace(Some((feature, origin, request)));
-        let _ = self
-            .events
-            .send_event(Wake::Permission(self.id, self.instance));
+    fn request_permission(&self, _: WebView, request: PermissionRequest) {
+        // Servo 0.9.0 does not name the requesting document. Deny.
+        let _ = page_security::permission_requester(false);
+        request.deny();
     }
     fn request_navigation(&self, _: WebView, request: NavigationRequest) {
         if page_security::cert_block(request.url.as_str()) {
@@ -218,6 +201,8 @@ impl Page {
             generation: Cell::new(document::token()),
             permission: RefCell::new(None),
             cover: Cell::new(false),
+            load_began: Cell::new(false),
+            icon_changed: Cell::new(false),
         });
         let view = WebViewBuilder::new(servo, gfx.clone())
             .url(url)
@@ -265,6 +250,12 @@ impl Page {
         let title = self.view.page_title().unwrap_or_default();
         let url = self.view.url();
         page_security::cert_seen(&title, url.as_ref().map_or("", |url| url.as_str()), latched)
+    }
+    pub fn load_began(&self) -> bool {
+        self.delegate.load_began.get()
+    }
+    pub fn icon_changed(&self) -> bool {
+        self.delegate.icon_changed.get()
     }
     pub fn can_sample(&self, link: &Link) -> bool {
         self.ready && matches!(self.view.load_status(), LoadStatus::Complete) && self.at_link(link)

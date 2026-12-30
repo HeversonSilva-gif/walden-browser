@@ -91,9 +91,19 @@ pub fn cert_latch(latched: bool, finished: bool) -> bool {
     checked(unsafe { ffi::walden_cert_latch_v1(latched.into(), finished.into()) }) != 0
 }
 
-pub fn cert_wait(waiting: bool, cert: bool, revoke: bool, load: bool, ready: bool) -> bool {
+pub fn cert_wait(waiting: bool, cert: bool, revoke: bool, complete: bool, began: bool, published: bool) -> bool {
     // SAFETY: flags only.
-    checked(unsafe { ffi::walden_cert_wait_v1(waiting.into(), cert.into(), revoke.into(), load.into(), ready.into()) }) != 0
+    checked(unsafe { ffi::walden_cert_wait_v1(waiting.into(), cert.into(), revoke.into(), complete.into(), began.into(), published.into()) }) != 0
+}
+
+pub fn cert_published(complete: bool, moved: bool, changed: bool) -> bool {
+    // SAFETY: flags only.
+    checked(unsafe { ffi::walden_cert_published_v1(complete.into(), moved.into(), changed.into()) }) != 0
+}
+
+pub fn permission_requester(known: bool) -> Decision {
+    // SAFETY: flags only.
+    checked(unsafe { ffi::walden_permission_requester_v1(known.into()) })
 }
 
 pub fn cert_page_ready(ready: bool, interrupted: bool) -> bool {

@@ -229,14 +229,33 @@ pub fn cert_latch(latched: u32, finished: u32) -> u32 {
     page_flag(latched != 0 && finished == 0)
 }
 
-// Reload and Back start a wait. The wait ends only when that load finishes.
-// A title-only notice leaves the wait unchanged.
+// Reload and Back start a wait. The previous document can still be Complete.
+// The wait ends only after the destination began and then finished, or a
+// restored destination published itself while already Complete.
 @export("walden_cert_wait_v1")
-pub fn cert_wait(waiting: u32, cert: u32, revoke: u32, load: u32, ready: u32) -> u32 {
-    let started = cert != 0 && (revoke != 0 || (load != 0 && ready == 0))
+pub fn cert_wait(waiting: u32, cert: u32, revoke: u32, complete: u32, began: u32, published: u32) -> u32 {
+    let started = cert != 0 && revoke != 0
     let held = waiting != 0 || started
-    let open = load == 0 || ready == 0
-    page_flag(held && open)
+    let arrived = began != 0 || published != 0
+    let pending = complete == 0 || !arrived
+    page_flag(held && pending)
+}
+
+// A restored document can stay Complete. It counts only after its URL left
+// the interrupted page and its title is the title now on screen.
+@export("walden_cert_published_v1")
+pub fn cert_published(complete: u32, moved: u32, changed: u32) -> u32 {
+    page_flag(complete != 0 && moved != 0 && changed != 0)
+}
+
+// Servo 0.9.0 names only the feature. Without the requesting origin, deny.
+// The top-level URL is not the document that asked.
+@export("walden_permission_requester_v1")
+pub fn permission_requester(known: u32) -> PageDecision {
+    if known == 0 {
+        return PageDecision { action: PERM_DENY, keep_origin: 0 }
+    }
+    PageDecision { action: PERM_ASK, keep_origin: 1, hide_page: 1 }
 }
 
 // A finished certificate error document is not a ready page.

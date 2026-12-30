@@ -458,6 +458,11 @@ impl Browser {
         let Some(info) = self.ui.pages.get_mut(&id) else {
             return;
         };
+        if info.cert && !info.cert_wait && signal.revoke != 0 {
+            info.cert_from = previous.url.clone();
+            info.cert_title = info.title.clone();
+            info.cert_began = false;
+        }
         if signal.blank != 0 {
             *info = Info {
                 url: "about:blank".into(),
@@ -485,7 +490,14 @@ impl Browser {
                 info.background = Some(Instant::now());
             }
         }
-        info.cert_wait = page_security::cert_wait(info.cert_wait, info.cert, signal.revoke != 0, plan.load != 0, signal.ready != 0);
+        let complete = matches!(page.view.load_status(), LoadStatus::Complete);
+        if (info.cert_wait || info.cert && signal.revoke != 0) && (!complete || page.load_began()) {
+            info.cert_began = true;
+        }
+        let shown = page.view.page_title().unwrap_or_default();
+        let moved = page.view.url().is_some_and(|url| url.as_str() != info.cert_from);
+        let published = page_security::cert_published(complete, moved, shown != info.cert_title || page.icon_changed());
+        info.cert_wait = page_security::cert_wait(info.cert_wait, info.cert, signal.revoke != 0, complete, info.cert_began, published);
         let https = page.view.url().is_some_and(|url| url.scheme() == "https");
         let finished = !info.cert_wait;
         let cert = page.cert_seen(page_security::cert_latch(info.cert, finished));
@@ -493,7 +505,7 @@ impl Browser {
             info.cert = false;
             info.failed = false;
             info.cert_wait = false;
-            let complete = matches!(page.view.load_status(), LoadStatus::Complete);
+            info.cert_began = false;
             page.ready = page_security::cert_restore_ready(page.ready, true, complete);
             if page.ready { page.ready_generation = page.generation(); }
         }

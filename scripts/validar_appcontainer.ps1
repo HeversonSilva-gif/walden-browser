@@ -10,6 +10,8 @@
 #      sem sondas) e com WALDEN_POC_APPCONTAINER=1 (ligar as sondas da PoC).
 #   4. Le os registros das provas escritos pelos processos de conteudo.
 #   5. Imprime um resumo pronto para VALIDACAO.md.
+#   6. Aponta a pasta de perfil da PoC antiga (Walden.PoC.Conteudo), se
+#      existir, e o comando exato para remove-la (nada e apagado aqui).
 #
 # Reverter a concessao da pasta: icacls "<pasta>" /remove *<SID> /T
 # (o roteiro imprime o comando exato ao final).
@@ -109,6 +111,17 @@ foreach ($registro in $Registros) {
 }
 if (-not $Registros) {
     Write-Warning 'Nenhum registro das provas foi encontrado para esta execucao.'
+}
+
+Write-Host '=== Residuo da PoC (Entrega 1) ==='
+$PerfilAntigo = Join-Path $env:LOCALAPPDATA 'Packages\Walden.PoC.Conteudo'
+if (Test-Path -LiteralPath $PerfilAntigo) {
+    Write-Host ("Pasta de perfil da PoC antiga encontrada (o container atual e {0}):" -f $Perfil)
+    Write-Host $PerfilAntigo
+    Write-Host ("Comando para remove-la, se desejado:")
+    Write-Host ("Remove-Item -LiteralPath '{0}' -Recurse -Force" -f $PerfilAntigo)
+} else {
+    Write-Host 'Sem residuo da PoC antiga (Walden.PoC.Conteudo).'
 }
 
 Write-Host '=== Resumo (cole em VALIDACAO.md) ==='

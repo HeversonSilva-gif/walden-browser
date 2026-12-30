@@ -51,9 +51,12 @@ pub fn restrict_content() -> std::io::Result<()> {
     // Entrega 2 (Frente A): o conteúdo só roda dentro do AppContainer
     // Walden.Conteudo, criado no lançamento pelo servo-constellation (patch
     // padrão de scripts/motor.py). A confirmação aqui, antes de
-    // servo::run_content_process, falha fechado: sem o token do container,
-    // nenhum conteúdo é renderizado.
-    if !container_state().em_container {
+    // servo::run_content_process, falha fechado: fora de um AppContainer,
+    // em um container cujo SID não é o derivado do perfil Walden.Conteudo
+    // (TokenIsAppContainer sozinho aceita qualquer AppContainer), ou sem a
+    // API de derivação para comparar, nenhum conteúdo é renderizado.
+    let estado = container_state();
+    if !estado.em_container || estado.sid != sid_do_perfil() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             "processo de conteúdo fora do AppContainer Walden.Conteudo",
@@ -145,8 +148,7 @@ pub fn poc_provas_conteudo() {
 }
 
 fn container_state() -> ContainerState {
-    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree};
-    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::Security::{
         GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation,
         TOKEN_APPCONTAINER_INFORMATION, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenAppContainerSid,
@@ -184,34 +186,23 @@ fn container_state() -> ContainerState {
     // a estrutura seguida do SID dentro do mesmo buffer.
     let mut buffer = [0u8; 256];
     if resultado.em_container {
-        let mut container = TOKEN_APPCONTAINER_INFORMATION {
-            TokenAppContainer: std::ptr::null_mut(),
-        };
+        // SAFETY: buffer com espaço para a estrutura e para o SID que a
+        // API escreve logo a seguir, no mesmo buffer.
         let ok = unsafe {
             GetTokenInformation(
                 token,
                 TokenAppContainerSid,
-                (&raw mut container).cast(),
-                size_of::<TOKEN_APPCONTAINER_INFORMATION>() as u32,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as u32,
                 &mut tamanho,
             )
         };
-        if ok != 0 && !container.TokenAppContainer.is_null() {
-            let mut texto: *mut u16 = std::ptr::null_mut();
-            // SAFETY: SID válido devolvido pela consulta anterior.
-            if unsafe { ConvertSidToStringSidW(container.TokenAppContainer, &mut texto) } != 0
-                && !texto.is_null()
-            {
-                unsafe {
-                    let mut fim = 0usize;
-                    while *texto.add(fim) != 0 {
-                        fim += 1;
-                    }
-                    resultado.sid = Some(String::from_utf16_lossy(std::slice::from_raw_parts(
-                        texto, fim,
-                    )));
-                    LocalFree(texto.cast());
-                }
+        if ok != 0 && tamanho as usize > size_of::<TOKEN_APPCONTAINER_INFORMATION>() {
+            // SAFETY: a consulta preencheu a estrutura no início do buffer.
+            let container =
+                unsafe { &*buffer.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>() };
+            if !container.TokenAppContainer.is_null() {
+                resultado.sid = sid_para_texto(container.TokenAppContainer);
             }
         }
         let ok = unsafe {
@@ -243,6 +234,71 @@ fn container_state() -> ContainerState {
     // SAFETY: token aberto acima, apenas consulta.
     unsafe { CloseHandle(token) };
     resultado
+}
+
+/// Converte um SID na forma textual (`S-1-…`) usada nos registros e na
+/// comparação do gate com o SID derivado do perfil.
+fn sid_para_texto(sid: windows_sys::Win32::Foundation::PSID) -> Option<String> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+
+    let mut texto: *mut u16 = std::ptr::null_mut();
+    // SAFETY: SID válido devolvido por uma consulta ou pela derivação.
+    if unsafe { ConvertSidToStringSidW(sid, &mut texto) } == 0 || texto.is_null() {
+        return None;
+    }
+    unsafe {
+        let mut fim = 0usize;
+        while *texto.add(fim) != 0 {
+            fim += 1;
+        }
+        let saida = String::from_utf16_lossy(std::slice::from_raw_parts(texto, fim));
+        LocalFree(texto.cast());
+        saida.into()
+    }
+}
+
+type DerivarSidDoPerfilFn = unsafe extern "system" fn(
+    *const u16,
+    *mut windows_sys::Win32::Foundation::PSID,
+) -> u32;
+
+/// O SID do AppContainer do perfil Walden.Conteudo, derivado do nome pela
+/// API do Windows na mesma forma textual de container_state(). None quando
+/// a derivação não está disponível — o gate falha fechado sem a comparação.
+fn sid_do_perfil() -> Option<String> {
+    use windows_sys::Win32::Foundation::{LocalFree, PSID};
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    // A derivação vive no KernelBase nas versões atuais, com a Userenv como
+    // reserva; sem a API, o gate não tem com o que comparar e falha fechado.
+    let nome: Vec<u16> = PERFIL.encode_utf16().chain([0]).collect();
+    for biblioteca in ["KernelBase.dll", "Userenv.dll"] {
+        let modulo: Vec<u16> = biblioteca.encode_utf16().chain([0]).collect();
+        // SAFETY: nome de DLL do sistema terminado em nulo.
+        let base = unsafe { LoadLibraryW(modulo.as_ptr()) };
+        if base == 0 {
+            continue;
+        }
+        // SAFETY: nome da função do sistema terminado em nulo.
+        let Some(derivar) =
+            unsafe { GetProcAddress(base, c"DeriveAppContainerSidFromAppContainerName".as_ptr()) }
+        else {
+            continue;
+        };
+        let derivar: DerivarSidDoPerfilFn = unsafe { core::mem::transmute(derivar) };
+        let mut sid: PSID = std::ptr::null_mut();
+        // SAFETY: nome do perfil terminado em nulo; a saída é um SID alocado
+        // pela API e liberado abaixo.
+        let status = unsafe { derivar(nome.as_ptr(), &mut sid) };
+        if status != 0 || sid.is_null() {
+            continue;
+        }
+        let texto = sid_para_texto(sid);
+        unsafe { LocalFree(sid.cast()) };
+        return texto;
+    }
+    None
 }
 
 /// Tenta gravar um arquivo sonda e relata o resultado com o código do

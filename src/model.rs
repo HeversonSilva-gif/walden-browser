@@ -586,7 +586,16 @@ pub fn web_url(url: &Url) -> bool {
 pub fn destination(input: &str) -> Result<Url, String> {
     let value = input.trim();
     // The 8192-byte input limit is declared by the output buffer below.
-    if !gate("destination", HOST_ORIGIN, true, 8192, value.len() as u64, 0, 0, 0) {
+    if !gate(
+        "destination",
+        HOST_ORIGIN,
+        true,
+        8192,
+        value.len() as u64,
+        0,
+        0,
+        0,
+    ) {
         return Err("O endereço passa do limite de 8192 bytes.");
     }
     // Up to 8192 input bytes plus the scheme, IPv6 brackets and diagnostic.

@@ -107,6 +107,18 @@ impl Review {
         };
         let mut rows = vec![board::Row::default(); 16];
         let mut text = vec![0; 2048];
+        if !super::gate(
+            "restore_review",
+            super::HOST_ORIGIN,
+            true,
+            items.len() as u64,
+            items.len() as u64,
+            0,
+            0,
+            0,
+        ) {
+            return None;
+        }
         // SAFETY: initialized, disjoint metadata and output slices live only
         // for this synchronous call. Reject a trap before consulting the plan.
         let plan = unsafe {

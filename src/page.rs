@@ -221,6 +221,7 @@ impl Page {
         posted: u64,
         previous: &str,
         have_icon: bool,
+        known: bool,
     ) -> Option<(document::Update, Option<Url>)> {
         let news = self.delegate.notices.get()?;
         // Observe one location for the decision and its application. Only
@@ -247,7 +248,7 @@ impl Page {
             floating: self.pip.is_some().into(),
             have_icon: have_icon.into(),
         };
-        let plan = document::update(view, news);
+        let plan = document::update(view, news, known);
         if plan.consume == 0 {
             return None;
         }

@@ -22,6 +22,20 @@ impl Model {
         text: &mut [u8],
     ) -> ffi::walden_JournalStep {
         event.now_ns = self.epoch.elapsed().as_nanos() as u64;
+        // The journal panel is host UI; its metadata carries no page origin,
+        // and the host stamped the clock on delivery.
+        if !super::gate(
+            "journal",
+            super::HOST_ORIGIN,
+            true,
+            text.len() as u64,
+            text.len() as u64,
+            event.now_ns,
+            event.now_ns,
+            super::MESSAGE_WINDOW_NS,
+        ) {
+            return ffi::walden_JournalStep::default();
+        }
         // SAFETY: the two bounded outputs are disjoint from each other and
         // the read-only metadata. No private page or pointer is retained.
         checked(unsafe {

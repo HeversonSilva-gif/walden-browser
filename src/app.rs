@@ -418,8 +418,12 @@ impl Browser {
         let (Some(page), Some(previous)) = (self.views.get(&id), self.ui.pages.get(&id)) else {
             return;
         };
-        let Some((plan, location)) = page.updates(instance, &previous.url, previous.icon.is_some())
-        else {
+        let Some((plan, location)) = page.updates(
+            instance,
+            &previous.url,
+            previous.icon.is_some(),
+            self.ui.model.tab(id).is_some(),
+        ) else {
             return;
         };
         let signal = plan.signal;

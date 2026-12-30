@@ -121,7 +121,14 @@ impl Browser {
                 session_page = save.pages.get_mut(index);
             }
         }
-        let result = domain::capture(&model.session, reply, facts, plan, rows);
+        let result = domain::capture(
+            &model.session,
+            reply,
+            facts,
+            plan,
+            rows,
+            model.tab(reply.id).is_some(),
+        );
         if result.update_position != 0 {
             if let Some(page) = session_page {
                 (page.scroll, page.seconds, page.video) = (link.scroll, link.seconds, link.video);

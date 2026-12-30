@@ -25,9 +25,24 @@ impl Find {
 
 impl Model {
     pub fn locate(&mut self, mut event: Event, text: String) -> ffi::walden_LocateStep {
-        let search = &mut self.find;
         event.next = document::token();
         event.now_ns = self.epoch.elapsed().as_nanos() as u64;
+        // The locate owner is a live tab, and the host stamped the clock on
+        // delivery; only a replayed event falls outside the window.
+        let known = self.tab(event.id).is_some();
+        if !super::gate(
+            "locate",
+            event.id,
+            known,
+            0,
+            0,
+            event.now_ns,
+            event.now_ns,
+            super::MESSAGE_WINDOW_NS,
+        ) {
+            return ffi::walden_LocateStep::default();
+        }
+        let search = &mut self.find;
         let source = if event.kind == 118 {
             &text
         } else {

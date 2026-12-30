@@ -12,7 +12,11 @@ pub fn token() -> u64 {
     id
 }
 
-pub fn update(view: Snapshot, news: News) -> Update {
+pub fn update(view: Snapshot, news: News, known: bool) -> Update {
+    // The snapshot reports from the page's own tab context.
+    if !super::gate("web_update", view.tab, known, 0, 0, 0, 0, 0) {
+        return Update::default();
+    }
     // SAFETY: plain snapshots, live for this call. The result owns no pointers.
     checked(unsafe { ffi::walden_web_update_v5(&view, &news) })
 }
@@ -42,6 +46,7 @@ mod tests {
                 history: 1,
                 ..Default::default()
             },
+            true,
         );
         assert_eq!(
             (plan.signal.id, plan.signal.generation, plan.signal.kind),
@@ -70,11 +75,12 @@ mod tests {
         let mut view = Snapshot {
             posted: instance,
             current: next,
+            tab: 1,
             ..Default::default()
         };
-        assert_eq!(update(view, news).consume, 0);
+        assert_eq!(update(view, news, true).consume, 0);
         view.posted = next;
-        assert_eq!(update(view, news).signal.failed, 1);
+        assert_eq!(update(view, news, true).signal.failed, 1);
         let reply = domain::Reply {
             id: 9,
             generation,

@@ -289,6 +289,7 @@ impl Browser {
                 else {
                     return;
                 };
+                let now_ns = self.ui.model.clock();
                 if self
                     .ui
                     .model
@@ -296,6 +297,7 @@ impl Browser {
                         kind: 1,
                         reply: self.reply(id, generation),
                         elapsed_ns,
+                        now_ns,
                         ..Default::default()
                     })
                     .menu
@@ -315,6 +317,7 @@ impl Browser {
                     ticket,
                     kind: op::CONSUME,
                     empty: text.trim().is_empty().into(),
+                    now_ns: self.ui.model.clock(),
                     ..Default::default()
                 },
                 Some(text),
@@ -324,6 +327,7 @@ impl Browser {
                     id,
                     ticket,
                     kind: 2,
+                    now_ns: self.ui.model.clock(),
                     ..Default::default()
                 },
                 Some(text),

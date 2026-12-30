@@ -92,6 +92,7 @@ mod tests {
         let mut event = domain::PlayerEvent {
             kind: 1,
             reply,
+            now_ns: model.clock(),
             ..Default::default()
         };
         event.reply.id = model.active();

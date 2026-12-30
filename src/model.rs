@@ -230,6 +230,18 @@ pub(crate) const HOST_ORIGIN: u32 = 0x8000_0000;
 // A message carrying its own timestamp stays valid for one minute of core time.
 const MESSAGE_WINDOW_NS: u64 = 60_000_000_000;
 
+// One process-wide monotonic clock, started before the first Model. Every
+// Model adopts it as its epoch, so page-context stamps (taken without a
+// Model at hand) and host stamps share one base.
+static CLOCK_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+pub(crate) fn clock_ns() -> u64 {
+    CLOCK_START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_nanos() as u64
+}
+
 // The decision rule lives in Blood (core/validation.blood). Every walden_*_vN
 // wrapper gates its call through this rule first: origin, declared size and
 // validity window. The host only gathers the facts and logs rejections, so no
@@ -240,10 +252,12 @@ const MESSAGE_WINDOW_NS: u64 = 60_000_000_000;
 // output slice is declared by its own length — the length the core may touch,
 // and the core never writes past it.
 //
-// Duration is an anti-replay rule. The host stamps the clock on delivery, so
-// a fresh message always passes today; a replayed message that reaches the
-// gate carrying a timestamp from another clock — older than the window or
-// ahead of it — is rejected, and the Blood tests exercise both cases.
+// Duration is an anti-replay rule. Every timed message is stamped with the
+// process clock where it is created, and the gate measures that original
+// stamp against the delivery clock: a replayed message — one older than the
+// window or ahead of it — is rejected, and the Blood tests exercise both
+// cases. The core keeps receiving the delivery stamp, re-applied only after
+// the gate.
 fn gate(
     kind: &'static str,
     origin: u32,
@@ -309,11 +323,16 @@ impl Model {
         })
     }
 
+    pub(crate) fn clock(&self) -> u64 {
+        self.epoch.elapsed().as_nanos() as u64
+    }
+
     pub(crate) fn assist(&mut self, mut event: LocalEvent) -> ffi::walden_LocalEffects {
-        event.now_ns = self.epoch.elapsed().as_nanos() as u64;
-        // The page context that emitted the event must be a live tab. The host
-        // re-stamps the clock on delivery, so only a stale or replayed event
-        // can fall outside the window.
+        // The page context that emitted the event must be a live tab. The
+        // event carries the clock of its origin, and the gate measures that
+        // stamp against the delivery clock; the delivery stamp reaches the
+        // core, re-applied after validation.
+        let now_ns = self.clock();
         let known = self.tab(event.id).is_some();
         if !gate(
             "assist",
@@ -322,11 +341,12 @@ impl Model {
             0,
             0,
             event.now_ns,
-            event.now_ns,
+            now_ns,
             MESSAGE_WINDOW_NS,
         ) {
             return ffi::walden_LocalEffects::default();
         }
+        event.now_ns = now_ns;
         // SAFETY: the session, tab slice and local conversation are disjoint.
         // The event is a value snapshot with no borrowed text or handles.
         checked(unsafe {
@@ -362,18 +382,20 @@ impl Model {
                 now.saturating_duration_since(start).as_nanos() as u64
             }),
             save_space: saving.map_or(0, |(_, space)| space),
-            now_ns: now.saturating_duration_since(self.epoch).as_nanos() as u64,
+            now_ns: self.clock(),
         };
-        // The wake plan is host scheduling; the injected clock is the message.
+        // The wake plan is host scheduling: the injected clock is the message
+        // itself, computed now, so there is no origin stamp to age and the
+        // gate declares no timed window.
         if !gate(
             "deadline",
             HOST_ORIGIN,
             true,
             frames.len() as u64,
             frames.len() as u64,
-            clock.now_ns,
-            clock.now_ns,
-            MESSAGE_WINDOW_NS,
+            0,
+            0,
+            0,
         ) {
             return ffi::walden_WakePlan::default();
         }
@@ -413,7 +435,7 @@ impl Model {
             tabs: Vec::new(),
             membership: 0,
             restore_review: None,
-            epoch: std::time::Instant::now(),
+            epoch: *CLOCK_START.get_or_init(std::time::Instant::now),
             chat: Default::default(),
             recent: Default::default(),
             sheets: Default::default(),

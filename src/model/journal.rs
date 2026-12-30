@@ -21,9 +21,11 @@ impl Model {
         groups: &mut [Group; 3],
         text: &mut [u8],
     ) -> ffi::walden_JournalStep {
-        event.now_ns = self.epoch.elapsed().as_nanos() as u64;
-        // The journal panel is host UI; its metadata carries no page origin,
-        // and the host stamped the clock on delivery.
+        // The journal panel is host UI; its metadata carries no page origin.
+        // The event carries the clock of its creation, and the gate measures
+        // that stamp against the delivery clock; the delivery stamp reaches
+        // the core, re-applied after validation.
+        let now_ns = self.clock();
         if !super::gate(
             "journal",
             super::HOST_ORIGIN,
@@ -31,11 +33,12 @@ impl Model {
             text.len() as u64,
             text.len() as u64,
             event.now_ns,
-            event.now_ns,
+            now_ns,
             super::MESSAGE_WINDOW_NS,
         ) {
             return ffi::walden_JournalStep::default();
         }
+        event.now_ns = now_ns;
         // SAFETY: the two bounded outputs are disjoint from each other and
         // the read-only metadata. No private page or pointer is retained.
         checked(unsafe {
@@ -126,6 +129,7 @@ impl Interface {
         let mut event = Event {
             kind,
             answer,
+            now_ns: self.model.clock(),
             ..Default::default()
         };
         let mut data = Archive::default();
@@ -167,6 +171,7 @@ impl Interface {
             let failure = Event {
                 kind: 170,
                 answer: step.effect,
+                now_ns: self.model.clock(),
                 ..Default::default()
             };
             step = self

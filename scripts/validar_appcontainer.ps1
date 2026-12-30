@@ -77,11 +77,18 @@ foreach ($pasta in ($pastas | Select-Object -Unique)) {
     Write-Host ("Reverter com: icacls `"{0}`" /remove *{1} /T" -f $pasta, $SidContainer)
 }
 
-# A prova 4a so e conclusiva se %LOCALAPPDATA%\Walden existir.
+# A prova 4a só é conclusiva se %LOCALAPPDATA%\Walden existir.
 $PerfilWalden = Join-Path $env:LOCALAPPDATA 'Walden'
 if (-not (Test-Path -LiteralPath $PerfilWalden)) {
     New-Item -ItemType Directory -Path $PerfilWalden | Out-Null
     Write-Host ("Criada pasta vazia para a sonda: {0}" -f $PerfilWalden)
+}
+# A sonda de leitura tenta ler um arquivo existente; sem arquivo, ela fica
+# inconclusiva. Garante um marcador conhecido para a prova.
+$SondaLeitura = Join-Path $PerfilWalden 'poc-leitura-sonda.txt'
+if (-not (Test-Path -LiteralPath $SondaLeitura)) {
+    Set-Content -LiteralPath $SondaLeitura -Value 'sonda de leitura da PoC AppContainer' -Encoding ascii
+    Write-Host ("Arquivo sonda criado para a prova de leitura: {0}" -f $SondaLeitura)
 }
 
 $Inicio = Get-Date

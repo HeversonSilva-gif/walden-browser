@@ -106,9 +106,18 @@ impl Shield {
             return;
         }
         if url.host_str() == Some(EXAMPLE) {
-            let mut response = WebResourceResponse::new(url.clone());
+            // Entrega 2: este é o canal de E/S em nome do conteúdo. O que
+            // pode ser servido, e em qual faixa, é decisão da regra Blood
+            // (walden_clip_range_v2); um recurso fora da regra é cancelado,
+            // nunca respondido com um corpo vazio ou com acesso a arquivos.
             let range = req.headers.get(header::RANGE).and_then(|r| r.to_str().ok());
-            let (ty, body) = example(url.path());
+            let (kind, ty, body) = example(url.path());
+            let decision = crate::model::clip_decision(kind, range.unwrap_or(""), body.len());
+            let mut response = WebResourceResponse::new(url.clone());
+            if decision.serve != 1 {
+                load.intercept(response).cancel();
+                return;
+            }
             response
                 .headers
                 .insert(header::CONTENT_TYPE, ty.parse().unwrap());
@@ -128,16 +137,18 @@ impl Shield {
                 response
                     .headers
                     .insert(header::ACCEPT_RANGES, "bytes".parse().unwrap());
-                if let Some((start, end)) = range.and_then(|r| byte_range(r, body.len())) {
-                    response.status_code = StatusCode::PARTIAL_CONTENT;
-                    response.status_message = b"Partial Content".to_vec();
-                    response.headers.insert(
-                        header::CONTENT_RANGE,
-                        format!("bytes {start}-{end}/{}", body.len())
-                            .parse()
-                            .unwrap(),
-                    );
-                    bytes = &body[start..=end];
+                if range.is_some() {
+                    if let Some((start, end)) = slice(body.len(), decision.first, decision.length) {
+                        response.status_code = StatusCode::PARTIAL_CONTENT;
+                        response.status_message = b"Partial Content".to_vec();
+                        response.headers.insert(
+                            header::CONTENT_RANGE,
+                            format!("bytes {start}-{end}/{}", body.len())
+                                .parse()
+                                .unwrap(),
+                        );
+                        bytes = &body[start..=end];
+                    }
                 }
             }
             response.headers.insert(
@@ -153,16 +164,20 @@ impl Shield {
     }
 }
 
-fn byte_range(s: &str, len: usize) -> Option<(usize, usize)> {
-    let range = crate::model::clip_range(s, len);
-    let first = usize::try_from(range.first).ok()?;
-    let count = usize::try_from(range.length).ok()?;
-    let end = first.checked_add(count.checked_sub(1)?)?;
-    (end < len).then_some((first, end))
+// A regra Blood (walden_clip_range_v2) limita a decisão; esta conversão só
+// traduz a decisão em índices do corpo embutido.
+fn slice(body_len: usize, first: u64, length: u64) -> Option<(usize, usize)> {
+    let start = usize::try_from(first).ok()?;
+    let count = usize::try_from(length).ok()?;
+    let end = start.checked_add(count.checked_sub(1)?)?;
+    (end < body_len).then_some((start, end))
 }
 
-// Reserved, offline host. No server or filesystem access is exposed to content.
-fn example(path: &str) -> (&'static str, &'static [u8]) {
+// Reserved, offline host. No server or filesystem access is exposed to
+// content. The kinds feed the Blood decision (walden_clip_range_v2):
+// RECURSO_MIDIA serves with ranges, RECURSO_PAGINA whole, unknown is denied.
+fn example(path: &str) -> (u32, &'static str, &'static [u8]) {
+    use crate::model::{RECURSO_MIDIA, RECURSO_PAGINA};
     macro_rules! movie {
         ($title:literal, $file:literal) => { concat!(
             r#"<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>"#,$title,
@@ -172,12 +187,32 @@ fn example(path: &str) -> (&'static str, &'static [u8]) {
         ).as_bytes() };
     }
     match path {
-        "/teste-de-rede" => ("text/html; charset=utf-8",br#"<!doctype html><meta charset="utf-8"><title>protegido</title><script src="https://ads.walden.invalid/prova.js"></script>"#),
-        "/v/orbita.webm" => ("video/webm",include_bytes!("../assets/orbita.webm")),
-        "/v/saturno.webm" => ("video/webm",include_bytes!("../assets/saturno.webm")),
-        "/orbita" => ("text/html; charset=utf-8",movie!("Órbita baixa","orbita")),
-        "/saturno" => ("text/html; charset=utf-8",movie!("Os anéis de Saturno","saturno")),
-        _ => ("text/plain",b""),
+        "/teste-de-rede" => (
+            RECURSO_PAGINA,
+            "text/html; charset=utf-8",
+            br#"<!doctype html><meta charset="utf-8"><title>protegido</title><script src="https://ads.walden.invalid/prova.js"></script>"#,
+        ),
+        "/v/orbita.webm" => (
+            RECURSO_MIDIA,
+            "video/webm",
+            include_bytes!("../assets/orbita.webm"),
+        ),
+        "/v/saturno.webm" => (
+            RECURSO_MIDIA,
+            "video/webm",
+            include_bytes!("../assets/saturno.webm"),
+        ),
+        "/orbita" => (
+            RECURSO_PAGINA,
+            "text/html; charset=utf-8",
+            movie!("Órbita baixa", "orbita"),
+        ),
+        "/saturno" => (
+            RECURSO_PAGINA,
+            "text/html; charset=utf-8",
+            movie!("Os anéis de Saturno", "saturno"),
+        ),
+        _ => (0, "text/plain", b""),
     }
 }
 
@@ -227,9 +262,14 @@ mod tests {
     }
     #[test]
     fn clips_can_be_sought_without_invalid_slices() {
-        assert_eq!(byte_range("bytes=3-", 7), Some((3, 6)));
-        assert_eq!(byte_range("bytes=1-400", 7), Some((1, 6)));
-        assert_eq!(byte_range("bytes=11-12", 7), None);
-        assert_eq!(byte_range("bytes=5-1", 7), None);
+        use crate::model::{clip_decision, RECURSO_MIDIA};
+        let sought = clip_decision(RECURSO_MIDIA, "bytes=3-", 7);
+        assert_eq!(slice(7, sought.first, sought.length), Some((3, 6)));
+        let clamped = clip_decision(RECURSO_MIDIA, "bytes=1-400", 7);
+        assert_eq!(slice(7, clamped.first, clamped.length), Some((1, 6)));
+        for invalid in ["bytes=11-12", "bytes=5-1"] {
+            let denied = clip_decision(RECURSO_MIDIA, invalid, 7);
+            assert_eq!(slice(7, denied.first, denied.length), None, "{invalid}");
+        }
     }
 }

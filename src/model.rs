@@ -406,9 +406,17 @@ impl Model {
     }
 }
 
-pub fn clip_range(header: &str, size: usize) -> ffi::walden_ClipRange {
-    // SAFETY: no part of this borrowed HTTP header is retained by the DLL.
-    checked(unsafe { ffi::walden_clip_range(header.as_ptr(), header.len(), size as u64) })
+pub const RECURSO_MIDIA: u32 = 1;
+pub const RECURSO_PAGINA: u32 = 2;
+
+/// O canal de E/S em nome do processo de conteúdo é decidido pela regra
+/// Blood `walden_clip_range_v2` (core/ranges.blood): só recursos embutidos
+/// são servidos, na faixa permitida — nunca um acesso livre do conteúdo.
+pub fn clip_decision(kind: u32, header: &str, size: usize) -> ffi::walden_ClipDecision {
+    // SAFETY: a faixa emprestada não é retida; a saída é um valor por cópia.
+    checked(unsafe {
+        ffi::walden_clip_range_v2(kind, header.as_ptr(), header.len(), size as u64)
+    })
 }
 
 pub fn web_url(url: &Url) -> bool {
@@ -531,6 +539,16 @@ mod tests {
             assert!(reason.contains(hint) && !reason.contains(entry), "{entry}");
         }
         assert!(destination(&"á".repeat(4097)).unwrap_err().contains("8192"));
+    }
+
+    #[test]
+    fn clip_decision_rules_the_intermediated_channel() {
+        let media = clip_decision(RECURSO_MIDIA, "bytes=1-", 4);
+        assert_eq!((media.serve, media.first, media.length), (1, 1, 3));
+        assert_eq!(clip_decision(RECURSO_PAGINA, "", 7).length, 7);
+        assert_eq!(clip_decision(0, "bytes=0-1", 9).serve, 0);
+        assert_eq!(clip_decision(RECURSO_MIDIA, "bytes=11-12", 7).length, 0);
+        assert_eq!(clip_decision(RECURSO_MIDIA, "bytes=5-3", 7).length, 0);
     }
 
     #[test]

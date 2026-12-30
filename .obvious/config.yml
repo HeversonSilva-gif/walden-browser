@@ -1,0 +1,11 @@
+branches:
+  defaultBase: main
+pr:
+  merge:
+    method: squash
+sandbox:
+  refuse:
+    - name: cargo-build
+      hint: O build do Walden é Windows-only (scripts/preparar.ps1 + scripts/compilar.ps1 em uma máquina Windows x64). O sandbox Linux não tem cargo nem toolchain MSVC; compile o Servo aqui só gasta memória. Rode os testes Python dos scripts e deixe o build para a máquina Windows.
+      patterns:
+        - { regex: 'cargo\s+(build|run|test|check|bench)' }

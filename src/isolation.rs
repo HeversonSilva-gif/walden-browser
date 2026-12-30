@@ -2,9 +2,14 @@
 //! These flags deliberately leave JIT enabled. They cannot restrict filesystem
 //! or network access like a full AppContainer sandbox.
 //!
-//! As provas da PoC AppContainer (Entrega 1, Frente A) também vivem aqui,
-//! atrás de WALDEN_POC_APPCONTAINER=1; o lançamento dentro do container fica
-//! no patch do servo-constellation preparado por scripts/motor.py.
+//! Desde a Entrega 2 (Frente A), o processo de conteúdo nasce em um AppContainer
+//! próprio (`Walden.Conteudo`): o lançamento é feito pelo servo-constellation no
+//! patch padrão de scripts/motor.py, e restrict_content() falha fechado quando o
+//! token do processo não confirma o container. LPAC segue descartado: o conjunto
+//! lpac* necessário (D3D11, fontes e plugins de mídia dependem de ACEs de
+//! ALL APPLICATION PACKAGES, que o LPAC nega) não pode ser confirmado sem a
+//! validação em Windows. As provas da PoC da Entrega 1 continuam aqui, atrás de
+//! WALDEN_POC_APPCONTAINER=1.
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetProcessMitigationPolicy, ProcessChildProcessPolicy,
     ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy, SetProcessMitigationPolicy,
@@ -43,6 +48,17 @@ pub fn configure_libraries() -> std::io::Result<()> {
 }
 
 pub fn restrict_content() -> std::io::Result<()> {
+    // Entrega 2 (Frente A): o conteúdo só roda dentro do AppContainer
+    // Walden.Conteudo, criado no lançamento pelo servo-constellation (patch
+    // padrão de scripts/motor.py). A confirmação aqui, antes de
+    // servo::run_content_process, falha fechado: sem o token do container,
+    // nenhum conteúdo é renderizado.
+    if !container_state().em_container {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "processo de conteúdo fora do AppContainer Walden.Conteudo",
+        ));
+    }
     // The three structures in the SDK each contain a single 32-bit Flags union.
     // Preserve stronger inherited restrictions, then read the effective policy.
     for (policy, required) in [
@@ -82,18 +98,19 @@ pub fn restrict_content() -> std::io::Result<()> {
 
 // ===== Prova de conceito: AppContainer (Entrega 1, Frente A) =====
 
-/// Ativa o caminho experimental da PoC (lançamento e provas).
+/// Ativa as provas de diagnóstico da PoC (Entrega 1). O container em si é
+/// padrão desde a Entrega 2; a variável liga apenas as sondas e os registros.
 const POC_ENV: &str = "WALDEN_POC_APPCONTAINER";
 /// Perfil AppContainer do processo de conteúdo. O nome precisa ser igual
 /// ao do lançamento (scripts/motor.py, módulo walden_appcontainer).
-const POC_PERFIL: &str = "Walden.PoC.Conteudo";
+const PERFIL: &str = "Walden.Conteudo";
 
-/// O caminho experimental da PoC está ativo nesta execução?
+/// As provas de diagnóstico da PoC estão ativas nesta execução?
 fn poc_ativa() -> bool {
     std::env::var(POC_ENV).as_deref() == Ok("1")
 }
 
-struct PocToken {
+struct ContainerState {
     em_container: bool,
     sid: Option<String>,
     integridade: Option<String>,
@@ -113,7 +130,7 @@ pub fn poc_provas_conteudo() {
             .map(|d| d.as_millis())
             .unwrap_or(0)
     )];
-    let token = poc_token();
+    let token = container_state();
     linhas.push(format!("prova1-appcontainer {}", token.em_container));
     if let Some(sid) = token.sid.as_ref() {
         linhas.push(format!("prova1-sid {sid}"));
@@ -127,8 +144,7 @@ pub fn poc_provas_conteudo() {
     poc_registrar(linhas, &token);
 }
 
-#[allow(non_snake_case)]
-fn poc_token() -> PocToken {
+fn container_state() -> ContainerState {
     use windows_sys::Win32::Foundation::{CloseHandle, LocalFree};
     use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
     use windows_sys::Win32::Security::{
@@ -138,7 +154,7 @@ fn poc_token() -> PocToken {
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-    let mut resultado = PocToken {
+    let mut resultado = ContainerState {
         em_container: false,
         sid: None,
         integridade: None,
@@ -292,12 +308,12 @@ fn poc_sonda_execucao() -> String {
 
 /// Grava as provas na pasta AC do próprio container (escrita permitida por
 /// definição) ou, fora do container, em %TEMP%. Um arquivo por processo.
-fn poc_registrar(linhas: Vec<String>, token: &PocToken) {
+fn poc_registrar(linhas: Vec<String>, token: &ContainerState) {
     let destino = if token.em_container {
         std::env::var_os("LOCALAPPDATA").map(|base| {
             std::path::Path::new(&base)
                 .join("Packages")
-                .join(POC_PERFIL)
+                .join(PERFIL)
                 .join("AC")
                 .join("poc-conteudo.log")
         })

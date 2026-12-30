@@ -53,6 +53,14 @@ test "home takes priority over detached video, detached video over a failed load
     input.failed = 1
     let ask = visual_plan(Session {}, input)
     assert ask.surface == 4 && ask.primary.w == 140.0 && ask.card.w == 140.0
+    input.asking = 0
+    input.failed = 0
+    input.floating = 1
+    input.cert = 1
+    assert visual_plan(Session {}, input).surface == 3
+    input.cert = 0
+    input.asking = 1
+    assert visual_plan(Session {}, input).surface == 4
 }
 
 test "toolbar follows the expanded preference even when the rail is forced narrow" {

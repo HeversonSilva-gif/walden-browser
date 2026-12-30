@@ -205,6 +205,8 @@ class PageSecurityTests(unittest.TestCase):
         self.assertEqual(self.core.tls(True, True, False).action, 0)
         title = b"Certificate error"
         self.assertEqual(self.core.lib.walden_cert_title_v1(title, len(title)), 1)
+        ordinary = b"How to fix a certificate error"
+        self.assertEqual(self.core.lib.walden_cert_title_v1(ordinary, len(ordinary)), 0)
         block = b"chrome:allowcert"
         self.assertEqual(self.core.lib.walden_cert_block_v1(block, len(block)), 1)
         self.assertEqual(self.core.lib.walden_page_cover_v1(1, 0), 1)
@@ -235,6 +237,16 @@ class PageSecurityTests(unittest.TestCase):
         self.assertIn("page_security::gate", app)
         self.assertIn("answer_permission", app)
         self.assertIn("permission_origin", ui)
+        self.assertIn("permission_feature", ui)
+        scene = (ROOT / "core/visual_scene.blood").read_text(encoding="utf-8")
+        self.assertIn("Este site pede a câmera", scene)
+        self.assertIn("pending_permission.is_some()", app)
+        self.assertIn("if self.permission.borrow().is_some()", page)
+        self.assertIn("cert_latch", app)
+        self.assertIn("cover.get() && self.pip.is_none()", page)
+        visual = (ROOT / "core/visual.blood").read_text(encoding="utf-8")
+        self.assertIn("else if input.asking != 0", visual)
+        self.assertLess(visual.find("else if input.asking != 0"), visual.find("else if input.floating != 0"))
         self.assertIn("asking: page.asking", ui)
         self.assertIn("cert: page.cert", ui)
         self.assertIn("6 => self.pages[&self.model.active()].permission_origin", chrome)

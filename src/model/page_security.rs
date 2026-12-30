@@ -86,6 +86,11 @@ pub fn remember(action: u32) -> bool {
     checked(unsafe { ffi::walden_permission_remember_v1(action) }) != 0
 }
 
+pub fn cert_latch(latched: bool, navigating: bool) -> bool {
+    // SAFETY: flags only.
+    checked(unsafe { ffi::walden_cert_latch_v1(latched.into(), navigating.into()) }) != 0
+}
+
 pub fn cert_seen(title: &str, url: &str, latched: bool) -> bool {
     // SAFETY: title and URL bytes are borrowed only for this call.
     checked(unsafe {
@@ -129,6 +134,8 @@ mod tests {
         assert_eq!(tls(true, true, false).action, 0);
         assert!(cert_title("Certificate error"));
         assert!(!cert_title("Example Domain"));
+        assert!(!cert_title("How to fix a certificate error"));
+        assert!(!cert_latch(true, true) && cert_latch(true, false));
         assert!(cert_block("chrome:allowcert"));
         assert!(gate(false, true, false));
         assert!(!gate(true, true, false));

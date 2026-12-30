@@ -178,25 +178,23 @@ pub fn tls_decide(https: u32, cert_ok: u32, ignore_errors: u32) -> PageDecision 
     PageDecision { action: 0, keep_origin: 1, hide_page: 0, bypass: 0 }
 }
 
-priv fn title_has(title: [u8], needle: str) -> bool {
-    if title.len() < needle.len() { return false }
-    for start in 0..(title.len() - needle.len() + 1) {
-        let matched = true
-        for i in 0..needle.len() {
-            let c = title[start + i]
-            let want = needle.byte(i)
-            let folded = if c >= 65 && c <= 90 { c + 32 } else { c }
-            let expect = if want >= 65 && want <= 90 { want + 32 } else { want }
-            if folded != expect { matched = false }
-        }
-        if matched { return true }
+priv fn title_eq(title: [u8], needle: str) -> bool {
+    if title.len() != needle.len() { return false }
+    for i in 0..title.len() {
+        let c = title[i]
+        let want = needle.byte(i)
+        let folded = if c >= 65 && c <= 90 { c + 32 } else { c }
+        let expect = if want >= 65 && want <= 90 { want + 32 } else { want }
+        if folded != expect { return false }
     }
-    false
+    true
 }
 
+// Servo's bad-certificate document title is exact. A page that merely
+// mentions the phrase is not a TLS failure.
 @export("walden_cert_title_v1")
 pub fn cert_title(title: [u8]) -> u32 {
-    page_flag(title_has(title, "certificate error") || title_has(title, "erro de certificado"))
+    page_flag(title_eq(title, "certificate error") || title_eq(title, "erro de certificado"))
 }
 
 @export("walden_cert_block_v1")
@@ -222,6 +220,13 @@ pub fn permission_gate(same_view: u32, active_tab: u32, blocked: u32) -> u32 {
 @export("walden_cert_seen_v1")
 pub fn cert_seen(title: [u8], url: [u8], latched: u32) -> u32 {
     page_flag(latched != 0 || cert_title(title) != 0 || cert_block(url) != 0)
+}
+
+// A navigation in progress drops the previous certificate interrupt so
+// reload and history can show a page whose certificate is valid again.
+@export("walden_cert_latch_v1")
+pub fn cert_latch(latched: u32, navigating: u32) -> u32 {
+    page_flag(latched != 0 && navigating == 0)
 }
 
 // A finished allow or deny is remembered for this origin and feature.

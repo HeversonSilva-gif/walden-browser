@@ -121,8 +121,9 @@ impl WebViewDelegate for Delegate {
     fn request_permission(&self, view: WebView, request: PermissionRequest) {
         let feature = feature_code(request.feature());
         let origin = view.url().as_ref().and_then(page_security::origin_of).unwrap_or_default();
-        if let Some((_, _, previous)) = self.permission.borrow_mut().take() {
-            previous.deny();
+        if self.permission.borrow().is_some() {
+            request.deny();
+            return;
         }
         self.permission.replace(Some((feature, origin, request)));
         let _ = self
@@ -353,7 +354,7 @@ impl Page {
             id: self.delegate.id,
             visible: self.visible.into(),
             floating: self.pip.is_some().into(),
-            hidden: (self.pip_hidden || self.delegate.cover.get()).into(),
+            hidden: (self.pip_hidden || (self.delegate.cover.get() && self.pip.is_none())).into(),
             width: size.width,
             height: size.height,
             area: self.area,

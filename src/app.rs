@@ -478,7 +478,16 @@ impl Browser {
             info.title = title.chars().take(220).collect()
         }
         let https = page.view.url().is_some_and(|url| url.scheme() == "https");
-        let cert = page.cert_seen(info.cert);
+        // Título vazio durante a navegação mantém o aviso. Um título novo
+        // que não é de certificado libera Recarregar e Voltar.
+        let cert = page.cert_seen(page_security::cert_latch(
+            info.cert && info.title.is_empty() && !page.ready,
+            false,
+        ));
+        if !cert && info.cert {
+            info.cert = false;
+            info.failed = false;
+        }
         let tls = page_security::tls(https || cert, !cert, false);
         if tls.action != 0 {
             if tls.keep_origin != 0 && let Some(url) = page.view.url().filter(model::web_url) {
@@ -489,11 +498,13 @@ impl Browser {
             info.loading = false;
             info.asking = false;
             info.permission_origin.clear();
+            info.permission_feature = 0;
             page.deny_permission();
             self.pending.layout = true;
             self.pending.redraw = true;
             drop((page, info));
             self.forget_permission(Some(id));
+            self.return_pip(id);
             return;
         }
         if plan.history != 0 {
@@ -570,6 +581,7 @@ impl Browser {
             if let Some(info) = self.ui.pages.get_mut(&owner) {
                 info.asking = false;
                 info.permission_origin.clear();
+                info.permission_feature = 0;
             }
         }
         match id {
@@ -593,10 +605,15 @@ impl Browser {
         match page_security::permission(&origin, feature, &self.grants).action {
             page_security::ALLOW => request.allow(),
             page_security::ASK => {
-                self.forget_permission(None);
+                if self.pending_permission.is_some() {
+                    request.deny();
+                    return;
+                }
+                self.return_pip(id);
                 if let Some(info) = self.ui.pages.get_mut(&id) {
                     info.asking = true;
                     info.permission_origin = origin.clone();
+                    info.permission_feature = feature;
                 }
                 self.pending_permission = Some((id, feature, origin, request));
                 self.pending.layout = true;
@@ -618,6 +635,7 @@ impl Browser {
         if let Some(info) = self.ui.pages.get_mut(&id) {
             info.asking = false;
             info.permission_origin.clear();
+            info.permission_feature = 0;
         }
         self.pending.layout = true;
         self.pending.redraw = true;

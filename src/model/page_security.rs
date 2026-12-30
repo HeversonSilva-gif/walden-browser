@@ -91,14 +91,29 @@ pub fn cert_latch(latched: bool, finished: bool) -> bool {
     checked(unsafe { ffi::walden_cert_latch_v1(latched.into(), finished.into()) }) != 0
 }
 
-pub fn cert_wait(waiting: bool, cert: bool, revoke: bool, complete: bool, began: bool, published: bool) -> bool {
+pub fn cert_wait(waiting: bool, cert: bool, left: bool, finished: bool) -> bool {
     // SAFETY: flags only.
-    checked(unsafe { ffi::walden_cert_wait_v1(waiting.into(), cert.into(), revoke.into(), complete.into(), began.into(), published.into()) }) != 0
+    checked(unsafe { ffi::walden_cert_wait_v1(waiting.into(), cert.into(), left.into(), finished.into()) }) != 0
 }
 
-pub fn cert_published(complete: bool, moved: bool, changed: bool) -> bool {
-    // SAFETY: flags only.
-    checked(unsafe { ffi::walden_cert_published_v1(complete.into(), moved.into(), changed.into()) }) != 0
+pub fn cert_finished(nav: u64, current: u64, complete: bool, loaded: bool, restored: bool) -> bool {
+    // SAFETY: generation tokens and flags only.
+    checked(unsafe { ffi::walden_cert_finished_v1(nav, current, complete.into(), loaded.into(), restored.into()) }) != 0
+}
+
+pub fn cert_loaded(complete: bool, load_gen: u64, current: u64, left: u64) -> bool {
+    // SAFETY: generation tokens and flags only.
+    checked(unsafe { ffi::walden_cert_loaded_v1(complete.into(), load_gen, current, left) }) != 0
+}
+
+pub fn cert_restored(loaded: bool, trip: bool, current: u64, left: u64) -> bool {
+    // SAFETY: generation tokens and flags only.
+    checked(unsafe { ffi::walden_cert_restored_v1(loaded.into(), trip.into(), current, left) }) != 0
+}
+
+pub fn cert_adopt(nav: u64, current: u64, take: bool) -> u64 {
+    // SAFETY: generation tokens and flags only.
+    checked(unsafe { ffi::walden_cert_adopt_v1(nav, current, take.into()) })
 }
 
 pub fn permission_requester(known: bool) -> Decision {

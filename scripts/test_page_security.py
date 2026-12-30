@@ -104,7 +104,35 @@ class Core:
             ctypes.c_uint32,
         ]
         self.lib.walden_cert_wait_v1.restype = ctypes.c_uint32
-        self.lib.walden_cert_wait_v1.argtypes = [ctypes.c_uint32] * 6
+        self.lib.walden_cert_wait_v1.argtypes = [ctypes.c_uint32] * 4
+        self.lib.walden_cert_finished_v1.restype = ctypes.c_uint32
+        self.lib.walden_cert_finished_v1.argtypes = [
+            ctypes.c_uint64,
+            ctypes.c_uint64,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+        ]
+        self.lib.walden_cert_loaded_v1.restype = ctypes.c_uint32
+        self.lib.walden_cert_loaded_v1.argtypes = [
+            ctypes.c_uint32,
+            ctypes.c_uint64,
+            ctypes.c_uint64,
+            ctypes.c_uint64,
+        ]
+        self.lib.walden_cert_restored_v1.restype = ctypes.c_uint32
+        self.lib.walden_cert_restored_v1.argtypes = [
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_uint64,
+            ctypes.c_uint64,
+        ]
+        self.lib.walden_cert_adopt_v1.restype = ctypes.c_uint64
+        self.lib.walden_cert_adopt_v1.argtypes = [
+            ctypes.c_uint64,
+            ctypes.c_uint64,
+            ctypes.c_uint32,
+        ]
         self.lib.walden_permission_requester_v1.restype = Decision
         self.lib.walden_permission_requester_v1.argtypes = [ctypes.c_uint32]
 
@@ -213,8 +241,18 @@ class PageSecurityTests(unittest.TestCase):
         self.assertEqual(self.core.lib.walden_cert_title_v1(ordinary, len(ordinary)), 0)
         block = b"chrome:allowcert"
         self.assertEqual(self.core.lib.walden_cert_block_v1(block, len(block)), 1)
-        self.assertEqual(self.core.lib.walden_cert_wait_v1(1, 1, 0, 1, 0, 0), 1)
-        self.assertEqual(self.core.lib.walden_cert_wait_v1(1, 1, 0, 1, 1, 0), 0)
+        self.assertEqual(self.core.lib.walden_cert_wait_v1(1, 1, 0, 0), 1)
+        self.assertEqual(self.core.lib.walden_cert_wait_v1(1, 1, 0, 1), 0)
+        self.assertEqual(self.core.lib.walden_cert_finished_v1(4, 4, 1, 0, 0), 0)
+        self.assertEqual(self.core.lib.walden_cert_finished_v1(4, 5, 1, 1, 0), 0)
+        self.assertEqual(self.core.lib.walden_cert_finished_v1(4, 4, 1, 1, 0), 1)
+        self.assertEqual(self.core.lib.walden_cert_finished_v1(7, 7, 1, 0, 1), 1)
+        self.assertEqual(self.core.lib.walden_cert_loaded_v1(1, 3, 3, 3), 0)
+        self.assertEqual(self.core.lib.walden_cert_loaded_v1(1, 4, 4, 3), 1)
+        self.assertEqual(self.core.lib.walden_cert_restored_v1(0, 1, 4, 3), 1)
+        self.assertEqual(self.core.lib.walden_cert_restored_v1(0, 1, 3, 3), 0)
+        self.assertEqual(self.core.lib.walden_cert_adopt_v1(3, 4, 1), 4)
+        self.assertEqual(self.core.lib.walden_cert_adopt_v1(3, 4, 0), 3)
         unknown = self.core.lib.walden_permission_requester_v1(0)
         self.core.trap()
         self.assertEqual(unknown.action, 0)
@@ -256,7 +294,12 @@ class PageSecurityTests(unittest.TestCase):
         self.assertIn("pip_hidden || self.delegate.cover.get()", page)
         self.assertIn("page_security::cert_wait", app)
         self.assertIn("let finished = !info.cert_wait;", app)
-        self.assertIn("cert_began", app)
+        self.assertIn("cert_nav", app)
+        self.assertIn("cert_finished", app)
+        self.assertNotIn("cert_began", app)
+        self.assertNotIn("icon_changed", app)
+        self.assertNotIn("load_began", page)
+        self.assertIn("notify_traversal_complete", page)
         self.assertIn("LoadStatus::Complete", app)
         self.assertIn("cert_page_ready", app)
         self.assertIn("cert_restore_ready", app)
@@ -266,7 +309,14 @@ class PageSecurityTests(unittest.TestCase):
         self.assertIn("walden_cert_wait_v1", adapter)
         self.assertIn("walden_cert_page_ready_v1", adapter)
         self.assertIn("walden_cert_restore_ready_v1", adapter)
-        self.assertIn("walden_cert_published_v1", adapter)
+        self.assertIn("walden_cert_finished_v1", adapter)
+        self.assertIn("walden_cert_loaded_v1", adapter)
+        self.assertIn("walden_cert_restored_v1", adapter)
+        self.assertIn("walden_cert_adopt_v1", adapter)
+        self.assertNotIn("walden_cert_published_v1", adapter)
+        self.assertNotIn("info.cert_from =", leaving)
+        self.assertNotIn("info.cert_title", leaving)
+        self.assertIn("cert_from_gen", app)
         visual = (ROOT / "core/visual.blood").read_text(encoding="utf-8")
         self.assertIn("else if input.asking != 0", visual)
         self.assertLess(visual.find("else if input.asking != 0"), visual.find("else if input.floating != 0"))

@@ -458,10 +458,13 @@ impl Browser {
         let Some(info) = self.ui.pages.get_mut(&id) else {
             return;
         };
+        if info.cert && info.cert_from_gen == 0 {
+            info.cert_from_gen = page.generation();
+        }
         if info.cert && !info.cert_wait && signal.revoke != 0 {
-            info.cert_from = previous.url.clone();
-            info.cert_title = info.title.clone();
-            info.cert_began = false;
+            info.cert_nav = page.generation();
+            info.cert_load = false;
+            info.cert_restored = false;
         }
         if signal.blank != 0 {
             *info = Info {
@@ -491,13 +494,20 @@ impl Browser {
             }
         }
         let complete = matches!(page.view.load_status(), LoadStatus::Complete);
-        if (info.cert_wait || info.cert && signal.revoke != 0) && (!complete || page.load_began()) {
-            info.cert_began = true;
+        if info.cert_wait || info.cert && signal.revoke != 0 {
+            let current = page.generation();
+            info.cert_load |= page_security::cert_loaded(complete, page.load_generation(), current, info.cert_from_gen);
+            info.cert_restored |= page_security::cert_restored(info.cert_load, page.trip_done(), current, info.cert_from_gen);
+            info.cert_nav = page_security::cert_adopt(info.cert_nav, current, info.cert_load || info.cert_restored);
         }
-        let shown = page.view.page_title().unwrap_or_default();
-        let moved = page.view.url().is_some_and(|url| url.as_str() != info.cert_from);
-        let published = page_security::cert_published(complete, moved, shown != info.cert_title || page.icon_changed());
-        info.cert_wait = page_security::cert_wait(info.cert_wait, info.cert, signal.revoke != 0, complete, info.cert_began, published);
+        let arrived = page_security::cert_finished(
+            info.cert_nav,
+            page.generation(),
+            complete,
+            info.cert_load,
+            info.cert_restored,
+        );
+        info.cert_wait = page_security::cert_wait(info.cert_wait, info.cert, signal.revoke != 0, arrived);
         let https = page.view.url().is_some_and(|url| url.scheme() == "https");
         let finished = !info.cert_wait;
         let cert = page.cert_seen(page_security::cert_latch(info.cert, finished));
@@ -505,7 +515,10 @@ impl Browser {
             info.cert = false;
             info.failed = false;
             info.cert_wait = false;
-            info.cert_began = false;
+            info.cert_load = false;
+            info.cert_restored = false;
+            info.cert_nav = 0;
+            page.clear_trip();
             page.ready = page_security::cert_restore_ready(page.ready, true, complete);
             if page.ready { page.ready_generation = page.generation(); }
         }
@@ -516,6 +529,9 @@ impl Browser {
             }
             info.failed = true;
             info.cert = true;
+            if info.cert_from_gen == 0 {
+                info.cert_from_gen = page.generation();
+            }
             info.loading = false;
             page.ready = page_security::cert_page_ready(page.ready, true);
             info.asking = false;

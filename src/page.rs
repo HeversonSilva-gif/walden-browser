@@ -9,7 +9,7 @@ use crate::{
 };
 use servo::{
     JSValue, LoadStatus, NavigationRequest, PermissionRequest, RenderingContext,
-    Servo, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
+    Servo, TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -44,8 +44,9 @@ struct Delegate {
     generation: Cell<u64>,
     permission: RefCell<Option<(u32, String, PermissionRequest)>>,
     cover: Cell<bool>,
-    load_began: Cell<bool>,
-    icon_changed: Cell<bool>,
+    load_generation: Cell<u64>,
+    trip: RefCell<Option<TraversalId>>,
+    trip_done: RefCell<Option<TraversalId>>,
 }
 
 impl Delegate {
@@ -64,8 +65,7 @@ impl Delegate {
     fn requested(&self) {
         // Invalidate JS callbacks synchronously, before Servo sends Started.
         self.generation.set(document::token());
-        self.load_began.set(false);
-        self.icon_changed.set(false);
+        self.load_generation.set(0);
         if self.notices.get().is_some_and(|n| n.crashed == 0) {
             self.notices.set(None);
         }
@@ -81,7 +81,6 @@ impl WebViewDelegate for Delegate {
         self.notice(|n| n.title = 1)
     }
     fn notify_favicon_changed(&self, _: WebView) {
-        self.icon_changed.set(true);
         self.notice(|n| n.favicon = 1)
     }
     fn notify_history_changed(&self, _: WebView, _: Vec<Url>, _: usize) {
@@ -97,12 +96,17 @@ impl WebViewDelegate for Delegate {
             self.generation.set(document::token());
         }
         if !matches!(status, LoadStatus::Complete) {
-            self.load_began.set(true);
+            self.load_generation.set(self.generation.get());
         }
         self.notice(|n| {
             n.status = 1;
             n.started |= u32::from(started);
         });
+    }
+    fn notify_traversal_complete(&self, _: WebView, traversal_id: TraversalId) {
+        // A restore can stay Complete. The matching traversal is what finishes it.
+        *self.trip_done.borrow_mut() = Some(traversal_id);
+        self.notice(|n| n.history = 1);
     }
     fn notify_crashed(&self, _: WebView, _: String, _: Option<String>) {
         self.generation.set(document::token());
@@ -201,8 +205,9 @@ impl Page {
             generation: Cell::new(document::token()),
             permission: RefCell::new(None),
             cover: Cell::new(false),
-            load_began: Cell::new(false),
-            icon_changed: Cell::new(false),
+            load_generation: Cell::new(0),
+            trip: RefCell::new(None),
+            trip_done: RefCell::new(None),
         });
         let view = WebViewBuilder::new(servo, gfx.clone())
             .url(url)
@@ -251,11 +256,23 @@ impl Page {
         let url = self.view.url();
         page_security::cert_seen(&title, url.as_ref().map_or("", |url| url.as_str()), latched)
     }
-    pub fn load_began(&self) -> bool {
-        self.delegate.load_began.get()
+    pub fn load_generation(&self) -> u64 {
+        self.delegate.load_generation.get()
     }
-    pub fn icon_changed(&self) -> bool {
-        self.delegate.icon_changed.get()
+    pub fn note_load(&self) {
+        self.delegate.load_generation.set(self.generation());
+    }
+    pub fn watch_trip(&self, id: TraversalId) {
+        *self.delegate.trip.borrow_mut() = Some(id);
+        *self.delegate.trip_done.borrow_mut() = None;
+    }
+    pub fn trip_done(&self) -> bool {
+        let trip = self.delegate.trip.borrow();
+        trip.is_some() && *trip == *self.delegate.trip_done.borrow()
+    }
+    pub fn clear_trip(&self) {
+        *self.delegate.trip.borrow_mut() = None;
+        *self.delegate.trip_done.borrow_mut() = None;
     }
     pub fn can_sample(&self, link: &Link) -> bool {
         self.ready && matches!(self.view.load_status(), LoadStatus::Complete) && self.at_link(link)
@@ -319,15 +336,15 @@ impl Page {
         self.deny_permission();
         self.view.load(url);
     }
-    pub fn history(&mut self, back: bool) {
+    pub fn history(&mut self, back: bool) -> TraversalId {
         // Invalidate pending borrows before the first asynchronous notice.
         // Fragment history need not trigger another load notification.
         self.delegate.requested();
         self.deny_permission();
         if back {
-            self.view.go_back(1);
+            self.view.go_back(1)
         } else {
-            self.view.go_forward(1);
+            self.view.go_forward(1)
         }
     }
     pub fn reload(&mut self) {

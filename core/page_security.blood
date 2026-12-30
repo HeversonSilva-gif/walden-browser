@@ -229,23 +229,56 @@ pub fn cert_latch(latched: u32, finished: u32) -> u32 {
     page_flag(latched != 0 && finished == 0)
 }
 
-// Reload and Back start a wait. The previous document can still be Complete.
-// The wait ends only after the destination began and then finished, or a
-// restored destination published itself while already Complete.
+// Leaving the interrupted page starts the wait. It ends only when that same
+// navigation generation has finished. The previous document can still be Complete.
 @export("walden_cert_wait_v1")
-pub fn cert_wait(waiting: u32, cert: u32, revoke: u32, complete: u32, began: u32, published: u32) -> u32 {
-    let started = cert != 0 && revoke != 0
+pub fn cert_wait(waiting: u32, cert: u32, left: u32, finished: u32) -> u32 {
+    let started = cert != 0 && left != 0
     let held = waiting != 0 || started
-    let arrived = began != 0 || published != 0
-    let pending = complete == 0 || !arrived
-    page_flag(held && pending)
+    page_flag(held && finished == 0)
 }
 
-// A restored document can stay Complete. It counts only after its URL left
-// the interrupted page and its title is the title now on screen.
-@export("walden_cert_published_v1")
-pub fn cert_published(complete: u32, moved: u32, changed: u32) -> u32 {
-    page_flag(complete != 0 && moved != 0 && changed != 0)
+// The interrupted generation is the one recorded when the warning appeared.
+// A later token is the navigation that left that page.
+priv fn cert_left_page(current: u64, left: u64) -> bool {
+    current != 0 && left != 0 && current != left
+}
+
+// This wait's load counts only after the page left the interrupted generation.
+// An earlier load on that same generation is stale, even if the view is Complete.
+@export("walden_cert_loaded_v1")
+pub fn cert_loaded(complete: u32, load_gen: u64, current: u64, left: u64) -> u32 {
+    if !cert_left_page(current, left) { return 0 }
+    if complete == 0 { return 1 }
+    if load_gen == 0 || load_gen != current { return 0 }
+    1
+}
+
+// A restore can stay Complete and keep the same URL. It belongs to this wait
+// only when its traversal finished and no load of a later generation began.
+@export("walden_cert_restored_v1")
+pub fn cert_restored(loaded: u32, trip: u32, current: u64, left: u64) -> u32 {
+    if loaded != 0 || trip == 0 { return 0 }
+    if !cert_left_page(current, left) { return 0 }
+    1
+}
+
+// Once this wait has a load or a restore, that current token is the generation
+// that must finish. An earlier token stays until then.
+@export("walden_cert_adopt_v1")
+pub fn cert_adopt(nav: u64, current: u64, take: u32) -> u64 {
+    if take != 0 && current != 0 { return current }
+    nav
+}
+
+// The generation finishes when it is the current one and Complete, and either
+// this wait saw that load leave Complete or the restore of that generation ended.
+// Another generation, a load still open, or Complete alone does not finish it.
+@export("walden_cert_finished_v1")
+pub fn cert_finished(nav: u64, current: u64, complete: u32, loaded: u32, restored: u32) -> u32 {
+    let same = nav != 0 && nav == current
+    let done = loaded != 0 || restored != 0
+    page_flag(same && complete != 0 && done)
 }
 
 // Servo 0.9.0 names only the feature. Without the requesting origin, deny.

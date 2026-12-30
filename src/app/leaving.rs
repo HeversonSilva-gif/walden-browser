@@ -151,26 +151,19 @@ impl Browser {
                         rec.signal(timing::CANCEL, target, 0);
                     }
                     self.revoke(target, false);
+                    if let Some(page) = self.views.get(&target) && let Some(info) = self.ui.pages.get_mut(&target) && info.cert && info.cert_from_gen == 0 {
+                        info.cert_from_gen = page.generation();
+                    }
                     if let Some(info) = self.ui.pages.get_mut(&target) {
-                        if info.cert && !info.cert_wait {
-                            info.cert_from = info.url.clone();
-                            info.cert_title = info.title.clone();
-                            info.cert_began = false;
-                        }
-                        let complete = self.views.get(&target).is_some_and(|page| matches!(page.view.load_status(), servo::LoadStatus::Complete));
-                        info.cert_wait = page_security::cert_wait(info.cert_wait, info.cert, true, complete, info.cert_began, false);
+                        if info.cert && !info.cert_wait { (info.cert_nav, info.cert_load, info.cert_restored) = (0, false, false); }
+                        info.cert_wait = page_security::cert_wait(info.cert_wait, info.cert, true, false);
                     }
                     if let Some(page) = self.views.get_mut(&target) {
-                        if step.run == 93 {
-                            page.reload();
-                        } else {
-                            page.history(step.run == 94);
-                        }
+                        if step.run == 93 { page.reload(); } else { let trip = page.history(step.run == 94); page.watch_trip(trip); }
                         // Reload marks Started before any notice. Back does not.
-                        if !matches!(page.view.load_status(), servo::LoadStatus::Complete)
-                            && let Some(info) = self.ui.pages.get_mut(&target)
-                        {
-                            info.cert_began = info.cert_wait;
+                        if let Some(info) = self.ui.pages.get_mut(&target) {
+                            info.cert_nav = page.generation();
+                            if !matches!(page.view.load_status(), servo::LoadStatus::Complete) { page.note_load(); info.cert_load = info.cert_wait; }
                         }
                     } else if step.run == 93
                         && let Some(link) = self.link(target)

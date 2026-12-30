@@ -100,7 +100,9 @@ $PastaAC = Join-Path $env:LOCALAPPDATA ("Packages\{0}\AC" -f $Perfil)
 $Registros = @(Get-ChildItem -LiteralPath $PastaAC -Filter 'poc-conteudo-*.log' -ErrorAction SilentlyContinue |
     Where-Object { $_.LastWriteTime -ge $Inicio })
 if (-not $Registros) {
-    $Registros = @(Get-ChildItem -LiteralPath $env:TEMP -Filter 'walden-poc-conteudo.log' -ErrorAction SilentlyContinue |
+    # Fora do container as sondas também renomeiam para poc-conteudo-<pid>.log
+    # (com prefixo, nunca exatamente walden-poc-conteudo.log).
+    $Registros = @(Get-ChildItem -LiteralPath $env:TEMP -Filter 'poc-conteudo-*.log' -ErrorAction SilentlyContinue |
         Where-Object { $_.LastWriteTime -ge $Inicio })
 }
 foreach ($registro in $Registros) {

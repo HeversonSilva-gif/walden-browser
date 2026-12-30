@@ -199,11 +199,11 @@ IPC_PATCH = {
     ],
 }
 
-# Walden (PoC AppContainer, Frente A): experimental launch of the content
-# process inside an AppContainer, enabled only by WALDEN_POC_APPCONTAINER=1.
-# servo-constellation has no spawn hook for the token, so the Windows spawn
-# gains one, plus a self-contained launch module with hand-rolled bindings
-# (no new dependency, no manifest or lockfile change for this crate).
+# Walden (Frente A, Entrega 2): the content process is launched inside an
+# AppContainer by default. servo-constellation has no spawn hook for the
+# token, so the Windows spawn gains one, plus a self-contained launch module
+# with hand-rolled bindings (no new dependency, no manifest or lockfile
+# change for this crate).
 CONSTELLATION = "servo-constellation-0.9.0"
 CONSTELLATION_HASH = "6adad68f2692691a0e4ac3db314c3b9128aa7db3d9720974bb192d7582589323"
 
@@ -218,25 +218,18 @@ SPAWN_OLD = """    #[allow(clippy::zombie_processes)]
     Ok(crate::process_manager::Process::Unsandboxed(child))
 }"""
 
-SPAWN_NEW = """    // Walden: experimental AppContainer launch for content processes
-    // (Frente A proof of concept). Only active with WALDEN_POC_APPCONTAINER=1;
-    // see the walden_appcontainer module at the end of this file. The
-    // default path stays byte-for-byte the same.
+SPAWN_NEW = """    // Walden: the content process is born inside its AppContainer by
+    // default (Frente A, Entrega 2); see the walden_appcontainer module at
+    // the end of this file. There is no environment gate anymore: a failed
+    // container launch fails the whole process.
     #[allow(clippy::zombie_processes)]
-    let process = if env::var("WALDEN_POC_APPCONTAINER").as_deref() == Ok("1") {
+    let process = crate::process_manager::Process::Sandboxed(
         crate::sandboxing::walden_appcontainer::spawn_in_appcontainer(
             std::path::Path::new(child_process.get_program()),
             &token,
         )
-        .map(crate::process_manager::Process::Sandboxed)
-        .expect("Failed to start the AppContainer content process!")
-    } else {
-        crate::process_manager::Process::Unsandboxed(
-            child_process
-                .spawn()
-                .expect("Failed to start unsandboxed child process!"),
-        )
-    };
+        .expect("Failed to start the AppContainer content process!"),
+    );
 
     let (_receiver, sender) = server.accept().expect("Server failed to accept.");
     sender.send(content)?;
@@ -246,11 +239,10 @@ SPAWN_NEW = """    // Walden: experimental AppContainer launch for content proce
 
 # The module below type-checks against windows-sys 0.61 for the MSVC target
 # with layout and constant assertions (Frente A validation record).
-WALDEN_APPCONTAINER = r'''// Walden: experimental AppContainer launch for content processes. Part of
-// the Frente A proof of concept; only compiled on Windows and only used when
-// WALDEN_POC_APPCONTAINER=1 is set for the UI process. The bindings below are
-// hand-rolled so servo-constellation gains no new dependency; layouts and
-// constants mirror windows-sys 0.61 (checked by the Frente A validation).
+WALDEN_APPCONTAINER = r'''// Walden: the content process is born inside its AppContainer by default
+// (Frente A, Entrega 2). Compiled only on Windows; bindings are hand-rolled
+// so servo-constellation gains no new dependency; layouts and constants
+// mirror windows-sys 0.61 (checked by the Frente A validation).
 #[cfg(target_os = "windows")]
 pub mod walden_appcontainer {
     #![allow(non_camel_case_types, non_snake_case)]
@@ -275,11 +267,20 @@ pub mod walden_appcontainer {
     const EXTENDED_STARTUPINFO_PRESENT: DWORD = 0x00080000;
     const PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES: usize = 0x00020009;
 
-    /// AppContainer profile for content processes during the proof of
-    /// concept. Alphanumeric plus periods, at most 64 characters.
-    const PROFILE_NAME: &str = "Walden.PoC.Conteudo";
+    /// AppContainer profile for content processes. Alphanumeric plus
+    /// periods, at most 64 characters. Must match the profile used by
+    /// the content process (src/isolation.rs) and the validation script.
+    const PROFILE_NAME: &str = "Walden.Conteudo";
     /// Named capabilities granted to the content process. Kept minimal:
-    /// outbound network for the fetch and image cache threads.
+    /// outbound network for the fetch and image cache threads. System DLLs,
+    /// fonts and the D3D11/DXGI GPU path need no named capability — they
+    /// carry default ALL APPLICATION PACKAGES ACEs. The install and
+    /// GStreamer plugin folders are granted read/execute (never write) by
+    /// scripts/validar_appcontainer.ps1; IPC travels through inherited
+    /// handles and the ipc-channel recovery path. LPAC is not adopted: the
+    /// lpac* grant set cannot be mapped without the Windows validation,
+    /// and LPAC denies exactly the ALL APPLICATION PACKAGES ACEs that
+    /// Servo 0.9.0 rendering relies on.
     const CAPABILITY_NAMES: [&str; 1] = ["internetClient"];
 
     #[repr(C)]
@@ -417,7 +418,7 @@ pub mod walden_appcontainer {
     /// Derives the SIDs of the named capabilities. The API also allocates
     /// group SIDs that the launch never uses; both allocations outlive the
     /// process on purpose (a few hundred bytes per content-process spawn)
-    /// because the proof of concept must not risk a double free.
+    /// because the launch must not risk a double free.
     fn derive_capability_sids(names: &[&str]) -> Result<Vec<SID_AND_ATTRIBUTES>, String> {
         let derive: DeriveCapabilitySidsFromNameFn = unsafe {
             load_function(
@@ -480,7 +481,7 @@ pub mod walden_appcontainer {
             create(
                 wide(PROFILE_NAME).as_ptr(),
                 wide(PROFILE_NAME).as_ptr(),
-                wide("Walden: processo de conteudo da prova de conceito").as_ptr(),
+                wide("Walden: processo de conteudo isolado").as_ptr(),
                 capabilities.as_ptr(),
                 capabilities.len() as DWORD,
                 &mut sid,

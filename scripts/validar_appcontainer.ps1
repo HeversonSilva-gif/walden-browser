@@ -1,13 +1,13 @@
 #Requires -Version 5.1
-# Validacao da PoC AppContainer (Entrega 1, Frente A). Maquina Windows x64,
+# Validacao do AppContainer padrao (Entrega 2, Frente A). Maquina Windows x64,
 # checkout com build de release em target\release\walden.exe.
 #
 # O que o roteiro faz:
 #   1. Confere versoes (Windows, Rust, Servo).
-#   2. Deriva o SID do container (nome fixo "Walden.PoC.Conteudo") e concede
+#   2. Deriva o SID do container (nome fixo "Walden.Conteudo") e concede
 #      leitura/execucao apenas na pasta de instalacao (reversivel ao final).
-#   3. Executa o teste de fumaca padrao (sem a variavel) e depois com
-#      WALDEN_POC_APPCONTAINER=1.
+#   3. Executa o teste de fumaca duas vezes: sem a variavel (container padrao,
+#      sem sondas) e com WALDEN_POC_APPCONTAINER=1 (ligar as sondas da PoC).
 #   4. Le os registros das provas escritos pelos processos de conteudo.
 #   5. Imprime um resumo pronto para VALIDACAO.md.
 #
@@ -17,7 +17,7 @@
 $ErrorActionPreference = 'Stop'
 $Raiz = Split-Path -Parent $PSScriptRoot
 $Exe = Join-Path $Raiz 'target\release\walden.exe'
-$Perfil = 'Walden.PoC.Conteudo'
+$Perfil = 'Walden.Conteudo'
 
 if (-not (Test-Path -LiteralPath $Exe)) {
     throw "Build ausente. Rode .\scripts\preparar.ps1 e .\scripts\compilar.ps1 -Release -Testes primeiro."
@@ -83,16 +83,16 @@ if (-not (Test-Path -LiteralPath $PerfilWalden)) {
 }
 
 $Inicio = Get-Date
-function Executar-Smoke([string]$Rotulo, [bool]$ComContainer) {
+function Executar-Smoke([string]$Rotulo, [bool]$ComProvas) {
     Write-Host ("=== Teste de fumaca: {0} ===" -f $Rotulo)
-    if ($ComContainer) { $env:WALDEN_POC_APPCONTAINER = '1' } else { Remove-Item env:WALDEN_POC_APPCONTAINER -ErrorAction SilentlyContinue }
+    if ($ComProvas) { $env:WALDEN_POC_APPCONTAINER = '1' } else { Remove-Item env:WALDEN_POC_APPCONTAINER -ErrorAction SilentlyContinue }
     & $Exe --check | Out-Host
     $codigo = $LASTEXITCODE
     Write-Host ("Resultado {0}: exit {1}" -f $Rotulo, $codigo)
     return $codigo
 }
-$SucessoPadrao = Executar-Smoke 'comportamento padrao (regressao)' $false
-$SucessoContainer = Executar-Smoke 'AppContainer (PoC)' $true
+$SucessoPadrao = Executar-Smoke 'container padrao (sem sondas)' $false
+$SucessoContainer = Executar-Smoke 'container com sondas (PoC)' $true
 Remove-Item env:WALDEN_POC_APPCONTAINER -ErrorAction SilentlyContinue
 
 Write-Host '=== Registros das provas (processos de conteudo) ==='
@@ -112,7 +112,7 @@ if (-not $Registros) {
 }
 
 Write-Host '=== Resumo (cole em VALIDACAO.md) ==='
-Write-Host ("| regressao (sem variavel) | exit {0} |" -f $SucessoPadrao)
-Write-Host ("| PoC AppContainer | exit {0} |" -f $SucessoContainer)
+Write-Host ("| container padrao (sem sondas) | exit {0} |" -f $SucessoPadrao)
+Write-Host ("| container com sondas (PoC) | exit {0} |" -f $SucessoContainer)
 Write-Host ("| SID do container | {0} |" -f $SidContainer)
 Write-Host ("| registros das provas | {0} arquivo(s) |" -f $Registros.Count)

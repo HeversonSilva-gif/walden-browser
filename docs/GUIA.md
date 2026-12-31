@@ -112,7 +112,8 @@ A promessa é de não persistência: enquanto a aba privada estiver aberta, o Wa
 - ela **não entra na cópia de recuperação** de abas, nem pode ser recuperada depois de fechar;
 - ela **não entra em sessão salva** nem na lista de reabrir aba fechada (<kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>T</kbd>);
 - o **seletor de arquivos** é recusado — páginas da aba privada não alcançam o sistema de arquivos;
-- o **vídeo flutuante (PiP) não abre** — o Walden avisa e devolve o vídeo à aba.
+- o **vídeo flutuante (PiP) não abre** — o Walden avisa e devolve o vídeo à aba;
+- o **trecho selecionado não vai ao agente** — se você selecionar texto e usar o agente nesta aba, o trecho não é enviado: o aviso “Trecho não enviado em aba privada.” explica o que aconteceu, o painel continua aberto e a pergunta sem trecho funciona normalmente.
 
 Fechar a aba descarta a sessão dela. O que sobra no computador se limita ao que o motor já joga fora em qualquer aba: os dados do motor ficam em armazenamento temporário e nada vai para `%LOCALAPPDATA%\Walden` além do que as abas comuns e as suas escolhas explícitas gravam. Ainda assim, o Walden é uma alpha: evite contas reais e dados pessoais também no modo privado — os limites estão no [relatório de validação](../VALIDACAO.md#modo-privado-por-aba-em-validação).
 

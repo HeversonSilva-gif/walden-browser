@@ -20,6 +20,10 @@ Os processos que renderizam páginas nasceram, desde esta versão, dentro de um 
 
 Digitar ou seguir um link para um endereço local — `127.0.0.1`, `localhost`, faixas privadas como `192.168.*`, link-local, nomes `.localhost` e `.local` — não abre página: a navegação de topo é recusada com o aviso **“Por segurança, o Walden não abre endereços locais.”** A decisão é da regra Blood `walden_destino_local_v1` (`core/destino_local.blood`), que recusa destinos locais em **qualquer porta**, inclusive quando a própria página aberta também é local — nenhuma página da internet precisa falar com serviços da sua máquina. O escudo de sub-recursos (anúncios e destinos locais em quadros embutidos) segue como estava. O agente local continua consultando o modelo pela interface do navegador, sem navegação. A decisão de revisar e mesclar continua do mantenedor.
 
+### Trecho da aba privada não vai ao agente
+
+Em aba privada, o texto selecionado na página não é enviado ao agente local: a decisão é da regra Blood `walden_privado_v1` (`core/privado.blood`), que ganhou o tipo `KIND_AGENT` para o canal do agente. O aviso **“Trecho não enviado em aba privada.”** nomeia o que aconteceu, o painel do agente continua aberto e a pergunta sem trecho funciona normalmente. Nenhuma das proteções existentes do modo privado mudou. A decisão de revisar e mesclar continua do mantenedor.
+
 ### Histórico com retenção
 
 O painel **⋯ → Histórico** passa a registrar os endereços visitados por espaço, sem consultas nem fragmentos, em `historico-v1.dat` — a mesma pasta, a mesma proteção DPAPI e o mesmo bloqueio de instância do perfil. A política de retenção (90 dias e 5.000 registros por padrão, com opt-out no painel) é regra em Blood; a interface só aplica. A decisão de revisar e mesclar continua do mantenedor.

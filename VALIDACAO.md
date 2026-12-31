@@ -32,7 +32,7 @@ Primeiro run do workflow [Verificações](https://github.com/HeversonSilva-gif/w
 | Revisão do índice | 1 s | Varredura de metadados |
 | Formatação Rust | 8 s | `cargo fmt --check` no aplicativo e no atualizador |
 
-O cache de `.tools` foi gravado ao fim desta execução (18 s de envio). Pendências para as próximas execuções: tempos com cache quente e confirmação de que a restauração do registro do GStreamer (`.tools\reg128.bin`) evita o re-escaneamento.
+O cache de `.tools` foi gravado ao fim desta execução (18 s de envio). Segunda execução (run [53014242984](https://github.com/HeversonSilva-gif/walden-browser/actions/runs/53014242984), head `85b6b12`, cache quente): **sucesso em 1 min 17 s** — restaurar `.tools` do cache levou 36 s, `preparar.ps1` caiu de 68 s para 4 s (só os portões), e as demais etapas repetiram os tempos a frio (Blood 11 s, Python 2 s + 2 s, índice 1 s, formatação 8 s). A restauração do cache carregou o registro do GStreamer (`.tools\reg128.bin`) sem re-escaneamento visível.
 
 O que a CI não cobre segue declarado em `docs/DESENVOLVIMENTO.md`: compilação do Servo, ensaios nativos, validação de interface e decisão de mesclar.
 

@@ -36,6 +36,10 @@ Trocar de espaço descarta os jars de cookie do motor em memória — os jars p�
 
 O painel **Favoritos** (trilho lateral) passa a permitir excluir um favorito: a ferramenta **Excluir favorito** na linha arma a exclusão e o botão **Confirmar exclusão** conclui — o mesmo ciclo das notas e das sessões salvas. A decisão é da regra Blood `walden_library_v12` (`core/library.blood`, extensão versionada da `walden_library_v11`): só o favorito do espaço ativo, identificado pelo índice original no perfil, pode ser removido; favorito de outro espaço, inexistente ou código de edição desconhecido é recusado (falha fechada). O formato do perfil não muda — o favorito já era um `Link` por espaço, e a exclusão não o traz de volta após reabrir o navegador. A decisão de revisar e mesclar continua do mantenedor.
 
+### Busca padrão configurável
+
+As buscas confirmadas na barra de endereços passam a usar o mecanismo escolhido no painel **⋯ → Opções**, na seção Busca: **DuckDuckGo (HTML)**, o padrão de sempre, ou **DuckDuckGo Lite**. A escolha fica no perfil protegido pela DPAPI (campo com valor padrão — perfis escritos antes do recurso abrem com o DuckDuckGo HTML) e a decisão é da regra Blood `walden_busca_v1` (`core/busca.blood`): id conhecido → usa; id desconhecido → mantém o padrão com omissão audível (falha fechada). A classificação entre endereço e busca continua sendo decisão exclusiva de `walden_intent_v2` (`core/navigation.blood`), que não muda. A consulta digitada continua saindo da máquina — vai agora ao mecanismo escolhido em vez de sempre ao DuckDuckGo HTML. A decisão de revisar e mesclar continua do mantenedor.
+
 ### De onde vêm os pacotes
 
 | Configuração do portátil | Comportamento |

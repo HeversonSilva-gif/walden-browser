@@ -82,6 +82,10 @@ No painel, toque em uma decisão para alternar entre **permitido** e **negado** 
 
 Os demais pedidos do motor (armazenamento, MIDI, Bluetooth e outros) continuam negados incondicionalmente e não aparecem no painel. A lista guarda no máximo 500 decisões; ao atingir o teto, novas primeiras negações deixam de ser registradas.
 
+## Mecanismo de busca
+
+As buscas confirmadas na barra de endereços vão ao mecanismo escolhido em **⋯ → Opções**, seção Busca: **DuckDuckGo (HTML)** (padrão) ou **DuckDuckGo Lite**. A consulta digitada sai da máquina em qualquer escolha — o que muda é para qual endereço ela vai. A escolha fica salva no perfil protegido, e um id desconhecido volta ao padrão com um aviso no diagnóstico.
+
 ## Modo privado por aba
 
 Pressione <kbd>Ctrl</kbd> + <kbd>N</kbd> para abrir uma aba privada. Na lista de abas, ela mostra o ícone de privacidade e anuncia o status **Privada** para leitores de tela; uma aba fixada continua com o ponto de fixação.

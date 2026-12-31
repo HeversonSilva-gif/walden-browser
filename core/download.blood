@@ -1,0 +1,48 @@
+namespace walden
+
+// O consentimento da navegação suspeita de download é decisão de produto
+// em Blood. O motor 0.9.0 não expõe callback de download e o cabeçalho de
+// resposta (Content-Disposition) é invisível ao embedder — o que o host
+// vê do pedido são fatos numéricos: é endereço web (http/https com
+// origem), é quadro principal, e o sinal de extensão de download (lista
+// conservadora calculada no host, documentada no PR). Nenhum byte passa
+// por aqui: o Walden não baixa arquivos nesta versão, e a recusa nega a
+// navegação com motivo nomeado em vez de uma página vazia.
+//
+// Só o quadro principal é avaliado: a extensão no caminho não implica
+// download (sites servem páginas por URLs com extensão), e um sub-quadro
+// nunca nega por conta própria. Esquema não web segue o comportamento
+// existente do host. Qualquer estado fora do contrato nega em falha
+// fechada, com motivo nomeado — nunca uma recusa silenciosa.
+//
+// Opcodes 250..259 belong to the download consent. 250 is the decision
+// code of the rule itself; the host's refusal carries no code — it
+// arrives as Wake::Refused with the localized toast. 251..259 stay
+// reserved. The rule runs
+// on the main-frame document request (WebResourceRequest), where the
+// main-frame fact exists in 0.9.0 — NavigationRequest exposes only the
+// url and can fire for inner frames.
+priv const DOWNLOAD: u32 = 250
+
+priv const MOTIVO_DOWNLOAD: u32 = 1
+priv const MOTIVO_FORA_DO_CONTRATO: u32 = 2
+
+@repr(C) @derive(Copy)
+pub struct DownloadPlan {
+    allow: u32 = 0
+    reason: u32 = 0
+}
+
+@export("walden_download_v1")
+pub fn download(web: u32, main: u32, signal: u32) -> DownloadPlan {
+    if web > 1 || main > 1 || signal > 1 {
+        return DownloadPlan { allow: 0, reason: MOTIVO_FORA_DO_CONTRATO }
+    }
+    // Esquema não web: o host segue o comportamento existente.
+    if web == 0 { return DownloadPlan { allow: 1, reason: 0 } }
+    // Sub-quadro passa intacto: só o quadro principal é avaliado.
+    if main == 0 { return DownloadPlan { allow: 1, reason: 0 } }
+    // Quadro principal com sinal de download: negado com motivo nomeado.
+    if signal == 1 { return DownloadPlan { allow: 0, reason: MOTIVO_DOWNLOAD } }
+    DownloadPlan { allow: 1, reason: 0 }
+}

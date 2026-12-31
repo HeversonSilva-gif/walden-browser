@@ -251,6 +251,13 @@ test "confirmation targets an exact record in the same panel and space" {
     assert visual_remove(state, pending, 0, 1) == 0
     state.presentation = 0
     state.panel = 4
+    // The Bookmarks panel arms and confirms like notes and sessions:
+    // its removal route joined the family with REMOVE_FAVORITE.
+    let bookmark = VisualTarget { panel: 4, space: 1, index: 2 }
+    assert visual_remove(state, bookmark, 2, 0) == 1
+    assert visual_remove(state, bookmark, 2, 1) == 2
+    assert visual_remove(state, bookmark, 3, 1) == 0
+    state.panel = 9
     assert visual_remove(state, VisualTarget {}, 1, 0) == 0
 }
 
@@ -265,6 +272,9 @@ test "each panel reserves its own action column" {
     state.panel = 8
     let usage = visual_plan(state, input).panel.item
     assert usage.height == 35.0 && usage.action == 85.0 && usage.reserve == 88.0
+    state.panel = 4
+    let bookmark = visual_plan(state, input).panel.item
+    assert bookmark.height == 36.0 && bookmark.action == 90.0 && bookmark.reserve == 90.0
 }
 
 test "only a site or a note belonging to this workspace offers a bound control" {

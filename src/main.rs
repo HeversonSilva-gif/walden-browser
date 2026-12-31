@@ -14,6 +14,7 @@ mod model;
 mod network;
 mod page;
 mod panels;
+mod permissions;
 mod resources;
 mod smoke;
 mod store;
@@ -44,6 +45,18 @@ enum Wake {
     Servo,
     Repaint(Instant),
     Document(Id, u64),
+    // A first permission denial from a live page: the delegate already
+    // denied it; the host records the decision so the panel can show it.
+    Permission(Id, u64, u32, String),
+    // The engine refused a navigation the rule flagged as a probable
+    // download: the delegate already cancelled the load; the host shows
+    // why nothing happened, in the user's language.
+    Refused(Id, u64),
+    // The engine denied a top-level navigation the rule flagged as a
+    // local destination (walden_destino_local_v1): the delegate already
+    // denied the request; the host shows why nothing happened, in the
+    // user's language — same channel as Refused, own message.
+    Denied(Id, u64),
     Context(Id, u64, u64, PhysicalPosition<f64>, Option<u32>),
     Float(Id, u64, u64, bool),
     Selection(Id, u64, u64, String),
@@ -126,6 +139,9 @@ fn main() -> Result<(), String> {
             .filter(|t| !t.is_empty() && t.len() <= 512 && args.next().is_none())
             .ok_or("Parâmetros do processo de conteúdo inválidos")?;
         isolation::restrict_content().map_err(|e| format!("Falha na proteção do processo. {e}"))?;
+        // Provas da PoC AppContainer (Entrega 1): inofensivas fora do caminho
+        // experimental e inofensivas mesmo dentro dele.
+        isolation::poc_provas_conteudo();
         servo::run_content_process(token);
         return Ok(());
     }

@@ -1,0 +1,47 @@
+namespace walden
+
+// Os cookies não se separam por espaço nesta versão: os jars do motor são
+// um estado global da instância (público e privado, sempre em memória —
+// temporary_storage). O que o host consegue prometer é o descarte: ao trocar
+// de espaço, os dois jars são limpos em memória e nada de cookie vai a disco.
+// Até a primeira troca da sessão, os espaços compartilham os mesmos cookies —
+// esta regra decide quando o descarte dispara e o que ele alcança; o host
+// aplica. Contagens e bytes do jar não cruzam a fronteira: o núcleo não tem
+// como contá-los e o descarte é todo ou nada.
+//
+// Opcodes 210..219 belong to the cookies. 210 is the host-side audit event
+// the interface logs when the discard fires; 211..219 stay reserved. Reasons
+// are part of the host log contract and are named in the test file header.
+priv const COOKIE_DISCARD: u32 = 210
+
+priv const EVENT_SWITCH: u32 = 1
+
+priv const REASON_EVENT: u32 = 1
+priv const REASON_SPACE: u32 = 2
+priv const REASON_SAME: u32 = 3
+
+priv const SPACES: u32 = 3
+
+priv const JAR_PUBLIC: u32 = 1
+priv const JAR_PRIVATE: u32 = 2
+
+@repr(C) @derive(Copy)
+pub struct CookiesDecisao {
+    allow: u32 = 0
+    reason: u32 = 0
+    jars: u32 = 0
+}
+
+// Failure is closed: an unknown event or a workspace outside the contract
+// refuses the discard and names the motive. A switch to the same workspace
+// is a valid no-op, not an anomaly. A real switch discards both jars — the
+// public and the private one the engine keeps in memory.
+@export("walden_cookies_v1")
+pub fn cookies_decide(event: u32, from_space: u32, to_space: u32) -> CookiesDecisao {
+    if event != EVENT_SWITCH { return CookiesDecisao { reason: REASON_EVENT } }
+    if from_space == 0 || from_space > SPACES || to_space == 0 || to_space > SPACES {
+        return CookiesDecisao { reason: REASON_SPACE }
+    }
+    if from_space == to_space { return CookiesDecisao { reason: REASON_SAME } }
+    CookiesDecisao { allow: 1, jars: JAR_PUBLIC + JAR_PRIVATE }
+}

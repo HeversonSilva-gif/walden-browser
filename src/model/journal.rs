@@ -21,7 +21,24 @@ impl Model {
         groups: &mut [Group; 3],
         text: &mut [u8],
     ) -> ffi::walden_JournalStep {
-        event.now_ns = self.epoch.elapsed().as_nanos() as u64;
+        // The journal panel is host UI; its metadata carries no page origin.
+        // The event carries the clock of its creation, and the gate measures
+        // that stamp against the delivery clock; the delivery stamp reaches
+        // the core, re-applied after validation.
+        let now_ns = self.clock();
+        if !super::gate(
+            "journal",
+            super::HOST_ORIGIN,
+            true,
+            text.len() as u64,
+            text.len() as u64,
+            event.now_ns,
+            now_ns,
+            super::MESSAGE_WINDOW_NS,
+        ) {
+            return ffi::walden_JournalStep::default();
+        }
+        event.now_ns = now_ns;
         // SAFETY: the two bounded outputs are disjoint from each other and
         // the read-only metadata. No private page or pointer is retained.
         checked(unsafe {
@@ -60,6 +77,15 @@ impl Interface {
                 event.omitted = event.omitted.saturating_add(1);
                 continue;
             };
+            // A aba privada nunca entra na cópia de recuperação: a recusa é
+            // da regra (tipo CHECKPOINT) e fica audível como omissão — o
+            // passeio da sessão privada não deixa cópia em disco.
+            if self.model.privado.is(tab.id)
+                && super::privado::decide(super::privado::KIND_CHECKPOINT, true).allow == 0
+            {
+                event.omitted = event.omitted.saturating_add(1);
+                continue;
+            }
             let slot = tab.space.wrapping_sub(1) as usize;
             if slot >= pages.len() || cards.len() >= 256 {
                 event.rejected = 1;
@@ -112,6 +138,7 @@ impl Interface {
         let mut event = Event {
             kind,
             answer,
+            now_ns: self.model.clock(),
             ..Default::default()
         };
         let mut data = Archive::default();
@@ -153,6 +180,7 @@ impl Interface {
             let failure = Event {
                 kind: 170,
                 answer: step.effect,
+                now_ns: self.model.clock(),
                 ..Default::default()
             };
             step = self
@@ -345,6 +373,26 @@ mod tests {
             (0, 4, 0)
         );
         assert!(denied.bytes > 0);
+    }
+
+    #[test]
+    fn a_private_tab_is_refused_by_the_rule_and_never_reaches_the_copy() {
+        let mut ui = fixture();
+        tab(&mut ui, 1, 0, 1);
+        tab(&mut ui, 2, 0, 1);
+        ui.model.privado.mark(1);
+        let mut event = Event {
+            kind: 167,
+            ..Default::default()
+        };
+        let mut pages = Pages::default();
+        let rows = ui.journal_cards(&mut event, &mut pages);
+        // A aba comum segue para a cópia; a privada vira omissão audível e
+        // não deixa página, título nem endereço em nenhum espaço.
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].space, 2);
+        assert_eq!(event.omitted, 1);
+        assert!(pages[0].is_empty() && pages[1].len() == 1);
     }
 
     #[test]

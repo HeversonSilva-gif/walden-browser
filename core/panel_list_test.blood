@@ -287,3 +287,28 @@ test "mixed search keeps Home and End local while Tab skips intervening empty gr
     view.key = 9
     assert panel_list(view, rows[0..7]).focus == 6
 }
+
+test "history rows plan a single-column result run" {
+    let rows = Vec.filled<BoardRow>(3, BoardRow { widget: 18, height: 36.0, style: 12 })
+    rows[0].action = 3
+    let plan = panel_list(list_view(11, 0.0, 92.0), rows)
+    assert plan.extent == 120.0 && plan.stride == 42.0
+    assert plan.head.first == 0 && plan.head.end == 2
+    assert plan.main.w == 300.0 && plan.side.w == 0.0
+    // A history run is only result rows. Sessions keep their own widgets.
+    let saved = Vec.filled<BoardRow>(3, BoardRow { widget: 17, height: 36.0, style: 12 })
+    assert panel_list(list_view(11, 0.0, 50.0), saved).extent == 0.0
+}
+
+test "permission rows plan a run with a side column for the revoke tool" {
+    let rows = Vec.filled<BoardRow>(2, BoardRow { widget: 18, height: 36.0, style: 13 })
+    let plan = panel_list(list_view(14, 0.0, 92.0), rows)
+    assert plan.extent == 78.0 && plan.stride == 42.0
+    assert plan.head.first == 0 && plan.head.end == 2
+    // The permissions panel reserves a right column so the revoke tool
+    // has somewhere to live; the history run keeps none.
+    assert plan.main.w == 210.0 && plan.side.w == 90.0
+    // A history run plans the same rows without a side column.
+    let history = panel_list(list_view(11, 0.0, 92.0), rows)
+    assert history.extent == 78.0 && history.side.w == 0.0
+}

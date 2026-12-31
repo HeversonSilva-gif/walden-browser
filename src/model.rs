@@ -10,6 +10,7 @@ pub(crate) mod journal;
 pub(crate) mod leaving;
 pub(crate) mod library;
 pub(crate) mod locate;
+pub(crate) mod pagina_imagem;
 pub(crate) mod permissoes;
 pub(crate) mod privado;
 pub(crate) mod review;
@@ -181,6 +182,9 @@ pub mod op {
     // 230..239 is the search engine's range. 230 carries the configured
     // engine id from the Options choices; the decision is walden_busca_v1.
     pub const BUSCA: u32 = 230;
+    // 240..249 is the save-page-image range. 240 is the menu command; the
+    // permission decision is walden_pagina_imagem_v1.
+    pub const SAVE_PAGE_IMAGE: u32 = 240;
 }
 
 impl Action {

@@ -54,7 +54,8 @@ pub(crate) fn menu(model: &Model, facts: MenuFacts) -> Vec<(u32, String)> {
                 let start = row.label.start as usize;
                 let name = body.get(start..start + row.label.size as usize)?;
                 let allowed = if facts.tab_menu == 0 {
-                    matches!(row.action, 1..=6 | 9 | 10)
+                    // 240 saves the page as an image (walden_pagina_imagem_v1).
+                    matches!(row.action, 1..=6 | 9 | 10 | 240)
                 } else {
                     matches!(row.action, 2 | 12 | 20 | 28 | 51..=57 | 59)
                 };

@@ -16,7 +16,9 @@ namespace walden
 // fechada, com motivo nomeado — nunca uma recusa silenciosa.
 //
 // Opcodes 250..259 belong to the download consent. 250 is the decision
-// code the host's refusal cites; 251..259 stay reserved. The rule runs
+// code of the rule itself; the host's refusal carries no code — it
+// arrives as Wake::Refused with the localized toast. 251..259 stay
+// reserved. The rule runs
 // on the main-frame document request (WebResourceRequest), where the
 // main-frame fact exists in 0.9.0 — NavigationRequest exposes only the
 // url and can fire for inner frames.

@@ -8,14 +8,18 @@ use crate::{
     store::Link,
 };
 use servo::{
-    JSValue, LoadStatus, NavigationRequest, PermissionRequest, RenderingContext,
-    Servo, TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
+    JSValue, LoadStatus, NavigationRequest, PermissionRequest, RenderingContext, Servo,
+    TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
 };
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
     time::Instant,
 };
+
+// Servo reports link hovers as status text. This value starts with U+0001,
+// which a page cannot put in a URL, and only the engine patch sends it.
+const TLS_FAILURE: &str = "\u{1}walden-certificate-failure";
 use url::Url;
 use winit::{
     dpi::{LogicalSize, PhysicalPosition},
@@ -42,7 +46,7 @@ struct Delegate {
     frames: Cell<u64>,
     frame_generation: Cell<u64>,
     generation: Cell<u64>,
-    permission: RefCell<Option<(u32, String, PermissionRequest)>>,
+    tls_failed: Cell<bool>,
     cover: Cell<bool>,
     load_generation: Cell<u64>,
     trip: RefCell<Option<TraversalId>>,
@@ -66,6 +70,7 @@ impl Delegate {
         // Invalidate JS callbacks synchronously, before Servo sends Started.
         self.generation.set(document::token());
         self.load_generation.set(0);
+        self.tls_failed.set(false);
         if self.notices.get().is_some_and(|n| n.crashed == 0) {
             self.notices.set(None);
         }
@@ -94,6 +99,7 @@ impl WebViewDelegate for Delegate {
         let started = matches!(status, LoadStatus::Started);
         if started {
             self.generation.set(document::token());
+            self.tls_failed.set(false);
         }
         if !matches!(status, LoadStatus::Complete) {
             self.load_generation.set(self.generation.get());
@@ -111,6 +117,12 @@ impl WebViewDelegate for Delegate {
     fn notify_crashed(&self, _: WebView, _: String, _: Option<String>) {
         self.generation.set(document::token());
         self.notice(|n| n.crashed = 1);
+    }
+    fn notify_status_text_changed(&self, _: WebView, status: Option<String>) {
+        if status.as_deref() == Some(TLS_FAILURE) {
+            self.tls_failed.set(true);
+            self.notice(|n| n.status = 1);
+        }
     }
     fn request_permission(&self, _: WebView, request: PermissionRequest) {
         // Servo 0.9.0 does not name the requesting document. Deny.
@@ -131,7 +143,8 @@ impl WebViewDelegate for Delegate {
         // reloads where Servo may omit the Started notification altogether.
         if page_security::cert_block(load.request().url.as_url().as_str()) {
             let url = load.request().url.as_url().clone();
-            load.intercept(servo::WebResourceResponse::new(url)).cancel();
+            load.intercept(servo::WebResourceResponse::new(url))
+                .cancel();
             return;
         }
         if load.request().is_for_main_frame {
@@ -203,7 +216,7 @@ impl Page {
             frames: Cell::new(0),
             frame_generation: Cell::new(0),
             generation: Cell::new(document::token()),
-            permission: RefCell::new(None),
+            tls_failed: Cell::new(false),
             cover: Cell::new(false),
             load_generation: Cell::new(0),
             trip: RefCell::new(None),
@@ -243,18 +256,13 @@ impl Page {
     pub fn set_cover(&self, cover: bool) {
         self.delegate.cover.set(cover);
     }
-    pub fn take_permission(&self) -> Option<(u32, String, PermissionRequest)> {
-        self.delegate.permission.borrow_mut().take()
-    }
-    pub fn deny_permission(&self) {
-        if let Some((_, _, request)) = self.take_permission() {
-            request.deny();
-        }
-    }
     pub fn cert_seen(&self, latched: bool) -> bool {
-        let title = self.view.page_title().unwrap_or_default();
         let url = self.view.url();
-        page_security::cert_seen(&title, url.as_ref().map_or("", |url| url.as_str()), latched)
+        page_security::cert_seen(
+            self.delegate.tls_failed.get(),
+            url.as_ref().map_or("", |url| url.as_str()),
+            latched,
+        )
     }
     pub fn load_generation(&self) -> u64 {
         self.delegate.load_generation.get()
@@ -333,14 +341,12 @@ impl Page {
         self.ready = false;
         self.resume = resume;
         self.delegate.requested();
-        self.deny_permission();
         self.view.load(url);
     }
     pub fn history(&mut self, back: bool) -> TraversalId {
         // Invalidate pending borrows before the first asynchronous notice.
         // Fragment history need not trigger another load notification.
         self.delegate.requested();
-        self.deny_permission();
         if back {
             self.view.go_back(1)
         } else {
@@ -350,7 +356,6 @@ impl Page {
     pub fn reload(&mut self) {
         self.ready = false;
         self.delegate.requested();
-        self.deny_permission();
         self.view.reload();
     }
     pub fn surface(&self) -> Surface {

@@ -59,11 +59,7 @@ test "invalid certificates interrupt, keep the origin and never offer a bypass" 
     assert plain.action == 0
 }
 
-test "certificate error titles and allowcert posts are recognized" {
-    assert cert_title(std.bytes.of_str("Certificate error")) == 1
-    assert cert_title(std.bytes.of_str("Erro de certificado")) == 1
-    assert cert_title(std.bytes.of_str("Example Domain")) == 0
-    assert cert_title(std.bytes.of_str("How to fix a certificate error")) == 0
+test "certificate failures follow the TLS flag, not a page title" {
     assert cert_latch(1, 0) == 1 && cert_latch(1, 1) == 0 && cert_latch(0, 0) == 0
     // A espera começa ao deixar a página interrompida e só acaba na mesma geração.
     assert cert_wait(0, 1, 1, 0) == 1 && cert_wait(1, 1, 0, 0) == 1
@@ -82,13 +78,16 @@ test "certificate error titles and allowcert posts are recognized" {
     assert permission_requester(0).action == PERM_DENY && permission_requester(1).action == PERM_ASK
     assert cert_page_ready(1, 1) == 0 && cert_page_ready(1, 0) == 1
     assert cert_restore_ready(0, 1, 1) == 1 && cert_restore_ready(0, 1, 0) == 0
-    // Depois que o destino terminou, o título atual decide, mesmo se chegou depois.
-    assert cert_seen(std.bytes.of_str("Example Domain"), std.bytes.of_str("https://exemplo.test/"), cert_latch(1, 1)) == 0
-    assert cert_seen(std.bytes.of_str("Example Domain"), std.bytes.of_str("https://exemplo.test/"), cert_latch(1, 0)) == 1
-    assert cert_seen(std.bytes.of_str(""), std.bytes.of_str("https://exemplo.test/"), 0) == 0
-    assert cert_seen(std.bytes.of_str(""), std.bytes.of_str("https://exemplo.test/"), 1) == 1
+    // Depois que o destino terminou, o sinal de TLS decide. O título da página não.
+    assert cert_seen(0, std.bytes.of_str("https://exemplo.test/"), cert_latch(1, 1)) == 0
+    assert cert_seen(0, std.bytes.of_str("https://exemplo.test/"), cert_latch(1, 0)) == 1
+    assert cert_seen(0, std.bytes.of_str("https://exemplo.test/"), 0) == 0
+    assert cert_seen(1, std.bytes.of_str("https://exemplo.test/"), 0) == 1
+    assert cert_seen(0, std.bytes.of_str("https://exemplo.test/"), 1) == 1
     assert cert_block(std.bytes.of_str("chrome:allowcert")) == 1
+    assert cert_block(std.bytes.of_str("chrome://allowcert")) == 1
     assert cert_block(std.bytes.of_str("https://exemplo.test/")) == 0
+    assert cert_block(std.bytes.of_str("https://exemplo.test/busca?q=chrome:allowcert")) == 0
 }
 
 test "a stale, background or interrupted page cannot receive a permission prompt" {
@@ -97,10 +96,11 @@ test "a stale, background or interrupted page cannot receive a permission prompt
     assert permission_gate(1, 0, 0) == 1
     assert permission_gate(1, 1, 1) == 1
     assert page_cover(1, 0) == 1 && page_cover(0, 1) == 1 && page_cover(0, 0) == 0
-    assert cert_seen(std.bytes.of_str("Certificate error"), std.bytes.of_str("https://exemplo.test/"), 0) == 1
-    assert cert_seen(std.bytes.of_str("Example Domain"), std.bytes.of_str("chrome:allowcert"), 0) == 1
-    assert cert_seen(std.bytes.of_str("Example Domain"), std.bytes.of_str("https://exemplo.test/"), 1) == 1
-    assert cert_seen(std.bytes.of_str("Example Domain"), std.bytes.of_str("https://exemplo.test/"), 0) == 0
+    assert cert_seen(1, std.bytes.of_str("https://exemplo.test/"), 0) == 1
+    assert cert_seen(0, std.bytes.of_str("chrome:allowcert"), 0) == 1
+    assert cert_seen(0, std.bytes.of_str("https://exemplo.test/busca?q=chrome:allowcert"), 0) == 0
+    assert cert_seen(0, std.bytes.of_str("https://exemplo.test/"), 1) == 1
+    assert cert_seen(0, std.bytes.of_str("https://exemplo.test/"), 0) == 0
     assert permission_remember(PERM_ALLOW) == 1 && permission_remember(PERM_DENY) == 1
     assert permission_remember(PERM_ASK) == 0
 }

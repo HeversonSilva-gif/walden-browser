@@ -178,29 +178,21 @@ pub fn tls_decide(https: u32, cert_ok: u32, ignore_errors: u32) -> PageDecision 
     PageDecision { action: 0, keep_origin: 1, hide_page: 0, bypass: 0 }
 }
 
-priv fn title_eq(title: [u8], needle: str) -> bool {
-    if title.len() != needle.len() { return false }
-    for i in 0..title.len() {
-        let c = title[i]
-        let want = needle.byte(i)
-        let folded = if c >= 65 && c <= 90 { c + 32 } else { c }
-        let expect = if want >= 65 && want <= 90 { want + 32 } else { want }
-        if folded != expect { return false }
+// The internal allowcert request is the whole URL, not a query value.
+// chrome:allowcert and chrome://allowcert match, including a later ? # or /.
+priv fn cert_target(url: [u8], form: str) -> bool {
+    if url.len() < form.len() { return false }
+    for i in 0..form.len() {
+        if url[i] != form.byte(i) { return false }
     }
-    true
-}
-
-// Servo's bad-certificate document title is exact. A page that merely
-// mentions the phrase is not a TLS failure.
-@export("walden_cert_title_v1")
-pub fn cert_title(title: [u8]) -> u32 {
-    page_flag(title_eq(title, "certificate error") || title_eq(title, "erro de certificado"))
+    if url.len() == form.len() { return true }
+    let next = url[form.len()]
+    next == 63 || next == 35 || next == 47
 }
 
 @export("walden_cert_block_v1")
 pub fn cert_block(url: [u8]) -> u32 {
-    let text = std.bytes.to_str(url) ?? ""
-    page_flag(text.contains("chrome:allowcert") || text.contains("chrome://allowcert"))
+    page_flag(cert_target(url, "chrome:allowcert") || cert_target(url, "chrome://allowcert"))
 }
 
 // A covered page cannot be clicked through. Failed, asking and certificate
@@ -217,13 +209,14 @@ pub fn permission_gate(same_view: u32, active_tab: u32, blocked: u32) -> u32 {
     page_flag(same_view == 0 || active_tab == 0 || blocked != 0)
 }
 
+// A page can set its title. The TLS flag comes from the engine patch.
 @export("walden_cert_seen_v1")
-pub fn cert_seen(title: [u8], url: [u8], latched: u32) -> u32 {
-    page_flag(latched != 0 || cert_title(title) != 0 || cert_block(url) != 0)
+pub fn cert_seen(tls: u32, url: [u8], latched: u32) -> u32 {
+    page_flag(latched != 0 || tls != 0 || cert_block(url) != 0)
 }
 
 // Keep a certificate interrupt until the destination load has finished.
-// After that, every later notice judges the current title, including an empty title.
+// After that, every later notice judges the TLS flag, not the page title.
 @export("walden_cert_latch_v1")
 pub fn cert_latch(latched: u32, finished: u32) -> u32 {
     page_flag(latched != 0 && finished == 0)

@@ -107,6 +107,29 @@ PATCH = {
          "document.sync_page_visibility(cx);"),
         (ANCHOR, VISIBILITY + ANCHOR),
     ],
+    # The bad-certificate document title can be copied by any page. Report the
+    # TLS failure itself. The status string starts with U+0001, which a link
+    # hover cannot produce. The error document is not restored from the cache,
+    # so Back loads it again and repeats this signal.
+    "dom/servoparser/mod.rs": [
+        (
+            "use embedder_traits::resources::{self, Resource};",
+            "use embedder_traits::{resources::{self, Resource}, EmbedderMsg};",
+        ),
+        (
+            """                NetworkError::SslValidation(reason, bytes) => {
+                    let bytes_resource = resources::read_bytes(Resource::BadCertHTML);""",
+            """                NetworkError::SslValidation(reason, bytes) => {
+                    if window.is_top_level() {
+                        document.make_document_unsalvageable();
+                        document.send_to_embedder(EmbedderMsg::Status(
+                            window.webview_id(),
+                            Some("\u0001walden-certificate-failure".to_owned()),
+                        ));
+                    }
+                    let bytes_resource = resources::read_bytes(Resource::BadCertHTML);""",
+        ),
+    ],
     "event_loop/script_thread.rs": [
         ("self.handle_set_throttled_msg(pipeline_id, throttled)",
          "self.handle_set_throttled_msg(cx, pipeline_id, throttled)"),

@@ -77,8 +77,6 @@ pub struct Browser {
     tile_history: [Option<tiles::Last>; 3],
     surfaces: Vec<model::Surface>,
     pending_frames: Vec<model::PendingFrame>,
-    grants: Vec<(String, u32, bool)>,
-    pending_permission: Option<(Id, u32, String, servo::PermissionRequest)>,
 }
 
 impl Browser {
@@ -135,8 +133,6 @@ impl Browser {
             tile_history: Default::default(),
             surfaces: Vec::new(),
             pending_frames: Vec::new(),
-            grants: Vec::new(),
-            pending_permission: None,
         };
         if app.test.is_none() {
             app.shell.window.set_visible(true);
@@ -235,7 +231,8 @@ impl Browser {
         self.surfaces.clear();
         for (id, page) in &self.views {
             let info = self.ui.pages.get(id);
-            let cover = info.is_some_and(|info| page_security::cover(info.failed || info.cert, info.asking));
+            let cover =
+                info.is_some_and(|info| page_security::cover(info.failed || info.cert, false));
             page.set_cover(cover);
         }
         self.surfaces.extend(self.views.values().map(Page::surface));
@@ -352,7 +349,6 @@ impl Browser {
         let Some((link, url)) = request else {
             return;
         };
-        self.forget_permission(Some(id));
         self.revoke(id, false);
         self.ui.editor = Default::default();
         self.ui.home_query.clear();
@@ -493,24 +489,43 @@ impl Browser {
                 info.background = Some(Instant::now());
             }
         }
-        let complete = matches!(page.view.load_status(), LoadStatus::Complete);
+        let settled = matches!(
+            page.view.load_status(),
+            LoadStatus::Complete | LoadStatus::Stopped
+        );
         if info.cert_wait || info.cert && signal.revoke != 0 {
             let current = page.generation();
-            info.cert_load |= page_security::cert_loaded(complete, page.load_generation(), current, info.cert_from_gen);
-            info.cert_restored |= page_security::cert_restored(info.cert_load, page.trip_done(), current, info.cert_from_gen);
-            info.cert_nav = page_security::cert_adopt(info.cert_nav, current, info.cert_load || info.cert_restored);
+            info.cert_load |= page_security::cert_loaded(
+                settled,
+                page.load_generation(),
+                current,
+                info.cert_from_gen,
+            );
+            info.cert_restored |= page_security::cert_restored(
+                info.cert_load,
+                page.trip_done(),
+                current,
+                info.cert_from_gen,
+            );
+            info.cert_nav = page_security::cert_adopt(
+                info.cert_nav,
+                current,
+                info.cert_load || info.cert_restored,
+            );
         }
         let arrived = page_security::cert_finished(
             info.cert_nav,
             page.generation(),
-            complete,
+            settled,
             info.cert_load,
             info.cert_restored,
         );
-        info.cert_wait = page_security::cert_wait(info.cert_wait, info.cert, signal.revoke != 0, arrived);
+        info.cert_wait =
+            page_security::cert_wait(info.cert_wait, info.cert, signal.revoke != 0, arrived);
         let https = page.view.url().is_some_and(|url| url.scheme() == "https");
         let finished = !info.cert_wait;
         let cert = page.cert_seen(page_security::cert_latch(info.cert, finished));
+        let mut revealed = false;
         if !cert && info.cert {
             info.cert = false;
             info.failed = false;
@@ -518,13 +533,19 @@ impl Browser {
             info.cert_load = false;
             info.cert_restored = false;
             info.cert_nav = 0;
+            info.cert_from_gen = 0;
             page.clear_trip();
-            page.ready = page_security::cert_restore_ready(page.ready, true, complete);
-            if page.ready { page.ready_generation = page.generation(); }
+            page.ready = page_security::cert_restore_ready(page.ready, true, settled);
+            if page.ready {
+                page.ready_generation = page.generation();
+            }
+            revealed = true;
         }
         let tls = page_security::tls(https || cert, !cert, false);
         if tls.action != 0 {
-            if tls.keep_origin != 0 && let Some(url) = page.view.url().filter(model::web_url) {
+            if tls.keep_origin != 0
+                && let Some(url) = page.view.url().filter(model::web_url)
+            {
                 info.url = url.into();
             }
             info.failed = true;
@@ -534,14 +555,9 @@ impl Browser {
             }
             info.loading = false;
             page.ready = page_security::cert_page_ready(page.ready, true);
-            info.asking = false;
-            info.permission_origin.clear();
-            info.permission_feature = 0;
-            page.deny_permission();
+            drop((page, info));
             self.pending.layout = true;
             self.pending.redraw = true;
-            drop((page, info));
-            self.forget_permission(Some(id));
             self.return_pip(id);
             return;
         }
@@ -587,6 +603,10 @@ impl Browser {
                 ));
             }
         }
+        drop((page, info));
+        if revealed {
+            self.pending.layout = true;
+        }
         self.pending.redraw = true;
     }
 
@@ -603,76 +623,7 @@ impl Browser {
         self.pending.spin = true;
     }
 
-    fn forget_permission(&mut self, id: Option<Id>) {
-        if let Some((owner, _, _, request)) = self.pending_permission.take_if(|(owner, _, _, _)| {
-            id.is_none_or(|want| *owner == want)
-        }) {
-            request.deny();
-            if let Some(info) = self.ui.pages.get_mut(&owner) {
-                info.asking = false;
-                info.permission_origin.clear();
-                info.permission_feature = 0;
-            }
-        }
-        match id {
-            Some(id) => {
-                if let Some(page) = self.views.get(&id) {
-                    page.deny_permission();
-                }
-            }
-            None => self.views.values().for_each(Page::deny_permission),
-        }
-    }
-
-    fn permission(&mut self, id: Id, instance: u64) {
-        let Some(page) = self.views.get(&id) else { return };
-        let Some((feature, origin, request)) = page.take_permission() else { return };
-        let blocked = self.ui.pages.get(&id).is_some_and(|info| info.failed || info.cert);
-        if page_security::gate(page.instance() == instance, self.ui.model.active() == id, blocked) {
-            request.deny();
-            return;
-        }
-        match page_security::permission(&origin, feature, &self.grants).action {
-            page_security::ALLOW => request.allow(),
-            page_security::ASK => {
-                if self.pending_permission.is_some() {
-                    request.deny();
-                    return;
-                }
-                self.return_pip(id);
-                if let Some(info) = self.ui.pages.get_mut(&id) {
-                    info.asking = true;
-                    info.permission_origin = origin.clone();
-                    info.permission_feature = feature;
-                }
-                self.pending_permission = Some((id, feature, origin, request));
-                self.pending.layout = true;
-                self.pending.redraw = true;
-            }
-            _ => request.deny(),
-        }
-    }
-
-    fn answer_permission(&mut self, allow: bool) {
-        let Some((id, feature, origin, request)) = self.pending_permission.take() else { return };
-        let decision = page_security::answer(&origin, feature, allow);
-        let granted = decision.action == page_security::ALLOW;
-        if granted { request.allow() } else { request.deny() }
-        if page_security::remember(decision.action) {
-            self.grants.retain(|(stored, kind, _)| stored != &origin || *kind != feature);
-            self.grants.push((origin, feature, granted));
-        }
-        if let Some(info) = self.ui.pages.get_mut(&id) {
-            info.asking = false;
-            info.permission_origin.clear();
-            info.permission_feature = 0;
-        }
-        self.pending.layout = true;
-        self.pending.redraw = true;
-    }
-
     fn revoke(&mut self, id: Id, crashed: bool) {
-        self.forget_permission(Some(id));
         let effects = self.ui.model.dispatch(
             Action(op::REVOKE, id),
             domain::ActionFacts {
@@ -794,7 +745,6 @@ impl Browser {
             );
         }
         if effects.switched != 0 {
-            self.forget_permission(None);
             self.ui.pages.entry(id).or_default();
         }
         if effects.capture_note != 0 && !self.ui.keep_note() {
@@ -826,9 +776,6 @@ impl Browser {
             Command::Control(code @ 160..=166, answer) => {
                 self.ui.journal_action(code, answer);
                 self.pending.redraw = true;
-            }
-            Command::Control(code @ 170..=171, _) => {
-                self.answer_permission(code == 170);
             }
             Command::Control(code @ 140..=143, space) => return self.arrange_players(code, space),
             Command::Inspect(kind, id, ticket) => self.gesture(events, kind, id, ticket),

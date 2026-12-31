@@ -48,7 +48,6 @@ pub struct VisualInput {
     favorite: u32 = 0
     has_blocks: u32 = 0
     local_video: u32 = 0
-    asking: u32 = 0
     cert: u32 = 0
     editor: Editor = Editor {}
     count: u64 = 0
@@ -56,7 +55,6 @@ pub struct VisualInput {
     wheel: f32 = 0.0
     pointer_x: f32 = 0.0
     pointer_y: f32 = 0.0
-    permission_feature: u32 = 0
 }
 
 @repr(C)
@@ -66,7 +64,7 @@ pub struct VisualPlan {
     panel: VisualPanel
     toolbar: VisualToolbar = VisualToolbar {}
     rail: VisualRail
-    // 0 native web surface, 1 new tab, 2 return to PiP source, 3 retry, 4 permission.
+    // 0 native web surface, 1 new tab, 2 return to PiP source, 3 retry.
     surface: u32
     masked: u32
     // Pending focus request: none, address, home, draft, library search.
@@ -177,20 +175,17 @@ priv fn visual_plan(session: Session, input: VisualInput) -> VisualPlan {
         plan.home = visual_home(content, bar > 0.0)
         let w = content.w - 28.0
         plan.toast = visual_rect(content.x + 14.0, content.y + content.h - 94.0, if w < 552.0 { w } else { 552.0 }, 38.0)
-    } else if input.asking != 0 {
-        plan.surface = 4
-        plan.primary = visual_rect(cx - 150.0, cy + 28.0, 140.0, 36.0)
-        plan.card = visual_rect(cx + 10.0, cy + 28.0, 140.0, 36.0)
     } else if input.cert != 0 {
         plan.surface = 3
-        plan.primary = visual_rect(cx - 90.0, cy + 4.0, 180.0, 36.0)
+        // The address sits above this button. cy + 4 drew the address behind it.
+        plan.primary = visual_rect(cx - 90.0, cy + 36.0, 180.0, 36.0)
     } else if input.floating != 0 {
         plan.surface = 2
         plan.card = visual_rect(cx - 123.0, cy - 55.0, 246.0, 110.0)
         plan.primary = visual_rect(plan.card.x + 14.0, plan.card.y + 71.0, 218.0, 30.0)
     } else if input.failed != 0 {
         plan.surface = 3
-        plan.primary = visual_rect(cx - 90.0, cy + 4.0, 180.0, 36.0)
+        plan.primary = visual_rect(cx - 90.0, cy + 36.0, 180.0, 36.0)
     }
     plan
 }

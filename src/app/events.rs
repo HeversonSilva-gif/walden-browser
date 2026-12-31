@@ -281,10 +281,6 @@ impl Browser {
                 self.changed(id, instance);
                 return;
             }
-            Wake::Permission(id, instance) => {
-                self.permission(id, instance);
-                return;
-            }
             Wake::Context(id, generation, ticket, p, ix) => {
                 let Some(elapsed_ns) = self
                     .views

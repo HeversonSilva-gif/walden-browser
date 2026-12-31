@@ -7,9 +7,13 @@ import ctypes
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+if sys.platform == "win32":
+    import _ctypes
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE = ROOT / "core"
@@ -83,8 +87,6 @@ class Core:
             ctypes.c_uint32,
             ctypes.c_uint32,
         ]
-        self.lib.walden_cert_title_v1.restype = ctypes.c_uint32
-        self.lib.walden_cert_title_v1.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
         self.lib.walden_cert_block_v1.restype = ctypes.c_uint32
         self.lib.walden_cert_block_v1.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
         self.lib.walden_page_cover_v1.restype = ctypes.c_uint32
@@ -97,8 +99,7 @@ class Core:
         ]
         self.lib.walden_cert_seen_v1.restype = ctypes.c_uint32
         self.lib.walden_cert_seen_v1.argtypes = [
-            ctypes.c_char_p,
-            ctypes.c_size_t,
+            ctypes.c_uint32,
             ctypes.c_char_p,
             ctypes.c_size_t,
             ctypes.c_uint32,
@@ -196,6 +197,11 @@ class PageSecurityTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        # Windows keeps the DLL mapped until the handle is released.
+        if sys.platform == "win32":
+            _ctypes.FreeLibrary(cls.core.lib._handle)
+            cls.core.lib._handle = 0
+        cls.core = None
         cls.tmpdir.cleanup()
 
     def test_blood_suite_covers_permission_and_tls_rules(self):
@@ -235,12 +241,10 @@ class PageSecurityTests(unittest.TestCase):
         ignored = self.core.tls(True, True, True)
         self.assertEqual((ignored.action, ignored.bypass), (1, 0))
         self.assertEqual(self.core.tls(True, True, False).action, 0)
-        title = b"Certificate error"
-        self.assertEqual(self.core.lib.walden_cert_title_v1(title, len(title)), 1)
-        ordinary = b"How to fix a certificate error"
-        self.assertEqual(self.core.lib.walden_cert_title_v1(ordinary, len(ordinary)), 0)
         block = b"chrome:allowcert"
         self.assertEqual(self.core.lib.walden_cert_block_v1(block, len(block)), 1)
+        query = b"https://exemplo.test/busca?q=chrome:allowcert"
+        self.assertEqual(self.core.lib.walden_cert_block_v1(query, len(query)), 0)
         self.assertEqual(self.core.lib.walden_cert_wait_v1(1, 1, 0, 0), 1)
         self.assertEqual(self.core.lib.walden_cert_wait_v1(1, 1, 0, 1), 0)
         self.assertEqual(self.core.lib.walden_cert_finished_v1(4, 4, 1, 0, 0), 0)
@@ -258,13 +262,14 @@ class PageSecurityTests(unittest.TestCase):
         self.assertEqual(unknown.action, 0)
         self.assertEqual(self.core.lib.walden_page_cover_v1(1, 0), 1)
         self.assertEqual(self.core.lib.walden_permission_gate_v1(1, 0, 0), 1)
-        seen_title = b"Example Domain"
         seen_url = b"https://exemplo.test/"
         self.assertEqual(
-            self.core.lib.walden_cert_seen_v1(
-                seen_title, len(seen_title), seen_url, len(seen_url), 0
-            ),
+            self.core.lib.walden_cert_seen_v1(0, seen_url, len(seen_url), 0),
             0,
+        )
+        self.assertEqual(
+            self.core.lib.walden_cert_seen_v1(1, seen_url, len(seen_url), 0),
+            1,
         )
         self.assertIn("walden_permission_v1", self.header)
         self.assertIn("walden_tls_v1", self.header)
@@ -280,15 +285,13 @@ class PageSecurityTests(unittest.TestCase):
         self.assertNotIn("view.url().as_ref().and_then(page_security::origin_of)", page)
         self.assertNotIn("Wake::Permission", page)
         self.assertIn("ignore_certificate_errors: false", app)
-        self.assertIn("page_security::permission", app)
         self.assertIn("page_security::tls", app)
-        self.assertIn("page_security::gate", app)
-        self.assertIn("answer_permission", app)
-        self.assertIn("permission_origin", ui)
-        self.assertIn("permission_feature", ui)
+        self.assertNotIn("answer_permission", app)
+        self.assertNotIn("permission_origin", ui)
+        self.assertNotIn("permission_feature", ui)
         scene = (ROOT / "core/visual_scene.blood").read_text(encoding="utf-8")
-        self.assertIn("Este site pede a câmera", scene)
-        self.assertIn("pending_permission.is_some()", app)
+        self.assertNotIn("Este site pede a câmera", scene)
+        self.assertNotIn("pending_permission", app)
         self.assertIn("walden_permission_requester_v1", adapter)
         self.assertIn("cert_latch", app)
         self.assertIn("pip_hidden || self.delegate.cover.get()", page)
@@ -300,12 +303,18 @@ class PageSecurityTests(unittest.TestCase):
         self.assertNotIn("icon_changed", app)
         self.assertNotIn("load_began", page)
         self.assertIn("notify_traversal_complete", page)
-        self.assertIn("LoadStatus::Complete", app)
+        self.assertIn("notify_status_text_changed", page)
+        self.assertIn("walden-certificate-failure", page)
+        self.assertNotIn("page_title", page[page.find("fn cert_seen"):page.find("fn load_generation")])
+        self.assertIn("LoadStatus::Stopped", app)
         self.assertIn("cert_page_ready", app)
         self.assertIn("cert_restore_ready", app)
         self.assertIn("cert_latch(info.cert, finished)", app)
+        self.assertIn("info.cert_from_gen = 0", app)
+        self.assertIn("self.pending.layout = true", app)
         leaving = (ROOT / "src/app/leaving.rs").read_text(encoding="utf-8")
         self.assertIn("page_security::cert_wait", leaving)
+        self.assertIn("item.interrupted", leaving)
         self.assertIn("walden_cert_wait_v1", adapter)
         self.assertIn("walden_cert_page_ready_v1", adapter)
         self.assertIn("walden_cert_restore_ready_v1", adapter)
@@ -314,19 +323,23 @@ class PageSecurityTests(unittest.TestCase):
         self.assertIn("walden_cert_restored_v1", adapter)
         self.assertIn("walden_cert_adopt_v1", adapter)
         self.assertNotIn("walden_cert_published_v1", adapter)
+        self.assertNotIn("walden_cert_title_v1", adapter)
         self.assertNotIn("info.cert_from =", leaving)
         self.assertNotIn("info.cert_title", leaving)
         self.assertIn("cert_from_gen", app)
         visual = (ROOT / "core/visual.blood").read_text(encoding="utf-8")
-        self.assertIn("else if input.asking != 0", visual)
-        self.assertLess(visual.find("else if input.asking != 0"), visual.find("else if input.floating != 0"))
-        self.assertIn("asking: page.asking", ui)
+        self.assertNotIn("input.asking", visual)
         self.assertIn("cert: page.cert", ui)
-        self.assertIn("6 => self.pages[&self.model.active()].permission_origin", chrome)
-        self.assertIn("170 | 171", chrome)
+        self.assertNotIn("permission_origin", chrome)
+        self.assertNotIn("170 | 171", chrome)
         self.assertIn("walden_permission_v1", adapter)
         self.assertIn("walden_tls_v1", adapter)
-        self.assertIn("page_security::remember", app)
+        security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
+        self.assertIn("Pedidos de permissão de páginas são negados nesta versão", security)
+        self.assertNotIn("pedem consentimento explícito", security)
+        motor = (ROOT / "scripts/motor.py").read_text(encoding="utf-8")
+        self.assertIn("walden-certificate-failure", motor)
+        self.assertIn("SslValidation", motor)
 
 
 if __name__ == "__main__":

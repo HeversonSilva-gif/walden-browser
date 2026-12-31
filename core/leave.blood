@@ -24,6 +24,7 @@ pub struct LeavePage {
     back: u32 = 0
     forward: u32 = 0
     pinned: u32 = 0
+    interrupted: u32 = 0
 }
 
 @repr(C)
@@ -110,16 +111,21 @@ priv fn leave_matches(pending: Leave, state: Session, pages: [LeavePage], curren
         let page = current[i]
         if page.id != pages[i].id || page.generation != pages[i].generation ||
             page.floating != pages[i].floating || page.pinned != pages[i].pinned ||
-            page.ready != pages[i].ready { return false }
+            page.ready != pages[i].ready || page.interrupted != pages[i].interrupted { return false }
         if !leave_all(pending.verb) && !leave_allowed(state, page, pending.verb) { return false }
     }
     true
 }
 
+// A certificate interrupt hid the document. There is no edit, media or frame to inspect.
+priv fn leave_inspectable(page: LeavePage) -> bool {
+    page.generation != 0 && page.interrupted == 0
+}
+
 priv fn continue_leave(mut state: Session, mut pending: Leave, pages: [LeavePage], ask: InspectEvent) -> InspectStep {
     while pending.cursor < pages.len() {
         let page = pages[pending.cursor]
-        if page.generation != 0 {
+        if leave_inspectable(page) {
             if page.ready != 0 && ask.now_ns < pending.limit && ask.next != 0 {
                 pending.ticket = ask.next
                 pending.until_ns = std.num.min(pending.limit, limit_ns(ask.now_ns, PROBE_NS))

@@ -408,23 +408,6 @@ priv fn VisualPen.primary(mut pen: VisualPen, r: VisualRect, title: str, action:
     pen.nodes.push(VisualNode { kind: 17, bounds: r, key, label, route: action })
 }
 
-priv fn permission_heading(feature: u32) -> str {
-    if feature == 1 { return "Este site pede a localização" }
-    if feature == 2 { return "Este site pede notificações" }
-    if feature == 3 { return "Este site pede envio em segundo plano" }
-    if feature == 4 { return "Este site pede MIDI" }
-    if feature == 5 { return "Este site pede a câmera" }
-    if feature == 6 { return "Este site pede o microfone" }
-    if feature == 7 { return "Este site pede o alto-falante" }
-    if feature == 8 { return "Este site pede informações do dispositivo" }
-    if feature == 9 { return "Este site pede sincronização em segundo plano" }
-    if feature == 10 { return "Este site pede Bluetooth" }
-    if feature == 11 { return "Este site pede armazenamento persistente" }
-    if feature == 12 { return "Este site pede para manter a tela ligada" }
-    if feature == 13 { return "Este site pede o controle" }
-    "Este site pede uma permissão"
-}
-
 priv fn visual_content_scene(mut pen: VisualPen, state: Session, input: VisualInput, frame: VisualPlan) {
     let c = VisualInk {}
     let r = frame.content
@@ -449,17 +432,10 @@ priv fn visual_content_scene(mut pen: VisualPen, state: Session, input: VisualIn
         let label = pen.span(if input.cert != 0 { "O certificado deste site não é válido" } else { "Não foi possível abrir a página" })
         pen.nodes.push(VisualNode { kind: 5, bounds: center, label, size: 19.0, ink: c.foreground })
         let origin = visual_rect(r.x + 24.0, center.y + 28.0, r.w - 48.0, 22.0)
-        pen.nodes.push(VisualNode { kind: 5, bounds: origin, source: 2, size: 14.0, ink: c.dim })
+        pen.nodes.push(VisualNode {
+            kind: 5, bounds: origin, source: if frame.masked == 0 { 2 } else { 0 }, size: 14.0, ink: c.dim
+        })
         pen.primary(frame.primary, "Tentar novamente", VisualRoute { code: LEAVE_RELOAD })
-    } else if frame.surface == 4 {
-        pen.nodes.push(VisualNode { kind: 8, bounds: r, radius: 14 })
-        let title = visual_point(r.x + r.w / 2.0, r.y + r.h / 2.0 - 36.0)
-        let heading = pen.span(permission_heading(input.permission_feature))
-        pen.nodes.push(VisualNode { kind: 5, bounds: title, label: heading, size: 19.0, ink: c.foreground })
-        let origin = visual_rect(r.x + 24.0, title.y + 28.0, r.w - 48.0, 22.0)
-        pen.nodes.push(VisualNode { kind: 5, bounds: origin, source: 6, size: 14.0, ink: c.dim })
-        pen.primary(frame.primary, "Permitir", VisualRoute { code: 170 })
-        pen.primary(frame.card, "Negar", VisualRoute { code: 171 })
     } else {
         pen.plate(r, 14, c.white, 0)
     }

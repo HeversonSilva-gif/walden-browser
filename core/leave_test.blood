@@ -134,6 +134,23 @@ test "presentation warning stays generic and Escape only cancels" {
     assert panel_route(LEAVE_PANEL, BoardRow { widget: 4, action: SCAN_APPLY }, 0).code == 0
 }
 
+test "an interrupted certificate page leaves without asking" {
+    for kind in [LEAVE_CLOSE, LEAVE_RELOAD, LEAVE_BACK] {
+        let state = Session { active: 3 }
+        let item = [LeavePage { id: 3, generation: 77, ready: 0, interrupted: 1, back: 1 }]
+        let hold = Leave {}
+        let request = InspectEvent { kind, id: 3, next: 17 }
+        let start = leave(mut state, mut hold, item, item, request)
+        assert start.probe == 0 && start.review == 0 && start.run == kind && hold.verb == 0
+    }
+    let state = Session { active: 3 }
+    let loading = [LeavePage { id: 3, generation: 77, ready: 0, back: 1 }]
+    let hold = Leave {}
+    let request = InspectEvent { kind: LEAVE_RELOAD, id: 3, next: 17 }
+    let blocked = leave(mut state, mut hold, loading, loading, request)
+    assert blocked.run == 0 && blocked.review == 1 && hold.unknown == 1
+}
+
 test "a rejected gesture releases native state and cannot skip the active document" {
     let state = Session { active: 2 }
     let pages = [LeavePage { id: 1 }]

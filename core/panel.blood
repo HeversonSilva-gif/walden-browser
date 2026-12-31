@@ -163,7 +163,11 @@ priv fn panel_control(panel: u32, row: BoardRow) -> VisualRoute {
 
 @export("walden_panel_route_v4")
 pub fn panel_input(state: Session, row: BoardRow, slot: u32, mut target: VisualTarget) -> VisualRoute {
-    let route = panel_route(state.panel, row, slot)
+    let mut route = panel_route(state.panel, row, slot)
+    // A clear carries the space whose panel it is: the host retires only
+    // the records the panel promises to. The rule above still demands a
+    // zero argument, so a cached control cannot inject one.
+    if route.code == HIST_CLEAR { route.arg = state.space }
     if route.code != REMOVE_NOTE && route.code != REMOVE_SESSION { return route }
     // Consume the pending target even if native storage later rejects the edit.
     // Neither a stale control nor a repeated close can reuse a confirmation.

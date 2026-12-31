@@ -21,6 +21,17 @@ pub(crate) struct Entry {
     pub at: u64,
 }
 
+impl Default for Entry {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            url: String::new(),
+            space: 0,
+            at: 0,
+        }
+    }
+}
+
 // Newest first, ordered by `at`. Missing fields fall back to the default
 // policy, which is what makes a future field addition a tested migration
 // instead of a broken archive.
@@ -29,6 +40,10 @@ pub(crate) struct Entry {
 pub(crate) struct Archive {
     pub days: u32,
     pub cap: u32,
+    // The chosen retention window, kept outside the on/off switch: turning
+    // the record off never forgets it, so turning it on revives the same
+    // window — and expiry keeps measuring while the record is off.
+    pub window: u32,
     pub entries: Vec<Entry>,
 }
 
@@ -37,6 +52,7 @@ impl Default for Archive {
         Self {
             days: 90,
             cap: 5000,
+            window: 90,
             entries: Vec::new(),
         }
     }
@@ -47,7 +63,15 @@ impl Archive {
     pub(crate) const MAX_CAP: u32 = 100_000;
 
     fn validate(&self) -> io::Result<()> {
-        if self.days > Self::MAX_DAYS || self.cap == 0 || self.cap > Self::MAX_CAP {
+        // The panel only offers 7, 30, 90 and 365 days; anything else says
+        // the file was not written by this contract. `days` carries the
+        // switch (0 is off) and, while on, it must be the chosen window.
+        if self.window != 7 && self.window != 30 && self.window != 90 && self.window != 365
+            || self.days > Self::MAX_DAYS
+            || self.days != 0 && self.days != self.window
+            || self.cap == 0
+            || self.cap > Self::MAX_CAP
+        {
             return Err(io::Error::other("política de histórico inválida"));
         }
         let mut last = u64::MAX;
@@ -66,15 +90,25 @@ impl Archive {
 
     // A host fact for the core: how many records are strictly older than
     // the window cutoff. The decision to purge stays in Blood.
-    fn stale(&self, now: u64) -> u32 {
-        if self.days == 0 {
-            return 0;
-        }
-        let cutoff = now.saturating_sub(u64::from(self.days) * 86_400);
+    pub(crate) fn stale(&self, now: u64) -> u32 {
+        // The window keeps measuring while recording is off: what is past
+        // its day expires anyway, at the next opening or policy change.
+        let days = if self.days == 0 { self.window } else { self.days };
+        let cutoff = now.saturating_sub(u64::from(days) * 86_400);
         let fresh = self
             .entries
             .partition_point(|entry| entry.at >= cutoff);
         (self.entries.len() - fresh).min(u32::MAX as usize) as u32
+    }
+
+    // Opening the browser and changing the option drop what the window
+    // already retires. Newest first, the stale records are the tail.
+    pub(crate) fn expire(&mut self, now: u64) -> u32 {
+        let stale = self.stale(now) as usize;
+        if stale > 0 {
+            self.entries.truncate(self.entries.len() - stale);
+        }
+        stale as u32
     }
 }
 
@@ -88,11 +122,25 @@ impl Storage {
     }
 
     pub(crate) fn read_historico(&self) -> io::Result<Option<Archive>> {
-        let copy: Option<Archive> = read_protected(&self.historico_path()?)?;
-        if let Some(data) = &copy {
+        let mut copy: Option<Archive> = read_protected(&self.historico_path()?)?;
+        if let Some(data) = &mut copy {
+            // An archive written before the window lived outside the
+            // on/off switch adopts its days as the chosen window.
+            if data.days != 0 {
+                data.window = data.days;
+            }
             data.validate()?;
         }
         Ok(copy)
+    }
+
+    // A clear retires the file itself: an unreadable archive must not keep
+    // every later write failing. A missing file is already gone.
+    pub(crate) fn remove_historico(&self) -> io::Result<()> {
+        match std::fs::remove_file(self.historico_path()?) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        }
     }
 
     pub(crate) fn write_historico(&self, data: &Archive) -> io::Result<()> {
@@ -216,19 +264,40 @@ mod tests {
                 entry("Ontem", "https://ontem.invalid/", 1, 8_000),
                 entry("Antigo", "https://antigo.invalid/", 1, 100),
             ],
-            days: 90,
-            cap: 5000,
+            ..Default::default()
         };
         // The boundary day itself survives: only strictly older records go.
         assert_eq!(archive.stale(9_000 + 90 * 86_400), 1);
         assert_eq!(archive.stale(0), 0);
+        // With the record off, the chosen window keeps measuring anyway:
+        // the next opening or option change retires what is past it.
         assert_eq!(
             Archive {
                 days: 0,
                 ..archive.clone()
             }
             .stale(u64::MAX),
-            0
+            3
         );
+    }
+
+    #[test]
+    fn expire_drops_only_what_the_window_already_retires() {
+        let mut archive = Archive {
+            entries: vec![
+                entry("Hoje", "https://hoje.invalid/", 1, 9_000),
+                entry("Antigo", "https://antigo.invalid/", 1, 100),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(archive.expire(9_000), 0);
+        assert_eq!(archive.entries.len(), 2);
+        assert_eq!(archive.expire(9_000 + 90 * 86_400), 1);
+        assert_eq!(archive.entries.len(), 1);
+        // Recording off does not freeze expiry: the chosen window keeps
+        // measuring, newest first, the stale records are the tail.
+        archive.days = 0;
+        assert_eq!(archive.expire(u64::MAX), 1);
+        assert!(archive.entries.is_empty());
     }
 }

@@ -170,3 +170,23 @@ Trocar de espaço descarta os jars de cookie do motor em memória. A decisão é
 7. Registre o resultado nesta seção, com data e versão do binário.
 
 Até essa execução, o resultado do descarte por troca de espaço segue **não confirmado**.
+
+## Exclusão de favorito pelo painel (em validação)
+
+O painel **Favoritos** permite excluir um favorito com confirmação. A decisão é da regra Blood `walden_library_v12` (`core/library.blood`): só o favorito do espaço ativo, existente na lista que o host contou, pode ser removido — favorito de outro espaço, inexistente ou código de edição desconhecido é recusado (falha fechada). O formato do perfil não muda.
+
+**O que foi verificado no sandbox (Linux):** 72 testes Python dos scripts, `python -B scripts/revisar.py --indice` sem alertas, `git diff --cached --check`. `blood check`/`blood test`, `cargo test` e `cargo fmt --check` não rodam neste sandbox (sem toolchain Windows; `.obvious/obvious.md`).
+
+**O que falta (execução em Windows x64):** `blood check` e `blood test` das regras estendidas (`walden_library_v12`, rota do painel 4 e `panel_list` com lista armada; casos novos em `core/library_test.blood`, `core/panel_test.blood`, `core/search_test.blood` e `core/visual_tests.blood`); `cargo test` dos testes novos (`panel_removal_requires_the_same_space_and_an_existing_bookmark` em `src/model/library.rs`, `a_panel_removed_bookmark_stays_removed_across_the_profile_roundtrip` em `src/store.rs`, `panel_bookmark_removal_removes_only_the_active_space_and_preserves_the_others` em `src/interaction_tests.rs`); `cargo fmt --check`.
+
+**Evidências de interface (procedimento em Windows, com dados fictícios; não executado no sandbox):**
+
+1. Com dois favoritos no espaço ativo e um em outro espaço, abra **Favoritos** no trilho lateral: a lista mostra só os favoritos do espaço ativo, cada linha com a ferramenta **Excluir favorito**.
+2. Clique em **Excluir favorito**: o botão **Confirmar exclusão** aparece sob a linha; um segundo clique na ferramenta cancela.
+3. Confirme: o favorito sai da lista e não volta ao fechar e reabrir o navegador; os favoritos dos demais espaços permanecem.
+4. Troque de espaço com uma confirmação armada: a confirmação não atravessa a troca.
+5. Repita com a barra compacta e expandida, janela estreita e escala de tela alterada; confira teclado, foco visível, contraste e acentos no novo botão.
+6. Regressão: a tecla `D` e o botão favorito da barra continuam alternando o favorito da página aberta.
+7. Registre o resultado nesta seção, com data e versão do binário.
+
+Até essa execução, o resultado da exclusão pelo painel segue **não confirmado**.

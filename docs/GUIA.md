@@ -31,6 +31,7 @@ O limite é de **25 janelas PiP** entre todos os espaços. O desempenho depende 
 | Reduzir o trabalho em segundo plano | Abra **⋯ → Recursos e abas** e suspenda uma página inativa. A aba será recarregada ao voltar. Salve formulários antes de suspender. |
 | Buscar uma referência | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>K</kbd> procura nas abas, notas e favoritos do espaço atual. |
 | Revisitar uma página | Abra **⋯ → Histórico** e clique no endereço visitado. |
+| Excluir um favorito | Abra **Favoritos** no trilho lateral e use **Excluir favorito** na linha do favorito; confirme na sequência. A exclusão vale só para o espaço atual. |
 | Localizar texto na página | <kbd>Ctrl</kbd> + <kbd>F</kbd> abre a busca local. Com o painel aberto, use <kbd>F3</kbd> para avançar e <kbd>Shift</kbd> + <kbd>F3</kbd> para voltar. |
 | Apresentar a tela | O modo apresentação oculta títulos, endereços já abertos e painéis pessoais. A página, os vídeos e o que você digitar continuam visíveis. |
 

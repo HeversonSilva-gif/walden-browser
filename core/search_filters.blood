@@ -44,6 +44,7 @@ pub struct SearchPlan {
     hosts: u8 = 0
     recent: u8 = 0
     history: u8 = 0
+    permissions: u8 = 0
     addresses: u8 = 0
     pages: u8 = 0
 }
@@ -106,6 +107,7 @@ priv fn catalog_plan(state: Session, query: [u8], mut clauses: [SearchClause]) -
         1 => SearchPlan { notes: 1, item_rows: 2, item_bytes: 48 },
         5 => SearchPlan { sessions: 1, recent: 1, item_bytes: 32 },
         11 => SearchPlan { history: 1, item_bytes: 48 },
+        14 => SearchPlan { permissions: 1, item_bytes: 48 },
         4 | 9 => {
             let search = parse_search(state.panel, query, mut clauses)
             search.item_limit = SEARCH_ITEMS

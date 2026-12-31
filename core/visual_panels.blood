@@ -22,6 +22,8 @@ priv fn panel_columns(panel: u32) -> VisualColumns {
     match panel {
         1 => VisualColumns { height: 26.0, reserve: 65.0, action: 25.0 },
         5 => VisualColumns { height: 38.0, reserve: 31.0, action: 30.0 },
+        // The permissions row keeps a side column for the revoke tool.
+        14 => VisualColumns { height: 36.0, reserve: 90.0, action: 90.0 },
         8 => VisualColumns { height: 35.0, reserve: 88.0, action: 85.0 },
         _ => VisualColumns {},
     }

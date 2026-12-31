@@ -491,6 +491,9 @@ impl Browser {
                     self.ui.save();
                 }
             }
+            Command::Control(code @ 180..=182, arg) => {
+                self.ui.history_action(code, arg);
+            }
             Command::Control(op::RESTART, _) => self.before_leaving(events, 98, id, None),
             Command::Control(kind @ 43..=48, index) => self.note_action(kind, index as usize),
             Command::Control(kind @ (op::READ | op::STOP | op::ASK), _) => {

@@ -463,6 +463,7 @@ impl Snapshot<'_> {
         tabs: impl Iterator<Item = (u32, &'a str, &'a str)>,
         profile: &Profile,
         recent: &[ffi::walden_ClosedTab],
+        history: &[crate::store::historico::Entry],
     ) -> Option<()> {
         let plan = self.cache.plan;
         let space = plan.space;
@@ -546,6 +547,21 @@ impl Snapshot<'_> {
                     pages: saved.pages.len().try_into().ok()?,
                     selected: saved.selected.try_into().unwrap_or(u32::MAX),
                     pinned: saved.pinned.try_into().unwrap_or(u32::MAX),
+                    ..Default::default()
+                })?;
+            }
+        }
+        if plan.history != 0 {
+            // History rows get their text from the host at paint time, like
+            // notes and saved sessions; Blood never needs the label bytes.
+            for (i, _) in history
+                .iter()
+                .enumerate()
+                .filter(|(_, visit)| visit.space == space)
+            {
+                self.item(Entry {
+                    kind: 12,
+                    index: i.try_into().ok()?,
                     ..Default::default()
                 })?;
             }
@@ -702,6 +718,7 @@ impl Cache {
         tabs: impl Iterator<Item = (u32, &'a str, &'a str)>,
         profile: &Profile,
         recent: &[ffi::walden_ClosedTab],
+        history: &[crate::store::historico::Entry],
     ) -> Option<Rc<Document>> {
         let query = if matches!(state.panel, 4 | 9) {
             query.trim()
@@ -716,7 +733,9 @@ impl Cache {
             items: 0,
             fields: 0,
         };
-        let overflow = snapshot.collect(tabs, profile, recent).is_none();
+        let overflow = snapshot
+            .collect(tabs, profile, recent, history)
+            .is_none();
         let changed = snapshot.finish(overflow);
         if !changed && let Some(document) = &cache.document {
             return Some(document.clone());
@@ -786,8 +805,9 @@ impl Cache {
         profile: &Profile,
         query: &str,
         tabs: impl Iterator<Item = (u32, &'a str, &'a str)>,
+        history: &[crate::store::historico::Entry],
     ) -> Option<Rc<Document>> {
-        self.catalog(&model.session, query, tabs, profile, &model.recent)
+        self.catalog(&model.session, query, tabs, profile, &model.recent, history)
     }
 }
 

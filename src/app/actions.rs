@@ -269,9 +269,10 @@ impl Browser {
                     self.note_action(49, 0)
                 }
             }
-            Command::Control(kind @ (op::REMOVE_NOTE | op::REMOVE_SESSION), index) => {
+            Command::Control(kind @ (op::REMOVE_NOTE | op::REMOVE_SESSION | op::REMOVE_FAVORITE), index) => {
                 let index = index as usize;
                 let note = kind == op::REMOVE_NOTE;
+                let favorite = kind == op::REMOVE_FAVORITE;
                 let mut facts = Facts {
                     kind,
                     index: index as u64,
@@ -280,6 +281,9 @@ impl Browser {
                 if note {
                     facts.owner = profile.notes.get(index).map_or(0, |n| n.space);
                     facts.editing = model.sheet().editing;
+                } else if favorite {
+                    facts.owner = profile.favorites.get(index).map_or(0, |f| f.space);
+                    facts.count = profile.favorites.len() as u64;
                 } else {
                     facts.owner = profile.sessions.get(index).map_or(0, |s| s.space);
                 }
@@ -288,6 +292,15 @@ impl Browser {
                 if note {
                     if self.commit(|p| &mut p.notes, Edit::Remove { indices }) {
                         self.note_action(50, index)
+                    }
+                } else if favorite {
+                    // A captura em voo daquele favorito não pode recriá-lo
+                    // depois que o painel o excluiu.
+                    if let Some(link) = profile.favorites.get(index) {
+                        self.pending_favorites.remove(&(link.space, link.url.clone()));
+                    }
+                    if self.commit(|p| &mut p.favorites, Edit::Remove { indices }) {
+                        self.ui.pending_delete = None;
                     }
                 } else if self.commit(|p| &mut p.sessions, Edit::Remove { indices }) {
                     self.ui.pending_delete = None;

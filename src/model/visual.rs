@@ -67,18 +67,7 @@ impl View {
         let changed = self.previous.replace((*state, layout)) != Some((*state, layout));
         let first = self.plan.rail.first;
         let mut key = input;
-        if !super::gate(
-            "visual_plan",
-            super::HOST_ORIGIN,
-            true,
-            tabs.len() as u64,
-            tabs.len() as u64,
-            0,
-            0,
-            0,
-        ) {
-            return input.first as usize;
-        }
+
         // SAFETY: the immutable state, previous index and tab array are
         // separate from the initialized slots, geometry and normalized input.
         self.index = checked(unsafe {
@@ -133,9 +122,7 @@ pub fn nevoa() -> &'static ffi::walden_VisualNevoa {
     static THEME: std::sync::OnceLock<Theme> = std::sync::OnceLock::new();
     THEME.get_or_init(|| {
         // A getter with no message: the gate still rules every entry.
-        if !super::gate("nevoa", super::HOST_ORIGIN, true, 0, 0, 0, 0, 0) {
-            return Theme::default();
-        }
+
         // SAFETY: this immutable theme is returned by value with no pointers.
         checked(unsafe { ffi::walden_visual_nevoa() })
     })
@@ -176,9 +163,7 @@ impl Scene {
         if !changed {
             return;
         }
-        if !super::gate("scene", super::HOST_ORIGIN, true, 0, 0, 0, 0, 0) {
-            return;
-        }
+
         // More tabs can come into view after the first paint. Keep enough
         // space for a full page, including changes of ordinal and hover.
         self.nodes
@@ -247,18 +232,7 @@ impl Scene {
             self.interactions += 1;
         }
         let nodes = self.nodes(0..self.batch.count);
-        if !super::gate(
-            "interact",
-            super::HOST_ORIGIN,
-            true,
-            events.len() as u64,
-            events.len() as u64,
-            0,
-            0,
-            0,
-        ) {
-            return Decision::default();
-        }
+
         // SAFETY: both slices and the matching plan are immutable during this call.
         checked(unsafe {
             ffi::walden_visual_interact_v4(

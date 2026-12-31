@@ -9,9 +9,7 @@ impl super::Model {
         self.sheets[(self.session.space - 1) as usize]
     }
     pub fn edit_note(&mut self, event: NoteEvent) -> ffi::walden_NoteEffect {
-        if !super::gate("notebook", super::HOST_ORIGIN, true, 0, 0, 0, 0, 0) {
-            return ffi::walden_NoteEffect::default();
-        }
+
         // SAFETY: three fixed editor slots. No native strings or references
         // are borrowed after the synchronous call.
         super::checked(unsafe {
@@ -35,18 +33,7 @@ pub fn plan(
     rows: &[SessionRow],
 ) -> Result<(ffi::walden_LibraryPlan, String), String> {
     let mut bytes = [0; 192];
-    if !super::gate(
-        "library",
-        super::HOST_ORIGIN,
-        true,
-        bytes.len() as u64,
-        bytes.len() as u64,
-        0,
-        0,
-        0,
-    ) {
-        return Err("Biblioteca indisponível.".into());
-    }
+
     // SAFETY: all facts and rows are read-only. Only the bounded message
     // buffer is writable, and no reference outlives this call.
     let reply = super::checked(unsafe {

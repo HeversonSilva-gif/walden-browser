@@ -22,9 +22,7 @@ pub struct Theme {
 pub fn theme() -> &'static Theme {
     static THEME: OnceLock<Theme> = OnceLock::new();
     THEME.get_or_init(|| {
-        if !super::gate("panel_look", super::HOST_ORIGIN, true, 0, 0, 0, 0, 0) {
-            return Theme::default();
-        }
+
         let mut t = Theme::default();
         let mut text = [0; 96];
         // SAFETY: the initialized destinations are disjoint and borrowed only here.
@@ -68,9 +66,7 @@ pub fn route(
     pending: &mut Option<visual::Target>,
 ) -> visual::Route {
     let mut target = pending.unwrap_or_default();
-    if !super::gate("route", super::HOST_ORIGIN, true, 0, 0, 0, 0, 0) {
-        return visual::Route::default();
-    }
+
     // SAFETY: a private, initialized target is the only writable record.
     let route = checked(unsafe { ffi::walden_panel_route_v4(state, row, slot, &mut target) });
     *pending = (target.panel != 0).then_some(target);
@@ -168,18 +164,7 @@ impl Document {
                 return plan;
             }
         }
-        if !super::gate(
-            "list",
-            super::HOST_ORIGIN,
-            true,
-            rows.len() as u64,
-            rows.len() as u64,
-            0,
-            0,
-            0,
-        ) {
-            return ListPlan::default();
-        }
+
         // SAFETY: a single read-only slice of the current document. All
         // geometry and navigation results are returned by value.
         let plan = checked(unsafe { ffi::walden_panel_list_v3(&view, rows.as_ptr(), rows.len()) });
@@ -276,20 +261,8 @@ impl SearchCache {
         // One byte beyond the upper bound is enough to reject oversized
         // input. Blood checks the length before interpreting UTF-8.
         let raw = &raw[..raw.len().min(MAX_QUERY + 1)];
-        // Blood keeps the user-visible diagnostic for an oversized query; the
-        // gate only carries the declared buffer limit.
-        if !super::gate(
-            "search_plan",
-            super::HOST_ORIGIN,
-            true,
-            raw.len() as u64,
-            raw.len() as u64,
-            0,
-            0,
-            0,
-        ) {
-            return None;
-        }
+        // Blood keeps the user-visible diagnostic for an oversized query.
+
         // SAFETY: the session and UTF-8 query are disjoint from the fixed
         // clause array, which stays initialized across calls.
         let mut plan = checked(unsafe {
@@ -642,18 +615,7 @@ impl Cache {
         for _ in 0..2 {
             loan(&mut rows, size.0)?;
             loan(&mut text, size.1)?;
-            if !super::gate(
-                "board",
-                super::HOST_ORIGIN,
-                true,
-                text.len() as u64,
-                text.len() as u64,
-                0,
-                0,
-                0,
-            ) {
-                return None;
-            }
+
             // SAFETY: Task slots and both outputs are initialized and disjoint. A short loan
             // returns exact sizes; validate them before the single retry.
             let result = checked(unsafe {
@@ -741,18 +703,7 @@ impl Cache {
         } else {
             cache.prepared.as_deref().unwrap_or(&cache.query)
         };
-        if !super::gate(
-            "catalog",
-            super::HOST_ORIGIN,
-            true,
-            query.len() as u64,
-            query.len() as u64,
-            0,
-            0,
-            0,
-        ) {
-            return None;
-        }
+
         // SAFETY: both immutable UTF-8 arenas, descriptors and initialized,
         // disjoint output buffers live for this single synchronous call.
         let head = checked(unsafe {

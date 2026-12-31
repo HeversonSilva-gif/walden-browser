@@ -261,6 +261,7 @@ fn panels_fit_a_small_window_and_notes_accept_portuguese() {
         Panel::Updates,
         Panel::Spaces,
         Panel::Shield,
+        Panel::SiteData,
         Panel::Notes,
     ] {
         h.ui.model.apply(Action::panel(panel));

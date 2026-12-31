@@ -1,8 +1,13 @@
 use super::*;
 use crate::{
-    model::library::{self, Facts},
+    model::{
+        library::{self, Facts},
+        site_data,
+    },
     store::{Edit, Profile},
 };
+use servo::{CookieSource, StorageType};
+use url::Url;
 
 const LIBRARY_ERROR: &str = "Não foi possível gravar no perfil local.";
 
@@ -484,6 +489,7 @@ impl Browser {
                 }
             }
             Command::Control(op::RESTART, _) => self.before_leaving(events, 98, id, None),
+            Command::Control(kind @ 170..=172, _) => self.site_data_action(kind),
             Command::Control(kind @ 43..=48, index) => self.note_action(kind, index as usize),
             Command::Control(kind @ (op::READ | op::STOP | op::ASK), _) => {
                 self.exchange(
@@ -714,6 +720,130 @@ impl Browser {
         {
             self.shell.gui.copy_text(link.url)
         }
+    }
+
+    pub(super) fn refresh_site_data(&mut self) {
+        let open = self.ui.model.show(Panel::SiteData);
+        let parsed = Url::parse(&self.ui.active().url).ok().filter(model::web_url);
+        let origin = parsed.as_ref().and_then(site_data::origin_of).unwrap_or_default();
+        let same = origin == self.ui.site_data.armed_origin;
+        if !site_data::armed(open, self.ui.site_data.confirm, same) {
+            self.ui.site_data.confirm = false;
+            self.ui.site_data.armed_origin.clear();
+        }
+        if !open { return; }
+        let host = parsed.as_ref().and_then(Url::host_str).unwrap_or("").to_owned();
+        let mut view = crate::ui::SiteDataView {
+            origin: origin.clone(), site: host.clone(), confirm: self.ui.site_data.confirm,
+            armed_origin: self.ui.site_data.armed_origin.clone(), engine: self.servo.is_some(),
+            ..Default::default()
+        };
+        let mut facts = site_data::Facts { engine: view.engine.into(), ..Default::default() };
+        if let (Some(servo), Some(url)) = (self.servo.as_ref(), parsed.as_ref()) {
+            let manager = servo.site_data_manager();
+            let listed = manager.site_data(StorageType::all());
+            let names: Vec<String> = listed.iter().map(|site| site.name()).collect();
+            if let Some(site) = site_data::site_of(&host, &names) {
+                facts.listed = 1;
+                view.site = site.clone();
+                if let Some(found) = listed.iter().find(|entry| entry.name().eq_ignore_ascii_case(&site)) {
+                    let kinds = found.storage_types();
+                    facts.cookies = kinds.contains(StorageType::Cookies).into();
+                    facts.local = kinds.contains(StorageType::Local).into();
+                    facts.session = kinds.contains(StorageType::Session).into();
+                }
+            }
+            let cookies = manager.cookies_for_url(url.clone(), CookieSource::NonHTTP);
+            let (count, names) = site_data::cookie_names(cookies.into_iter().map(|c| c.name().to_owned()));
+            view.cookie_count = count;
+            view.cookies = names;
+            facts.visible = (count != 0).into();
+        }
+        let shown = site_data::view(facts);
+        view.known = shown.known != 0;
+        view.cookies_present = shown.cookies != 0;
+        view.local = shown.local != 0;
+        view.session = shown.session != 0;
+        if view.site.is_empty() { view.site = "Site ainda não identificado.".into(); }
+        if view.origin.is_empty() { view.origin = "Origem indisponível.".into(); }
+        if view.cookies.is_empty() { view.cookies = "Nenhum nome de cookie foi listado para esta origem.".into(); }
+        self.ui.site_data = view;
+    }
+
+    fn site_facts(&self, event: u32) -> site_data::Input {
+        let origin = Url::parse(&self.ui.active().url).ok().and_then(|url| site_data::origin_of(&url)).unwrap_or_default();
+        site_data::Input {
+            event, panel: self.ui.model.session.panel, presentation: self.ui.model.session.presentation,
+            origin_ok: (!origin.is_empty()).into(), engine_ready: self.servo.is_some().into(),
+            site_known: self.ui.site_data.known.into(), confirm: self.ui.site_data.confirm.into(),
+            origin_same: (origin == self.ui.site_data.armed_origin).into(),
+        }
+    }
+
+    pub(super) fn site_data_action(&mut self, command: u32) {
+        self.refresh_site_data();
+        let plan = site_data::decide(self.site_facts(site_data::event(command)));
+        match plan.action {
+            site_data::HOLD => {
+                self.ui.site_data.confirm = false;
+                self.ui.site_data.armed_origin.clear();
+                self.ui.toast("Os cookies e os dados deste site foram mantidos.");
+            }
+            site_data::ARM => {
+                self.ui.site_data.confirm = true;
+                self.ui.site_data.armed_origin = self.ui.site_data.origin.clone();
+                self.ui.toast("Confirme para limpar os dados deste site nos três espaços.");
+            }
+            site_data::DISARM => {
+                self.ui.site_data.confirm = false;
+                self.ui.site_data.armed_origin.clear();
+            }
+            site_data::APPLY => self.apply_site_clear(),
+            _ => self.ui.toast(site_refusal(plan.reason)),
+        }
+        self.pending.redraw = true;
+    }
+
+    fn apply_site_clear(&mut self) {
+        let site = self.ui.site_data.site.clone();
+        let origin = self.ui.site_data.origin.clone();
+        let current = Url::parse(&self.ui.active().url).ok().and_then(|url| site_data::origin_of(&url)).unwrap_or_default();
+        if current != origin || origin != self.ui.site_data.armed_origin {
+            self.ui.site_data.confirm = false;
+            self.ui.site_data.armed_origin.clear();
+            self.ui.toast("A origem mudou. Confira o site antes de limpar.");
+            return;
+        }
+        let Some(servo) = self.servo.as_ref() else {
+            self.ui.toast("O motor ainda não iniciou. Nada foi apagado.");
+            return;
+        };
+        if site.is_empty() || !self.ui.site_data.known {
+            self.ui.toast("O motor não listou este site. Nada foi apagado.");
+            return;
+        }
+        servo.site_data_manager().clear_site_data(&[site.as_str()], StorageType::all());
+        self.spin();
+        if let Some(page) = self.views.get_mut(&self.ui.model.active()) {
+            page.reload();
+        }
+        self.ui.site_data.confirm = false;
+        self.ui.site_data.armed_origin.clear();
+        self.refresh_site_data();
+        self.ui.toast(format!("Cookies e dados de {site} limpos. Os espaços continuam compartilhando o motor."));
+    }
+}
+
+fn site_refusal(reason: u32) -> &'static str {
+    match reason {
+        1 => "Abra o painel de dados do site para decidir.",
+        2 => "Saia da apresentação para ver os dados do site.",
+        3 => "Abra uma página HTTP ou HTTPS.",
+        4 => "O motor ainda não iniciou. Nada foi apagado.",
+        5 => "O motor não listou este site. Nada foi apagado.",
+        6 => "A confirmação não está mais ativa.",
+        8 => "A origem mudou. Confira o site antes de limpar.",
+        _ => "Nada foi alterado.",
     }
 }
 

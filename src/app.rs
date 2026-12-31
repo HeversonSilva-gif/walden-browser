@@ -166,6 +166,7 @@ impl Browser {
         }
     }
     pub(crate) fn render(&mut self, events: &ActiveEventLoop) {
+        self.refresh_site_data();
         // Hidden-frame counts are cumulative. Collect them at presentation
         // of the report, on reveal and on removal, never on every Servo wake.
         if self.ui.model.show(Panel::Resources)

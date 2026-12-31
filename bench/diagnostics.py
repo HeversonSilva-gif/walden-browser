@@ -284,14 +284,18 @@ def desktop_menus(job):
 
 
 def post_click(hwnd, point, down, flag):
-    """Move o ponteiro e pressiona e solta o botão dado no ponto cliente."""
+    """Move o ponteiro e pressiona e solta o botão dado no ponto cliente,
+    devolvendo o instante do clique — o relógio da retomada começa aí, não
+    depois das esperas de simulação."""
     x, y = point
     param = (y << 16) | x
     post(hwnd, WM_MOUSEMOVE, 0, param)
     time.sleep(.05)
+    clicked = CLOCK()
     post(hwnd, down, flag, param)
     post(hwnd, WM_LBUTTONUP if down == WM_LBUTTONDOWN else WM_RBUTTONUP, 0, param)
     time.sleep(.05)
+    return clicked
 
 
 def wait_for_menu(job, timeout=5):
@@ -339,9 +343,10 @@ def active_is_last(events, count):
 
 
 def resume_tab(job, hwnd, events, count):
-    """Seleciona a aba suspensa da primeira linha e mede a retomada até o load."""
-    started = CLOCK()
-    post_click(hwnd, tab_point(0), WM_LBUTTONDOWN, MK_LBUTTON)
+    """Seleciona a aba suspensa da primeira linha e mede a retomada até o load.
+    O relógio começa no instante do clique (post_click), não depois das
+    esperas que simulam o clique: o número não as inclui."""
+    started = post_click(hwnd, tab_point(0), WM_LBUTTONDOWN, MK_LBUTTON)
     until(job, lambda: resume_state(events)[1] is not None, 60)
     resumed = confirm_resume(events, count)
     return round((resumed - started) * 1000, 3)

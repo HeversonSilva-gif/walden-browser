@@ -63,18 +63,7 @@ impl Timing {
         });
         let mut rows = vec![Default::default(); 12];
         let mut text = vec![0; 2048];
-        if !super::gate(
-            "timing_report",
-            super::HOST_ORIGIN,
-            true,
-            text.len() as u64,
-            text.len() as u64,
-            0,
-            0,
-            0,
-        ) {
-            return None;
-        }
+
         // SAFETY: read-only snapshot, two distinct bounded outputs, no retained pointers.
         let head = checked(unsafe {
             ffi::walden_timing_report_v3(
@@ -124,21 +113,7 @@ impl Recorder {
         if self.events.is_empty() && self.hidden == 0 {
             return;
         }
-        if !super::gate(
-            "timing_events",
-            super::HOST_ORIGIN,
-            true,
-            self.events.len() as u64,
-            self.events.len() as u64,
-            0,
-            0,
-            0,
-        ) {
-            // The rejected batch is dropped, not retried.
-            self.events.clear();
-            self.hidden = 0;
-            return;
-        }
+
         // SAFETY: distinct state, ring and read-only events, all live for this batch.
         self.changed |= checked(unsafe {
             ffi::walden_timing_events_v2(

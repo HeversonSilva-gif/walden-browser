@@ -14,18 +14,14 @@ use super::{Model, Session, checked, ffi};
 // Output buffers and pending captures are exclusively borrowed. checked reads the
 // thread-local trap code immediately, before any other entry into the DLL.
 pub(crate) fn activate(model: &Model, view: Activation) -> ffi::walden_DomainPlacement {
-    if !super::gate("activate", super::HOST_ORIGIN, true, 0, 0, 0, 0, 0) {
-        return ffi::walden_DomainPlacement::default();
-    }
+
     checked(unsafe {
         ffi::walden_domain_activate_v4(&model.session, model.tabs.as_ptr(), model.tabs.len(), &view)
     })
 }
 
 pub(crate) fn zoom(current: f32, direction: u32) -> f32 {
-    if !super::gate("zoom", super::HOST_ORIGIN, true, 0, 0, 0, 0, 0) {
-        return current;
-    }
+
     checked(unsafe { ffi::walden_domain_zoom_v2(current, direction) })
 }
 
@@ -35,18 +31,7 @@ pub const PIP: u32 = 1;
 pub(crate) fn menu(model: &Model, facts: MenuFacts) -> Vec<(u32, String)> {
     let mut rows = [ffi::walden_BoardRow::default(); 10];
     let mut bytes = [0u8; 384];
-    if !super::gate(
-        "menu",
-        super::HOST_ORIGIN,
-        true,
-        bytes.len() as u64,
-        bytes.len() as u64,
-        0,
-        0,
-        0,
-    ) {
-        return Vec::new();
-    }
+
     // SAFETY: no references are retained. Validate the complete reply before
     // passing any command to the native menu.
     let head = checked(unsafe {
@@ -127,18 +112,7 @@ impl Model {
 pub(crate) type WindowPlan = ffi::walden_DomainRoute;
 
 pub(crate) fn window(state: &Session, facts: WindowFacts, name: &[u8]) -> WindowPlan {
-    if !super::gate(
-        "window",
-        super::HOST_ORIGIN,
-        true,
-        name.len() as u64,
-        name.len() as u64,
-        0,
-        0,
-        0,
-    ) {
-        return WindowPlan::default();
-    }
+
     checked(unsafe { ffi::walden_window_input_v2(state, &facts, name.as_ptr(), name.len()) })
 }
 

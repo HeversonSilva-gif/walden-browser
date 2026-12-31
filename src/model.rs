@@ -38,18 +38,7 @@ pub fn usage(
     partial: bool,
     history: &mut [Point],
 ) -> (ffi::walden_Usage, Trend) {
-    if !gate(
-        "usage",
-        HOST_ORIGIN,
-        true,
-        history.len() as u64,
-        history.len() as u64,
-        0,
-        0,
-        0,
-    ) {
-        return (ffi::walden_Usage::default(), Trend::default());
-    }
+
     let mut trend = Trend::default();
     // SAFETY: read-only samples, separate writable history and trend.
     // Counts are in elements. No reference is retained by Blood.
@@ -78,18 +67,7 @@ pub use ffi::{
 };
 
 pub fn pip_position(work: Bounds, size: (u32, u32), index: u32, peers: &[Bounds]) -> (i32, i32) {
-    if !gate(
-        "pip_position",
-        HOST_ORIGIN,
-        true,
-        peers.len() as u64,
-        peers.len() as u64,
-        0,
-        0,
-        0,
-    ) {
-        return (0, 0);
-    }
+
     // SAFETY: the native windows are represented only by their physical bounds.
     let point = checked(unsafe {
         ffi::walden_pip_origin_v1(&work, size.0, size.1, index, peers.as_ptr(), peers.len())
@@ -299,18 +277,7 @@ fn log_rejection(kind: &'static str, origin: u32, reason: u32) {
 
 impl Model {
     pub fn place(&self, main_hidden: bool, content: Bounds, surfaces: &mut [Surface]) -> u32 {
-        if !gate(
-            "place",
-            HOST_ORIGIN,
-            true,
-            surfaces.len() as u64,
-            surfaces.len() as u64,
-            0,
-            0,
-            0,
-        ) {
-            return 0;
-        }
+
         // SAFETY: the host owns every row in this non-aliasing batch.
         checked(unsafe {
             ffi::walden_place_surfaces_v2(
@@ -385,20 +352,8 @@ impl Model {
             now_ns: self.clock(),
         };
         // The wake plan is host scheduling: the injected clock is the message
-        // itself, computed now, so there is no origin stamp to age and the
-        // gate declares no timed window.
-        if !gate(
-            "deadline",
-            HOST_ORIGIN,
-            true,
-            frames.len() as u64,
-            frames.len() as u64,
-            0,
-            0,
-            0,
-        ) {
-            return ffi::walden_WakePlan::default();
-        }
+        // itself, computed now, so there is no origin stamp to age.
+
         // SAFETY: the mutable pending queue is distinct from the tab snapshot.
         let plan = checked(unsafe {
             ffi::walden_deadline_v14(
@@ -471,18 +426,7 @@ impl Model {
         batch: RestoreSet,
         owners: impl ExactSizeIterator<Item = u32>,
     ) -> Option<std::ops::RangeInclusive<Id>> {
-        if !gate(
-            "restore",
-            HOST_ORIGIN,
-            true,
-            owners.len() as u64,
-            owners.len() as u64,
-            0,
-            0,
-            0,
-        ) {
-            return None;
-        }
+
         let start = self.tabs.len();
         let previous = self.session.last_id;
         self.tabs.try_reserve(owners.len()).ok()?;
@@ -529,9 +473,7 @@ impl Model {
         (facts.command, facts.arg) = (command, arg);
         facts.find_owner = self.find.state.owner;
         // Commands are host/UI originated and carry no buffer or timestamp.
-        if !gate("dispatch", HOST_ORIGIN, true, 0, 0, 0, 0, 0) {
-            return Effects::default();
-        }
+
         let reserve = matches!(command, op::NEW | op::SPACE | op::RECOVER);
         if reserve {
             self.tabs.push(Tab::default());
@@ -582,18 +524,7 @@ pub const RECURSO_PAGINA: u32 = 2;
 pub fn clip_decision(kind: u32, header: &str, size: usize) -> ffi::walden_ClipDecision {
     // The range header carries no declared limit of its own; the core still
     // validates every parsed interval against the document size.
-    if !gate(
-        "clip_decision",
-        HOST_ORIGIN,
-        true,
-        header.len() as u64,
-        header.len() as u64,
-        0,
-        0,
-        0,
-    ) {
-        return ffi::walden_ClipDecision::default();
-    }
+
     // SAFETY: a faixa emprestada não é retida; a saída é um valor por cópia.
     checked(unsafe { ffi::walden_clip_range_v2(kind, header.as_ptr(), header.len(), size as u64) })
 }

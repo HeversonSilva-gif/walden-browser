@@ -74,11 +74,11 @@ A retenção padrão mantém os registros por 90 dias, com teto de 5.000 no tota
 
 ## Permissões das páginas
 
-Câmera, microfone, notificações e geolocalização começam **negados** para toda página. Quando uma página pede uma dessas quatro permissões, o Walden nega e guarda a decisão: a origem aparece em **⋯ → Opções → Permissões**, com o recurso pedido e o estado atual.
+O Walden tem painel de permissões por origem (**⋯ → Opções → Permissões**) e a decisão é regra no núcleo, mas, nesta versão, nenhuma API de permissão do motor está ligada: no Servo 0.9.0, geolocalização, notificações e WebRTC nascem desligados, e o Walden não liga nenhuma delas. Na prática, as páginas não chegam a pedir — o painel fica vazio, e não há decisão para alternar nem para revogar. Câmera e microfone nem chegariam à regra: o motor abre esses fluxos sem consultar o navegador. Oferecer alguma dessas APIs é uma decisão ainda em aberto do projeto.
 
-No painel, toque em uma decisão para alternar entre **permitido** e **negado** — a página passa a receber a mesma resposta sem perguntar de novo. O botão **Revogar** apaga o registro: a origem volta à negação padrão e deixa de aparecer na lista. A decisão vale para a origem exata (por exemplo, `https://exemplo.org:8443` — trocar de porta é trocar de decisão) e para os três espaços. Tudo fica só neste computador, protegido pela sua conta do Windows junto com o resto do perfil.
+Quando existir alguma decisão salva, ela vale para a origem exata (por exemplo, `https://exemplo.org:8443` — trocar de porta é trocar de decisão) e para os três espaços. Uma decisão nova ou revogada alcança as páginas quando elas pedem de novo — a página já aberta só recebe a resposta nova ao recarregar a aba.
 
-Os demais pedidos do motor (armazenamento, MIDI, Bluetooth e outros) continuam negados incondicionalmente e não aparecem no painel. A lista guarda no máximo 500 decisões; ao atingir o teto, novas primeiras negações deixam de ser registradas.
+Os demais pedidos do motor (armazenamento, MIDI, Bluetooth e outros) continuam negados incondicionalmente e não aparecem no painel.
 
 ## Quando o computador ficar lento
 

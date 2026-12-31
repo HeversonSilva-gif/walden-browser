@@ -196,3 +196,23 @@ O painel **Favoritos** permite excluir um favorito com confirmação. A decisão
 8. Registre o resultado nesta seção, com data e versão do binário.
 
 Até essa execução, o resultado da exclusão pelo painel segue **não confirmado**.
+
+## Busca padrão configurável (em validação)
+
+As buscas da barra de endereços vão ao mecanismo escolhido em **⋯ → Opções**, seção Busca: **DuckDuckGo (HTML)**, o padrão, ou **DuckDuckGo Lite**. A decisão é da regra Blood `walden_busca_v1` (`core/busca.blood`): id conhecido → usa; id desconhecido → mantém o padrão com omissão audível (falha fechada). A classificação endereço/busca continua sendo decisão exclusiva de `walden_intent_v2` (`core/navigation.blood`), que não muda. O formato do perfil muda por acréscimo: o campo do mecanismo tem valor padrão (`serde(default)`) — perfis escritos antes do recurso abrem com o DuckDuckGo HTML.
+
+**O que foi verificado no sandbox (Linux):** 72 testes Python dos scripts, `python -B scripts/revisar.py --indice` sem alertas, `git diff --cached --check`. `blood check`/`blood test`, `cargo test` e `cargo fmt --check` não rodam neste sandbox (sem toolchain Windows; `.obvious/obvious.md`).
+
+**O que falta (execução em Windows x64):** `blood check` e `blood test` da regra nova (`walden_busca_v1`; casos em `core/busca_test.blood` e a rota 230 do painel 7 em `core/panel.blood`); `cargo test` dos testes novos (`profiles_without_a_search_engine_open_with_the_default` em `src/store.rs`; `the_configured_engine_changes_only_search_destinations` e a regressão de consulta com acento e caractere especial `address_search_keeps_a_single_query_parameter` em `src/model.rs`; `the_configured_engine_is_decided_by_blood_and_fails_closed` em `src/model/busca.rs`); `cargo fmt --check`; migração de perfil real (perfil antigo sem o campo abre com o padrão) e busca de verdade com os dois mecanismos — só em Windows.
+
+**Evidências de interface (procedimento em Windows, com dados fictícios; não executado no sandbox):**
+
+1. Abra **⋯ → Opções**: a seção Busca mostra as duas escolhas, com a marca na escolhida (DuckDuckGo HTML por padrão).
+2. Escolha **DuckDuckGo Lite**, digite uma busca com acento e caractere especial na barra e confirme: a consulta chega ao Lite num único parâmetro `q`.
+3. Escolha de volta **DuckDuckGo (HTML)** e repita a busca: o destino volta ao HTML.
+4. Feche e reabra o navegador: a escolha permanece; um perfil antigo (sem o campo) abre com o padrão.
+5. Endereços completos, host com https e localhost continuam navegando direto com qualquer mecanismo escolhido (kinds 1/2/4 não mudam).
+6. Repita com a barra compacta e expandida, janela estreita e escala de tela alterada; confira teclado, foco visível, contraste e acentos nas novas escolhas.
+7. Registre o resultado nesta seção, com data e versão do binário.
+
+Até essa execução, o resultado da busca configurável segue **não confirmado**.

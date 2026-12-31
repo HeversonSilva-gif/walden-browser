@@ -258,3 +258,26 @@ test "the bookmarks panel arms and confirms only its own removal route" {
     assert panel_route(4, BoardRow { widget: 18, action: 5, style: 13 }, 0).code == 0
     assert panel_route(4, BoardRow { widget: 17, action: 3 }, 0).code == 0
 }
+
+test "the pending scan finds an armed bookmark between foreign rows and stays closed without a match" {
+    // Ranked bookmark rows are not ordered by index, so the pending scan
+    // walks the run linearly. A foreign row carrying the same action
+    // number never takes the confirmation, and a wanted index without a
+    // correspondent leaves every row closed.
+    let rows = [
+        BoardRow { widget: 18, action: 4, height: 36.0 },
+        BoardRow { widget: 15, action: 12 },
+        BoardRow { widget: 18, action: 12 },
+        BoardRow { widget: 17, action: 3 },
+        BoardRow { widget: 18, action: 2 }
+    ]
+    // The armed row sits in the middle, past rows of other widgets.
+    assert panel_pending(rows, 13) == 3
+    assert panel_pending(rows, 5) == 1
+    assert panel_pending(rows, 3) == 5
+    // A wanted index without a correspondent, and a run that does not
+    // start on a result row, never arm a confirmation.
+    assert panel_pending(rows, 99) == 0
+    assert panel_pending(rows, 0) == 0
+    assert panel_pending([BoardRow { widget: 15, action: 12 }], 13) == 0
+}

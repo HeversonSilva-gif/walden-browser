@@ -30,6 +30,7 @@ O limite é de **25 janelas PiP** entre todos os espaços. O desempenho depende 
 | Parar e continuar mais tarde | Salve uma sessão. Você pode restaurar tudo ou revisar as páginas e usar **Restaurar seleção**. A aba ativa abre primeiro. As demais ficam em espera até o primeiro acesso. |
 | Reduzir o trabalho em segundo plano | Abra **⋯ → Recursos e abas** e suspenda uma página inativa. A aba será recarregada ao voltar. Salve formulários antes de suspender. |
 | Buscar uma referência | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>K</kbd> procura nas abas, notas e favoritos do espaço atual. |
+| Revisitar uma página | Abra **⋯ → Histórico** e clique no endereço visitado. |
 | Localizar texto na página | <kbd>Ctrl</kbd> + <kbd>F</kbd> abre a busca local. Com o painel aberto, use <kbd>F3</kbd> para avançar e <kbd>Shift</kbd> + <kbd>F3</kbd> para voltar. |
 | Apresentar a tela | O modo apresentação oculta títulos, endereços já abertos e painéis pessoais. A página, os vídeos e o que você digitar continuam visíveis. |
 
@@ -64,6 +65,12 @@ O limite é de **25 janelas PiP** entre todos os espaços. O desempenho depende 
 Em **Sessões**, escolha **Configurar recuperação** e leia a confirmação. A opção começa desligada e vale para todos os espaços. Se houver uma cópia após uma interrupção, revise as páginas recuperadas antes de abri-las. Ao sair normalmente, o Walden limpa a lista de recuperação. Para voltar mais tarde de propósito, salve uma sessão.
 
 A cópia comporta até 256 endereços HTTP ou HTTPS sem credenciais, consulta ou fragmento. Ela preserva a ordem e as abas fixadas. Formulários, rascunhos e os últimos segundos de alterações podem se perder. Mesmo um endereço sem parâmetros pode conter informações pessoais no caminho.
+
+## Histórico das páginas
+
+Abra **⋯ → Histórico** para ver, do mais recente para o mais antigo, os endereços que este espaço visitou. Clique em um registro para voltar à página. A lista guarda só endereços HTTP ou HTTPS sem credenciais, consulta ou fragmento — a mesma regra da recuperação — e fica somente neste computador, protegida pela sua conta do Windows.
+
+A retenção padrão mantém os registros por 90 dias, com teto de 5.000 no total. No painel, desligue **Registrar páginas visitadas** para parar de gravar, escolha **Manter por** entre as janelas disponíveis ou use **Limpar agora** para apagar tudo. Os registros expirados saem na próxima visita.
 
 ## Quando o computador ficar lento
 

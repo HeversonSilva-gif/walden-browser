@@ -5,6 +5,7 @@ use crate::{
     model::{self, Action, Id, Panel, domain, op, suspension, timing},
     network::Shield,
     page::{Capture, Page},
+    permissions::Permissions,
     smoke::Smoke,
     store::{Link, Research, Storage},
     ui::{Command, Info, Interface},
@@ -62,6 +63,7 @@ pub struct Browser {
     pub ui: Interface,
     pub shell: Shell,
     shield: Rc<Shield>,
+    permissions: Rc<Permissions>,
     waker: Waker,
     area: Area,
     modifiers: ModifiersState,
@@ -95,6 +97,7 @@ impl Browser {
         };
         let storage = Storage::open(folder);
         let shield = Shield::new(storage.profile.exceptions.clone());
+        let permissions = Permissions::new(storage.profile.permissions.clone());
         let mut shell = Shell::new(events, proxy.clone(), test.is_some())?;
         let mut ui = Interface::new(&shell.gui, storage);
         if test.as_ref().is_some_and(|t| !t.install) {
@@ -118,6 +121,7 @@ impl Browser {
             shell,
             ui,
             shield,
+            permissions,
             waker: Waker(proxy, Arc::new(AtomicBool::new(false))),
             area,
             modifiers: Default::default(),
@@ -389,6 +393,7 @@ impl Browser {
                 url,
                 self.area,
                 self.shield.clone(),
+                self.permissions.clone(),
                 self.testing,
                 shared,
             ) {

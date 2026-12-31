@@ -93,6 +93,23 @@ test "history rows follow their address and panel controls stay in policy" {
     assert panel_route(11, BoardRow { widget: 17, action: 3 }, 0).code == 0
 }
 
+test "permission rows toggle their decision and the side tool revokes" {
+    let hit = BoardRow { widget: 18, action: 5, style: 13 }
+    let toggle = panel_route(14, hit, 0)
+    assert toggle.code == PERM_TOGGLE && toggle.arg == 5
+    // A foreign style never activates through panel 14, and a permission
+    // style never activates through the other result panels.
+    assert panel_route(14, BoardRow { widget: 18, action: 5, style: 12 }, 0).code == 0
+    assert panel_route(11, BoardRow { widget: 18, action: 5, style: 13 }, 0).code == 0
+    assert panel_route(4, BoardRow { widget: 18, action: 5, style: 13 }, 0).code == 0
+    // The revoke tool is slot 1 on the same row; other slots stay closed.
+    let revoke = panel_route(14, hit, 1)
+    assert revoke.code == PERM_REVOKE && revoke.arg == 5
+    assert panel_route(14, hit, 2).code == 0
+    // A foreign command never reaches the host through panel 14.
+    assert panel_route(14, BoardRow { widget: 17, action: 3 }, 0).code == 0
+}
+
 test "search routes keep the source of equal indices and the original tab id" {
     let hit = BoardRow { widget: 18, action: 87 }
     let notes = panel_route(9, hit, 0)

@@ -281,6 +281,9 @@ impl Browser {
                 self.changed(id, instance);
                 return;
             }
+            Wake::Permission(id, instance, feature, origin) => {
+                self.record_permission_denial(id, instance, feature, origin);
+            }
             Wake::Context(id, generation, ticket, p, ix) => {
                 let Some(elapsed_ns) = self
                     .views

@@ -464,6 +464,7 @@ impl Snapshot<'_> {
         profile: &Profile,
         recent: &[ffi::walden_ClosedTab],
         history: &[crate::store::historico::Entry],
+        permissions: &[crate::store::PermissionRule],
     ) -> Option<()> {
         let plan = self.cache.plan;
         let space = plan.space;
@@ -561,6 +562,18 @@ impl Snapshot<'_> {
             {
                 self.item(Entry {
                     kind: 12,
+                    index: i.try_into().ok()?,
+                    ..Default::default()
+                })?;
+            }
+        }
+        if plan.permissions != 0 {
+            // Permission decisions are global per origin, not per space:
+            // every decision row reaches the list in every space, and the
+            // origin bytes stay host-side like every other label.
+            for (i, _) in profile.permissions.iter().enumerate() {
+                self.item(Entry {
+                    kind: 13,
                     index: i.try_into().ok()?,
                     ..Default::default()
                 })?;
@@ -719,6 +732,7 @@ impl Cache {
         profile: &Profile,
         recent: &[ffi::walden_ClosedTab],
         history: &[crate::store::historico::Entry],
+        permissions: &[crate::store::PermissionRule],
     ) -> Option<Rc<Document>> {
         let query = if matches!(state.panel, 4 | 9) {
             query.trim()
@@ -734,7 +748,7 @@ impl Cache {
             fields: 0,
         };
         let overflow = snapshot
-            .collect(tabs, profile, recent, history)
+            .collect(tabs, profile, recent, history, permissions)
             .is_none();
         let changed = snapshot.finish(overflow);
         if !changed && let Some(document) = &cache.document {
@@ -806,8 +820,17 @@ impl Cache {
         query: &str,
         tabs: impl Iterator<Item = (u32, &'a str, &'a str)>,
         history: &[crate::store::historico::Entry],
+        permissions: &[crate::store::PermissionRule],
     ) -> Option<Rc<Document>> {
-        self.catalog(&model.session, query, tabs, profile, &model.recent, history)
+        self.catalog(
+            &model.session,
+            query,
+            tabs,
+            profile,
+            &model.recent,
+            history,
+            permissions,
+        )
     }
 }
 

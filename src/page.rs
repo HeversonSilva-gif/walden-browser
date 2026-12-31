@@ -10,7 +10,8 @@ use crate::{
 };
 use servo::{
     EmbedderControl, JSValue, LoadStatus, NavigationRequest, PermissionFeature, PermissionRequest,
-    RenderingContext, Servo, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
+    RenderingContext, Servo, WebResourceLoad, WebResourceResponse, WebView, WebViewBuilder,
+    WebViewDelegate,
 };
 use std::{cell::Cell, rc::Rc, time::Instant};
 use url::Url;
@@ -170,6 +171,34 @@ impl WebViewDelegate for Delegate {
         // reloads where Servo may omit the Started notification altogether.
         if load.request().is_for_main_frame {
             self.blocked.set(0);
+        }
+        // O consentimento da navegação suspeita de download é decisão da
+        // regra (walden_download_v1): o host passa só os fatos numéricos
+        // do pedido. A decisão roda aqui, e não em request_navigation,
+        // porque no motor 0.9.0 o NavigationRequest expõe apenas a url (e
+        // dispara também para quadros internos) — o fato de quadro
+        // principal só existe no WebResourceRequest. Sub-quadro passa
+        // intacto; esquema não web segue o comportamento existente.
+        let request = load.request();
+        let url = request.url.as_url();
+        let web = u32::from(web_url(url));
+        let sinal = u32::from(model::download::signal(url));
+        let decision =
+            model::download::decide(web, u32::from(request.is_for_main_frame), sinal);
+        if request.is_for_main_frame
+            && web == 1
+            && decision.allow == 0
+            && decision.reason == model::download::MOTIVO_DOWNLOAD
+        {
+            // A recusa é do delegate: o carregamento do documento é
+            // cancelado e a omissão fica audível — mensagem localizada em
+            // vez de página vazia. Nenhum byte é lido ou salvo.
+            let response = WebResourceResponse::new(url.clone());
+            load.intercept(response).cancel();
+            let _ = self
+                .events
+                .send_event(Wake::Refused(self.id, self.instance));
+            return;
         }
         let before = self.blocked.get();
         self.shield.respond(view.url(), load, &self.blocked);

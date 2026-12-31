@@ -284,6 +284,11 @@ impl Browser {
             Wake::Permission(id, instance, feature, origin) => {
                 self.record_permission_denial(id, instance, feature, origin);
             }
+            Wake::Refused(id, instance) => {
+                if self.views.get(&id).is_some_and(|page| page.instance() == instance) {
+                    self.ui.toast("Downloads indisponíveis nesta versão.");
+                }
+            }
             Wake::Context(id, generation, ticket, p, ix) => {
                 let Some(elapsed_ns) = self
                     .views

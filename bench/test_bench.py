@@ -15,7 +15,7 @@ from check_native import enough_memory, player_result, sample_playback, steady_w
 from fixtures import Lab
 from gpu import grouped
 from diagnostics import prepare, resources, video_logs
-from report import aggregate, export, first_completed, read_sources, validate
+from report import RESTING_CPU_LIMIT, aggregate, export, first_completed, percentile, p95_of, read_sources, resting_cpu_verdict, validate
 from run import SCENARIOS, baseline, schedule, startup_sample
 from uso import summarize
 from winjob import Job, SessionDisplay, reserves_mib, session_display
@@ -355,6 +355,66 @@ class ProtocolTests(TestCase):
         self.assertEqual(first_completed(samples)["Walden"]["single"]["load_ms"],[7,2,3,4,5])
         self.assertEqual(len(validate(samples,startup=True)),50)
         self.assertEqual(original["load_ms"],1)
+
+    def resumo_lines(self,path,name="resumo.csv"):
+        lines=(path/name).read_text(encoding="utf-8-sig").splitlines()
+        return lines[0].split(";"),[line.split(";") for line in lines[1:]]
+
+    def test_p95_matches_reference_with_ten_or_more_samples(self):
+        # Cálculo de referência: na série ordenada, a posição é (n-1)*0,95 e o
+        # valor é interpolado entre os dois vizinhos (mesmo método do report).
+        def reference(values):
+            ordered=sorted(values)
+            position=(len(ordered)-1)*0.95
+            lower=int(position)
+            return ordered[lower]+(ordered[lower+1]-ordered[lower])*(position-lower)
+        samples=[5,1,4,2,3,10,6,9,7,8,3,2]
+        self.assertEqual(round(percentile(samples,.95),3),round(reference(samples),3))
+        rounds=self.examples()
+        rows=rounds+[dict(r,round=r["round"]+5,load_ms=r["round"]+5) for r in rounds]
+        speed=self.speed_examples()
+        opening=speed+[dict(r,round=r["round"]+5,load_ms=r["round"]+5) for r in speed]
+        self.assertEqual(len(validate(rows)),150)
+        for r in rows+opening:
+            r.update(attempt=1,date="2026-01-01T10:00:00-03:00")
+        with TemporaryDirectory() as tmp,redirect_stdout(StringIO()):
+            path=Path(tmp)
+            export(rows,path,opening)
+            header,summary=self.resumo_lines(path)
+            _,abertura=self.resumo_lines(path,"resumo-abertura.csv")
+        column=header.index("p95 até carregar (ms)")
+        # Rodadas 1..10 por combinação: valores de 1 a 10, p95 de referência 9,55.
+        expected=f"{reference(range(1,11)):.2f}".replace(".",",")
+        self.assertEqual(expected,"9,55")
+        self.assertEqual({row[column] for row in summary},{expected})
+        self.assertEqual({row[column] for row in abertura},{expected})
+
+    def test_p95_is_marked_insufficient_with_five_samples(self):
+        self.assertEqual(p95_of(list(range(9))),"amostras insuficientes")
+        with TemporaryDirectory() as tmp,redirect_stdout(StringIO()):
+            path=Path(tmp)
+            export(self.examples(),path)
+            header,summary=self.resumo_lines(path)
+            _,abertura=self.resumo_lines(path,"resumo-abertura.csv")
+        column=header.index("p95 até carregar (ms)")
+        self.assertEqual({row[column] for row in summary},{"amostras insuficientes"})
+        self.assertEqual({row[column] for row in abertura},{"amostras insuficientes"})
+
+    def test_resting_cpu_column_marks_only_static_scenarios(self):
+        self.assertEqual(resting_cpu_verdict("single",1.0),"reprovado")
+        self.assertEqual(resting_cpu_verdict("single",RESTING_CPU_LIMIT),"aprovado")
+        self.assertEqual(resting_cpu_verdict("video",0.0),"")
+        with TemporaryDirectory() as tmp,redirect_stdout(StringIO()):
+            path=Path(tmp)
+            export(self.examples(),path)
+            header,failing=self.resumo_lines(path)
+            column=header.index("CPU em repouso (critério: até 0,5%)")
+            verdicts={row[1]:row[column] for row in failing}
+            export([dict(r,cpu=0.2) for r in self.examples()],path)
+            _,passing=self.resumo_lines(path)
+            quiet={row[1]:row[column] for row in passing}
+        self.assertEqual(verdicts,{"1 aba":"reprovado","5 abas":"reprovado","Vídeo":""})
+        self.assertEqual(quiet,{"1 aba":"aprovado","5 abas":"aprovado","Vídeo":""})
 
     def test_rebuild_both_series_from_exported_data(self):
         general,opening=self.examples(),self.speed_examples()

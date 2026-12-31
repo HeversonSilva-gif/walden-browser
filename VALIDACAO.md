@@ -2,6 +2,44 @@
 
 A versão foi compilada em modo otimizado para Windows x64. Os testes usam perfis descartáveis, documentos de teste e os dois clipes locais do projeto. Consulte também as validações da [0.2.4](VALIDACAO-0.2.4.md) e da [0.1.0](VALIDACAO-0.1.0.md).
 
+## Baseline de desempenho (modelo para registro)
+
+Modelo para o registro do baseline do Walden multiprocesso, medido pelo [roteiro de baseline](bench/README.md#como-medir-o-baseline-atual). Copie esta seção inteira para baixo, preencha os campos e mantenha a data, o comando e os arquivos que produziram os números. O comparativo no topo de `resultados/` é da era 0.1.0, de processo único, e não serve de baseline. O registro vale para a `main` da data indicada; repita a medição após cada lote de mesclas que mude inicialização ou isolamento.
+
+### Condições da medição
+
+- Data:
+- Versão do Walden e commit da `main`:
+- Hardware (processador, memória, placa de vídeo):
+- Windows e escala de tela:
+- Versões dos navegadores de comparação (Zen, Firefox, Brave, Chrome):
+- Outras cargas observadas durante o ensaio:
+
+### Comando e fontes
+
+```powershell
+# Cole aqui os comandos exatamente como executou (sessão, ensaio, confirmação, relatório e gráfico).
+```
+
+- Fontes das medições: `medicoes.jsonl` e `abertura.jsonl` (caminho local ou anexo; os arquivos brutos são a referência dos números abaixo).
+
+### Números
+
+| Métrica | 1 aba | 5 abas | Vídeo |
+| --- | ---: | ---: | ---: |
+| Abertura mediana (ms) |  |  |  |
+| Abertura p95 (ms) ou `amostras insuficientes` |  |  |  |
+| RAM privada mediana (MiB) |  |  |  |
+| Compromisso privado mediano (MiB) |  |  |  |
+| CPU mediana (%) |  |  |  |
+| CPU em repouso (critério: até 0,5%) |  |  | — |
+| JS e layout (ms) |  |  | — |
+| Processos |  |  |  |
+
+### Observações
+
+- Pendências declaradas (por exemplo, rodadas extras para o p95), anomalias e repetições:
+
 ## Testes automatizados
 
 | Componente | Casos aprovados | O que foi conferido |

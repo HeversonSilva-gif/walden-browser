@@ -60,6 +60,30 @@ python -B bench\report.py resultados\medicoes.jsonl --startup-files resultados\a
 
 Depois de encerrar o ensaio, a pasta temporária dessa sessão pode ser removida. Ela contém somente os perfis e as cópias criadas para as medições.
 
+## Como medir o baseline atual
+
+O comparativo armazenado no topo de `resultados/` é da era 0.1.0, quando a navegação usava um único processo (`resumo.csv` registra `Processos = 1` para o Walden). Ele **não descreve o Walden atual**, que é multiprocesso, com suspensão de abas e escudo de rede. Nenhum número publicado até hoje mede o Walden multiprocesso: antes de avaliar qualquer otimização, registre um baseline da versão atual.
+
+Requisitos: os mesmos de [Antes de executar](#antes-de-executar) — Windows x64, Python 3.13 de 64 bits, escala de tela de 100%, os quatro navegadores de comparação nos caminhos esperados e o aplicativo compilado em `dist\Walden`. Feche programas pesados e use uma sessão nova, para não reutilizar perfis antigos.
+
+```powershell
+$sessao = 'WaldenBenchmark-' + [guid]::NewGuid().ToString('N').Substring(0,10)
+python -B bench\run.py --wait-display --session $sessao --out .tools\aquecimento.jsonl --scenarios single
+python -B bench\run.py --wait-display --session $sessao --out .tools\ensaio.jsonl --rounds 5 --timeout 45
+python -B bench\run.py --wait-display --session $sessao --startup --out .tools\velocidade.jsonl --rounds 5 --timeout 45
+python -B bench\report.py .tools\ensaio.jsonl --startup-files .tools\velocidade.jsonl --out resultados-baseline
+.\bench\grafico.ps1 -Pasta resultados-baseline -Versao baseline
+```
+
+O relatório junta as duas baterias no `resultados-baseline` e o `grafico.ps1` cria o `resumo.png`. Se alguma tentativa precisar repetir, use `--resume` com a mesma sessão, como descrito em [Comandos](#comandos).
+
+Duas colunas do `resumo.csv` merecem atenção neste registro:
+
+- **p95 até carregar (ms).** Com as 5 rodadas padrão, a coluna sai como `amostras insuficientes` — isso é o esperado, e não um defeito. Um p95 com significância exige mais rodadas por combinação (na ordem de quatro vezes o tempo de ensaio atual). O relatório calcula o número quando a combinação tem ao menos dez amostras válidas, e o método de cálculo é fixo e documentado em `report.py`.
+- **CPU em repouso (critério: até 0,5%).** Passa ou falha por cenário estático (1 aba e 5 abas) após a estabilização. O limite deriva das medições já registradas (0,0 % em página estática; 0,174 % com janela minimizada) e não de uma meta anterior formal.
+
+Registre o resultado na seção de baseline do [VALIDACAO.md](../VALIDACAO.md), usando o modelo que está lá. O baseline da `main` é provisório: mudanças de isolamento e de inicialização ainda não mescladas alteram os números, então repita a medição após cada lote de mesclas.
+
 ## Desenho do ensaio
 
 - **Tela.** A opção `--wait-display` usa as [notificações de energia da sessão](https://learn.microsoft.com/en-us/windows/win32/api/powersetting/nf-powersetting-powersettingregisternotification) para aguardar a tela ligada antes de cada tentativa. Se a tela apagar ou escurecer durante o ensaio, a tentativa recebe `display_interrupted` e fica fora do resultado. A espera pode ser interrompida com `Ctrl+C`. O ensaio não altera o plano de energia nem simula atividade.

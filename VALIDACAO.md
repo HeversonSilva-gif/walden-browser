@@ -217,3 +217,25 @@ As buscas da barra de endereços vão ao mecanismo escolhido em **⋯ → Opçõ
 8. Registre o resultado nesta seção, com data e versão do binário.
 
 Até essa execução, o resultado da busca configurável segue **não confirmado**.
+
+## Salvar página como imagem (em validação)
+
+O menu da página (botão direito) ganhou **Salvar página como imagem**: a permissão é da regra Blood `walden_pagina_imagem_v1` (`core/pagina_imagem.blood`) — aba comum e viva permite; aba privada nega (nada toca o disco, coerente com o modo privado); estado desconhecido nega em falha fechada — e a captura usa `WebView::take_screenshot` (docs.rs/crate/servo/0.9.0/source/webview.rs: sem rect, a captura é do viewport) com diálogo nativo de salvar. O PNG vai para a pasta escolhida pelo usuário, fora do perfil. **Limitação declarada:** o Servo 0.9.0 não expõe impressão nem PDF (`WebViewDelegate` e a API pública de `WebView` sem `print`/`pdf` — verificado nas fontes publicadas); e a declaração aqui é de **captura do viewport** — a captura de página inteira não foi alegada e só se confirma no procedimento abaixo (contingência R5 da spec).
+
+**O que foi verificado no sandbox (Linux):** 72 testes Python dos scripts, `python -B scripts/revisar.py --indice` sem alertas, `git diff --cached --check`. `blood check`/`blood test`, `cargo test` e `cargo fmt --check` não rodam neste sandbox (sem toolchain Windows; `.obvious/obvious.md`).
+
+**O que falta (execução em Windows x64):** `blood check` e `blood test` da regra nova (`walden_pagina_imagem_v1`; casos em `core/pagina_imagem_test.blood` e o item 240 do menu da página em `core/domain_menu.blood`); `cargo test` dos testes novos (`the_command_in_a_private_tab_is_refused_by_the_rule`, `an_unknown_state_fails_closed`, `the_export_lands_on_the_chosen_path_and_never_in_the_profile` e `the_suggested_name_stays_a_valid_windows_file_name`, em `src/model/pagina_imagem.rs`); `cargo fmt --check`; o comportamento real do `take_screenshot` (viewport vs página inteira, zoom/HiDPI, página escura) — só em Windows.
+
+**Evidências de interface (procedimento em Windows, com dados fictícios; não executado no sandbox):**
+
+1. Abra uma página comum e clique com o botão direito: o menu mostra **Salvar página como imagem** como último item.
+2. Escolha o comando: o diálogo nativo "Salvar como" abre com o nome sugerido a partir do título da página, filtro "Imagem PNG" e extensão `.png` pré-preenchidas.
+3. Salve: o PNG aparece na pasta escolhida; nenhuma gravação nova aparece em `%LOCALAPPDATA%\Walden`.
+4. Cancele o diálogo: nada é gravado e nenhum aviso aparece.
+5. Em uma página longa, com zoom alterado e escala de tela (HiDPI) diferente, repita: o PNG deve refletir o viewport — se o que aparece for a página inteira rolada, atualize a declaração desta seção com evidência (R5).
+6. Repita em uma página escura: confira se o PNG preserva o tema.
+7. Em uma aba privada (`Ctrl+N`): o comando é recusado com o aviso "O modo privado não salva páginas como imagem." e nada é gravado.
+8. Repita com a barra compacta e expandida, janela estreita; confira teclado, foco visível, contraste e acentos no item novo do menu.
+9. Registre o resultado nesta seção, com data e versão do binário.
+
+Até essa execução, o resultado da captura segue **não confirmado**.

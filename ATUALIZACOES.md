@@ -40,6 +40,10 @@ O painel **Favoritos** (trilho lateral) passa a permitir excluir um favorito: a 
 
 As buscas confirmadas na barra de endereços passam a usar o mecanismo escolhido no painel **⋯ → Opções**, na seção Busca: **DuckDuckGo (HTML)**, o padrão de sempre, ou **DuckDuckGo Lite**. A escolha fica no perfil protegido pela DPAPI (campo com valor padrão — perfis escritos antes do recurso abrem com o DuckDuckGo HTML) e a decisão é da regra Blood `walden_busca_v1` (`core/busca.blood`): id conhecido → usa; id desconhecido → mantém o padrão com omissão audível (falha fechada). A classificação entre endereço e busca continua sendo decisão exclusiva de `walden_intent_v2` (`core/navigation.blood`), que não muda. A consulta digitada continua saindo da máquina — vai agora ao mecanismo escolhido em vez de sempre ao DuckDuckGo HTML. A decisão de revisar e mesclar continua do mantenedor.
 
+### Salvar página como imagem
+
+O menu da página (botão direito) ganhou **Salvar página como imagem**: um PNG vai para a pasta escolhida no diálogo nativo "Salvar como" do Windows — fora do perfil (`%LOCALAPPDATA%\Walden`); em aba privada o comando é recusado com um aviso. A permissão é regra em Blood (`walden_pagina_imagem_v1`, `core/pagina_imagem.blood`): aba comum e viva permite; aba privada nega (nada toca o disco); estado desconhecido nega em falha fechada. Limitações declaradas do motor Servo 0.9.0: não há impressão nem PDF (o comando não existe no motor), e o PNG cobre o viewport — o que está visível na aba — não a página inteira rolada; PNG não é PDF. A decisão de revisar e mesclar continua do mantenedor.
+
 ### De onde vêm os pacotes
 
 | Configuração do portátil | Comportamento |

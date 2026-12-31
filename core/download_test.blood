@@ -1,0 +1,80 @@
+namespace walden
+
+test "an unknown origin is denied even when a tab URL could be guessed" {
+    let ask = DownloadAsk { origin_known: 0, destination_known: 1, answer: DL_PENDING, main_frame: 1 }
+    let decision = download_decide(ask, std.bytes.of_str("https://exemplo.invalido"), std.bytes.of_str("C:\\Temp"))
+    assert decision.verdict == DL_DENY
+    assert decision.show == 0
+    assert decision.save == 0
+    assert decision.execute == 0
+}
+
+test "a nested frame never starts a download prompt" {
+    assert download_candidate(0, std.bytes.of_str("/pacote.zip")) == 0
+    let ask = DownloadAsk { origin_known: 1, answer: DL_PENDING, main_frame: 0 }
+    let decision = download_decide(ask, std.bytes.of_str("https://exemplo.invalido"), std.bytes.of_str(""))
+    assert decision.verdict == DL_DENY
+}
+
+test "a first download request asks only for the named origin" {
+    assert download_candidate(1, std.bytes.of_str("/pasta/arquivo.ZIP")) == 1
+    assert download_candidate(1, std.bytes.of_str("/index.html")) == 0
+    let ask = DownloadAsk { origin_known: 1, answer: DL_PENDING, main_frame: 1 }
+    let decision = download_decide(ask, std.bytes.of_str("https://exemplo.invalido"), std.bytes.of_str(""))
+    assert decision.verdict == DL_ASK
+    assert decision.show == 1
+    assert decision.hide == 1
+    assert decision.save == 0
+    assert decision.execute == 0
+}
+
+test "refuse never saves and never executes" {
+    let ask = DownloadAsk { origin_known: 1, destination_known: 1, answer: DL_REFUSE, main_frame: 1 }
+    let decision = download_decide(ask, std.bytes.of_str("https://exemplo.invalido"), std.bytes.of_str("C:\\Temp"))
+    assert decision.verdict == DL_DENY
+    assert decision.save == 0
+    assert decision.execute == 0
+}
+
+test "accept without a folder fails closed" {
+    let ask = DownloadAsk { origin_known: 1, destination_known: 0, answer: DL_ACCEPT, main_frame: 1 }
+    let decision = download_decide(ask, std.bytes.of_str("https://exemplo.invalido"), std.bytes.of_str(""))
+    assert decision.verdict == DL_DENY
+    assert decision.save == 0
+}
+
+test "accept with a chosen folder saves and still does not execute" {
+    let ask = DownloadAsk { origin_known: 1, destination_known: 1, answer: DL_ACCEPT, main_frame: 1 }
+    let decision = download_decide(ask, std.bytes.of_str("https://exemplo.invalido"), std.bytes.of_str("C:\\Users\\Public"))
+    assert decision.verdict == DL_ALLOW
+    assert decision.save == 1
+    assert decision.execute == 0
+}
+
+test "a relative or dotted folder is not a destination" {
+    assert download_folder(std.bytes.of_str("Temp")) == 0
+    assert download_folder(std.bytes.of_str("C:\\Temp\\..\\Windows")) == 0
+    assert download_folder(std.bytes.of_str("C:\\Users\\Public")) == 1
+}
+
+test "the suggested name stays a single Windows file name" {
+    let out = Vec.filled<u8>(128, 0)
+    let n = download_name(std.bytes.of_str("/pasta/relatorio.zip?x=1"), mut out)
+    assert n == 13
+    assert (std.bytes.to_str(out[0..n]) ?? "") == "relatorio.zip"
+    let bad = download_name(std.bytes.of_str("/"), mut out)
+    assert (std.bytes.to_str(out[0..bad]) ?? "") == "arquivo"
+}
+
+test "opaque or pathed origins are rejected" {
+    let ask = DownloadAsk { origin_known: 1, answer: DL_PENDING, main_frame: 1 }
+    assert download_decide(ask, std.bytes.of_str("https://exemplo.invalido/arquivo.zip"), std.bytes.of_str("")).verdict == DL_DENY
+    assert download_decide(ask, std.bytes.of_str("file:///C:/Temp"), std.bytes.of_str("")).verdict == DL_DENY
+    assert download_decide(ask, std.bytes.of_str("about:blank"), std.bytes.of_str("")).verdict == DL_DENY
+}
+
+test "a document path without a download extension is not a candidate" {
+    assert download_candidate(1, std.bytes.of_str("/index.html")) == 0
+    assert download_candidate(1, std.bytes.of_str("/foto.png")) == 0
+    assert download_candidate(1, std.bytes.of_str("/pacote.zip")) == 1
+}

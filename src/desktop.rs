@@ -1,5 +1,8 @@
 use servo::{RenderingContext, WindowRenderingContext};
-use std::{path::Path, rc::Rc};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 use webrender_api::units::{DeviceIntPoint, DeviceIntRect};
 use windows_sys::Win32::{
     Foundation::{HWND, POINT},
@@ -224,5 +227,50 @@ pub fn copy_frame(window: &Window, gfx: &dyn RenderingContext) {
             DIB_RGB_COLORS,
         );
         ReleaseDC(handle, dc);
+    }
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+/// Folder picker for a download. Cancel returns no path.
+pub fn pick_folder(window: &Window, title: &str) -> Option<PathBuf> {
+    use windows_sys::Win32::{
+        System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree},
+        UI::Shell::{BIF_RETURNONLYFSDIRS, BROWSEINFOW, SHBrowseForFolderW, SHGetPathFromIDListW},
+    };
+    // SAFETY: COM is required before the folder dialog. A prior init on this
+    // thread is left in place; the process does not uninitialize COM here.
+    unsafe {
+        let _ = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+    }
+    let caption = wide(title);
+    let mut display = [0u16; 260];
+    let browse = BROWSEINFOW {
+        hwndOwner: hwnd(window),
+        pszDisplayName: display.as_mut_ptr(),
+        lpszTitle: caption.as_ptr(),
+        ulFlags: BIF_RETURNONLYFSDIRS,
+        ..Default::default()
+    };
+    // SAFETY: the browse record and title live for the modal call. A returned
+    // item list is freed after the path is copied.
+    unsafe {
+        let pidl = SHBrowseForFolderW(&browse);
+        if pidl.is_null() {
+            return None;
+        }
+        let mut path = [0u16; 260];
+        let ok = SHGetPathFromIDListW(pidl, path.as_mut_ptr());
+        CoTaskMemFree(pidl.cast());
+        if ok == 0 {
+            return None;
+        }
+        let end = path
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(path.len());
+        Some(PathBuf::from(String::from_utf16_lossy(&path[..end])))
     }
 }

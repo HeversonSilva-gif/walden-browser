@@ -328,6 +328,8 @@ impl Browser {
                 },
                 Some(text),
             ),
+            Wake::Download(id, instance, url) => self.offer_download(id, instance, url),
+            Wake::Saved(result) => self.finish_download(result),
         }
         self.pending.redraw = true;
     }

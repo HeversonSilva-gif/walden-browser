@@ -1,0 +1,231 @@
+namespace walden
+
+// Download decisions stay in Blood. The host reports the origin named by
+// the request URL and the folder the person chose. A missing origin never
+// borrows the tab URL. A missing folder never becomes a default path.
+priv const DL_DENY: u32 = 0
+priv const DL_ALLOW: u32 = 1
+priv const DL_ASK: u32 = 2
+
+priv const DL_PENDING: u32 = 0
+priv const DL_ACCEPT: u32 = 1
+priv const DL_REFUSE: u32 = 2
+
+@repr(C) @derive(Copy)
+pub struct DownloadAsk {
+    origin_known: u32 = 0
+    destination_known: u32 = 0
+    answer: u32 = 0
+    main_frame: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct DownloadDecision {
+    verdict: u32 = 0
+    show: u32 = 0
+    save: u32 = 0
+    execute: u32 = 0
+    hide: u32 = 0
+}
+
+priv fn dl_deny() -> DownloadDecision {
+    DownloadDecision { verdict: DL_DENY }
+}
+
+priv fn dl_prefix(text: [u8], prefix: str) -> bool {
+    if text.len() < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if text[i] != prefix.byte(i) { return false }
+    }
+    true
+}
+
+priv fn dl_https(origin: [u8]) -> bool {
+    dl_prefix(origin, "https://")
+}
+
+priv fn dl_http(origin: [u8]) -> bool {
+    dl_prefix(origin, "http://")
+}
+
+priv fn dl_origin_ok(origin: [u8]) -> bool {
+    if origin.len() < 8 || origin.len() > 253 { return false }
+    let start: u64 = if dl_https(origin) { 8 } else if dl_http(origin) { 7 } else { 0 }
+    if start == 0 || start >= origin.len() { return false }
+    let host: u32 = 0
+    for i in start..origin.len() {
+        let c = origin[i]
+        if c <= 32 || c == 47 || c == 63 || c == 35 || c == 64 || c == 92 { return false }
+        host = host + 1
+    }
+    host != 0
+}
+
+priv fn dl_lower(c: u8) -> u8 {
+    if c >= 65 && c <= 90 { return c + 32 }
+    c
+}
+
+priv fn dl_ext_eq(path: [u8], start: u64, name: str) -> bool {
+    if path.len() - start != name.len() { return false }
+    for i in 0..name.len() {
+        if dl_lower(path[start + i]) != name.byte(i) { return false }
+    }
+    true
+}
+
+priv fn dl_download_ext(path: [u8]) -> bool {
+    let dot: u64 = path.len()
+    for i in 0..path.len() {
+        if path[i] == 46 { dot = i }
+        if path[i] == 47 || path[i] == 92 { dot = path.len() }
+    }
+    if dot == path.len() || dot + 1 >= path.len() { return false }
+    let start = dot + 1
+    for name in ["zip", "rar", "7z", "gz", "tgz", "bz2", "xz", "tar", "exe", "msi",
+        "msix", "msp", "bat", "cmd", "iso", "dmg", "apk", "pdf", "doc", "docx",
+        "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "csv", "rtf", "bin",
+        "cab", "jar", "deb", "rpm", "pkg"] {
+        if dl_ext_eq(path, start, name) { return true }
+    }
+    false
+}
+
+priv fn dl_sep(c: u8) -> bool {
+    c == 47 || c == 92
+}
+
+priv fn dl_drive(folder: [u8]) -> bool {
+    if folder.len() < 3 { return false }
+    let letter = dl_lower(folder[0])
+    letter >= 97 && letter <= 122 && folder[1] == 58 && dl_sep(folder[2])
+}
+
+priv fn dl_unc(folder: [u8]) -> bool {
+    folder.len() >= 3 && dl_sep(folder[0]) && dl_sep(folder[1]) && !dl_sep(folder[2])
+}
+
+priv fn dl_folder_ok(folder: [u8]) -> bool {
+    if folder.len() < 3 || folder.len() > 240 { return false }
+    if (std.bytes.to_str(folder) ?? "").len() != folder.len() { return false }
+    if !dl_drive(folder) && !dl_unc(folder) { return false }
+    let dots: u32 = 0
+    let slash = true
+    for c in folder {
+        if c < 32 || c == 60 || c == 62 || c == 34 || c == 124 || c == 63 || c == 42 { return false }
+        if dl_sep(c) {
+            if dots == 1 || dots == 2 { return false }
+            dots = 0
+            slash = true
+        } else if c == 46 && (slash || dots != 0) {
+            dots = dots + 1
+            slash = false
+        } else {
+            dots = 0
+            slash = false
+        }
+    }
+    dots != 1 && dots != 2
+}
+
+priv fn dl_reserved(name: [u8]) -> bool {
+    let end: u64 = name.len()
+    for i in 0..name.len() {
+        if name[i] == 46 { end = i }
+    }
+    if end == 0 { return true }
+    let stem = name[0..end]
+    for reserved in ["con", "prn", "aux", "nul", "com1", "com2", "com3", "com4",
+        "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4",
+        "lpt5", "lpt6", "lpt7", "lpt8", "lpt9"] {
+        if stem.len() != reserved.len() { continue }
+        let same = true
+        for i in 0..stem.len() {
+            if dl_lower(stem[i]) != reserved.byte(i) { same = false }
+        }
+        if same { return true }
+    }
+    false
+}
+
+priv fn dl_name_ok(name: [u8]) -> bool {
+    if name.len() == 0 || name.len() > 120 { return false }
+    if name[0] == 46 || name[name.len() - 1] == 46 || name[name.len() - 1] == 32 { return false }
+    for c in name {
+        if c < 32 || c == 60 || c == 62 || c == 58 || c == 34 || c == 47 || c == 92
+            || c == 124 || c == 63 || c == 42 { return false }
+    }
+    !dl_reserved(name)
+}
+
+// Only a main-frame path with a download extension starts this flow.
+// Ordinary pages and nested frames keep the existing load.
+@export("walden_download_candidate_v1")
+pub fn download_candidate(main_frame: u32, path: [u8]) -> u32 {
+    if main_frame == 0 { return 0 }
+    if path.len() == 0 || path.len() > 2048 { return 0 }
+    if dl_download_ext(path) { 1 } else { 0 }
+}
+
+@export("walden_download_folder_v1")
+pub fn download_folder(folder: [u8]) -> u32 {
+    if dl_folder_ok(folder) { 1 } else { 0 }
+}
+
+// Writes a Windows file name. Zero means the path cannot name a file.
+@export("walden_download_name_v1")
+pub fn download_name(path: [u8], mut out: [u8]) -> u64 {
+    if out.len() == 0 { return 0 }
+    let start: u64 = 0
+    for i in 0..path.len() {
+        if path[i] == 47 || path[i] == 92 { start = i + 1 }
+        if path[i] == 63 || path[i] == 35 { break }
+    }
+    let end = path.len()
+    for i in start..path.len() {
+        if path[i] == 63 || path[i] == 35 {
+            end = i
+            break
+        }
+    }
+    let fallback = "arquivo"
+    if start >= end {
+        if fallback.len() > out.len() { return 0 }
+        for i in 0..fallback.len() { out[i] = fallback.byte(i) }
+        return fallback.len()
+    }
+    let written: u64 = 0
+    for i in start..end {
+        if written >= 120 || written >= out.len() { break }
+        let c = path[i]
+        if c < 32 || c == 60 || c == 62 || c == 58 || c == 34 || c == 47 || c == 92
+            || c == 124 || c == 63 || c == 42 {
+            out[written] = 95
+        } else {
+            out[written] = c
+        }
+        written = written + 1
+    }
+    if written == 0 || !dl_name_ok(out[0..written]) {
+        if fallback.len() > out.len() { return 0 }
+        for i in 0..fallback.len() { out[i] = fallback.byte(i) }
+        return fallback.len()
+    }
+    written
+}
+
+// Unknown origin, a tab URL offered in its place, or an unknown folder
+// never becomes a save. Execute stays off for every verdict.
+@export("walden_download_v1")
+pub fn download_decide(ask: DownloadAsk, origin: [u8], destination: [u8]) -> DownloadDecision {
+    if ask.main_frame == 0 { return dl_deny() }
+    if ask.origin_known == 0 { return dl_deny() }
+    if !dl_origin_ok(origin) { return dl_deny() }
+    if ask.answer == DL_REFUSE { return dl_deny() }
+    if ask.answer == DL_ACCEPT {
+        if ask.destination_known == 0 || !dl_folder_ok(destination) { return dl_deny() }
+        return DownloadDecision { verdict: DL_ALLOW, save: 1 }
+    }
+    if ask.answer != DL_PENDING { return dl_deny() }
+    DownloadDecision { verdict: DL_ASK, show: 1, hide: 1 }
+}

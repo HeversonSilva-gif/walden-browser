@@ -1,0 +1,92 @@
+namespace walden
+
+priv fn resolved_v4(a: u32, b: u32, c: u32, d: u32) -> ResolvedAddress {
+    ResolvedAddress { family: 4, b0: a, b1: b, b2: c, b3: d }
+}
+
+priv fn resolved_v6(b0: u32, b1: u32, last: u32) -> ResolvedAddress {
+    ResolvedAddress { family: 6, b0: b0, b1: b1, b15: last }
+}
+
+priv fn resolved_doc() -> ResolvedAddress {
+    ResolvedAddress { family: 6, b0: 0x20, b1: 0x01, b2: 0x0d, b3: 0xb8, b15: 1 }
+}
+
+test "a public name stays allowed only when every resolved address is public" {
+    let facts = ResolvedLocalFacts { resolved: 1, origin_local: 0, same_origin: 0, port: 443, main_frame: 0 }
+    let public = [resolved_v4(93, 184, 216, 34)]
+    assert resolved_local(facts, public).allow == 1
+    let mixed = [resolved_v4(93, 184, 216, 34), resolved_v4(127, 0, 0, 1)]
+    assert resolved_local(facts, mixed).allow == 0
+}
+
+test "resolution failure or an empty answer fails closed" {
+    let facts = ResolvedLocalFacts { resolved: 0, origin_local: 0, same_origin: 1, port: 443, main_frame: 0 }
+    let none = Vec.new<ResolvedAddress>()
+    assert resolved_local(facts, none).allow == 0
+    facts.resolved = 1
+    assert resolved_local(facts, none).allow == 0
+    let public = [resolved_v4(93, 184, 216, 34)]
+    facts.resolved = 2
+    assert resolved_local(facts, public).allow == 0
+}
+
+test "a public page cannot reach a name that resolves to a local address" {
+    let facts = ResolvedLocalFacts { resolved: 1, origin_local: 0, same_origin: 0, port: 80, main_frame: 0 }
+    assert resolved_local(facts, [resolved_v4(127, 0, 0, 1)]).allow == 0
+    assert resolved_local(facts, [resolved_v4(10, 0, 0, 1)]).allow == 0
+    assert resolved_local(facts, [resolved_v4(172, 16, 0, 1)]).allow == 0
+    assert resolved_local(facts, [resolved_v4(192, 168, 0, 1)]).allow == 0
+    assert resolved_local(facts, [resolved_v4(169, 254, 1, 1)]).allow == 0
+    assert resolved_local(facts, [resolved_v4(0, 0, 0, 0)]).allow == 0
+    assert resolved_local(facts, [resolved_v6(0, 0, 1)]).allow == 0
+    assert resolved_local(facts, [resolved_v6(0xfc, 0, 1)]).allow == 0
+    assert resolved_local(facts, [resolved_v6(0xfd, 0, 1)]).allow == 0
+    assert resolved_local(facts, [resolved_v6(0xfe, 0x80, 1)]).allow == 0
+    assert resolved_local(facts, [resolved_v6(0xfe, 0xbf, 1)]).allow == 0
+    let mapped = ResolvedAddress { family: 6, b10: 0xff, b11: 0xff, b12: 127, b15: 1 }
+    assert resolved_local(facts, [mapped]).allow == 0
+}
+
+test "a local page keeps the existing local-origin rule after resolution" {
+    let facts = ResolvedLocalFacts { resolved: 1, origin_local: 1, same_origin: 1, port: 9133, main_frame: 0 }
+    assert resolved_local(facts, [resolved_v4(127, 0, 0, 1)]).allow == 1
+    facts.port = 11434
+    facts.same_origin = 0
+    assert resolved_local(facts, [resolved_v4(127, 0, 0, 1)]).allow == 0
+    facts.same_origin = 1
+    assert resolved_local(facts, [resolved_v4(127, 0, 0, 1)]).allow == 1
+}
+
+test "the main frame stays blocked when a name resolves locally" {
+    let facts = ResolvedLocalFacts { resolved: 1, origin_local: 1, same_origin: 1, port: 80, main_frame: 1 }
+    assert resolved_local(facts, [resolved_v4(127, 0, 0, 1)]).allow == 0
+    assert resolved_local(facts, [resolved_v4(93, 184, 216, 34)]).allow == 1
+    facts.resolved = 0
+    assert resolved_local(facts, Vec.new<ResolvedAddress>()).allow == 0
+}
+
+test "an address outside the contract fails closed" {
+    let facts = ResolvedLocalFacts { resolved: 1, origin_local: 0, same_origin: 0, port: 443, main_frame: 0 }
+    let odd = ResolvedAddress { family: 5, b0: 93, b1: 184, b2: 216, b3: 34 }
+    assert resolved_local(facts, [odd]).allow == 0
+    facts.main_frame = 2
+    assert resolved_local(facts, [resolved_v4(93, 184, 216, 34)]).allow == 0
+    facts.main_frame = 0
+    facts.origin_local = 2
+    assert resolved_local(facts, [resolved_v4(93, 184, 216, 34)]).allow == 0
+    facts.origin_local = 0
+    facts.port = 65536
+    assert resolved_local(facts, [resolved_v4(93, 184, 216, 34)]).allow == 0
+}
+
+test "public ranges next to private ones stay public" {
+    let facts = ResolvedLocalFacts { resolved: 1, origin_local: 0, same_origin: 0, port: 443, main_frame: 0 }
+    assert resolved_local(facts, [resolved_v4(172, 15, 0, 1)]).allow == 1
+    assert resolved_local(facts, [resolved_v4(172, 32, 0, 1)]).allow == 1
+    assert resolved_local(facts, [resolved_v4(192, 167, 0, 1)]).allow == 1
+    assert resolved_local(facts, [resolved_v4(8, 8, 8, 8)]).allow == 1
+    assert resolved_local(facts, [resolved_doc()]).allow == 1
+    let wide = ResolvedAddress { family: 6, b0: 0x2001, b15: 1 }
+    assert resolved_local(facts, [wide]).allow == 0
+}

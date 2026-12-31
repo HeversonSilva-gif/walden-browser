@@ -3,6 +3,7 @@ use http::{StatusCode, header};
 use servo::{WebResourceLoad, WebResourceResponse};
 use std::{
     cell::{Cell, RefCell},
+    net::ToSocketAddrs,
     rc::Rc,
 };
 use url::Url;
@@ -15,8 +16,9 @@ const AD: &str = "ads.walden.invalid";
 pub const FILTERS: &str = include_str!("../assets/filtros.txt");
 
 // Defense in depth for local services, especially the optional model server.
-// Check literal destinations before consulting site exceptions. This does
-// not resolve DNS and is not a substitute for network isolation in the engine.
+// Check literal destinations before consulting site exceptions. Names that
+// are not already local literals are resolved here; Blood decides the block.
+// The engine still performs its own lookup. This is not network isolation.
 fn local_service(url: &Url) -> bool {
     use url::Host;
     let local_v4 = |ip: std::net::Ipv4Addr| {
@@ -72,6 +74,40 @@ impl Shield {
         self.engine.check_network_request(&request).should_block()
     }
 
+    fn resolved_denied(&self, url: &Url, origin: Option<&Url>, main_frame: bool) -> bool {
+        // Literal local hosts stay with local_service. This path only
+        // asks DNS about a name the URL did not already mark local.
+        if local_service(url) || matches!(url.host(), Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)))
+        {
+            return false;
+        }
+        if url.host_str() == Some(EXAMPLE) || url.host_str() == Some(AD) {
+            return false;
+        }
+        let Some(url::Host::Domain(name)) = url.host() else {
+            return true;
+        };
+        if !main_frame && origin.is_none() {
+            return false;
+        }
+        let port = url.port_or_known_default().unwrap_or(0);
+        let packed = match (name, port).to_socket_addrs() {
+            Ok(found) => found
+                .map(|addr| crate::model::resolved_local::address(addr.ip()))
+                .collect::<Vec<_>>(),
+            Err(_) => Vec::new(),
+        };
+        let origin = origin.cloned().unwrap_or_else(|| url.clone());
+        let facts = crate::model::resolved_local::Facts {
+            resolved: u32::from(!packed.is_empty() && port != 0),
+            origin_local: u32::from(local_service(&origin)),
+            same_origin: u32::from(url.origin() == origin.origin()),
+            port: u32::from(port),
+            main_frame: u32::from(main_frame),
+        };
+        crate::model::resolved_local::decide(facts, &packed).allow == 0
+    }
+
     pub fn respond(&self, top: Option<Url>, load: WebResourceLoad, count: &Cell<u32>) {
         let req = load.request();
         let url = req.url.as_url();
@@ -83,7 +119,7 @@ impl Shield {
                 let ty = format!("{:?}", req.destination).to_ascii_lowercase();
                 self.blocked(url, origin, &ty, req.method.as_str())
             });
-        if denied {
+        if denied || self.resolved_denied(url, top.as_ref(), req.is_for_main_frame) {
             let response = WebResourceResponse::new(url.clone());
             count.set(count.get().saturating_add(1));
             load.intercept(response).cancel();

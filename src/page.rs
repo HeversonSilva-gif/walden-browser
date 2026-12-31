@@ -3,14 +3,14 @@ use crate::{
     Wake,
     desktop::{self, Area, Graphics, Result},
     media,
-    model::{self, Id, PendingFrame, Surface, document, timing, web_url},
+    model::{self, Id, PendingFrame, Surface, document, privado, timing, web_url},
     network::Shield,
     permissions::Permissions,
     store::Link,
 };
 use servo::{
-    JSValue, LoadStatus, NavigationRequest, PermissionFeature, PermissionRequest, RenderingContext,
-    Servo, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
+    EmbedderControl, JSValue, LoadStatus, NavigationRequest, PermissionFeature, PermissionRequest,
+    RenderingContext, Servo, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
 };
 use std::{cell::Cell, rc::Rc, time::Instant};
 use url::Url;
@@ -45,6 +45,13 @@ fn feature_of(feature: PermissionFeature) -> Option<u32> {
 struct Delegate {
     id: Id,
     instance: u64,
+    // Marca do host, decidida pelo modelo antes do primeiro carregamento.
+    // O motor 0.9.0 não expõe uma opção privada no WebViewBuilder (a lista
+    // completa de métodos foi verificada na fonte publicada) — a marca
+    // governa as decisões do delegate e do host; o jar HTTP privado do
+    // create_http_states depende do patch reproduzível do motor, declarado
+    // como pendência no corpo do PR e em VALIDACAO.md.
+    private: bool,
     notices: Cell<Option<document::News>>,
     events: EventLoopProxy<Wake>,
     shield: Rc<Shield>,
@@ -144,6 +151,20 @@ impl WebViewDelegate for Delegate {
             request.deny()
         }
     }
+    fn show_embedder_control(&self, _: WebView, control: EmbedderControl) {
+        // O seletor de arquivos é o único controle do motor que expõe o
+        // sistema de arquivos ao conteúdo. Em aba privada a decisão é da
+        // regra (tipo DOWNLOAD) e a recusa é do delegate: o pedido recebe
+        // dismiss e fica registrado — nunca sem resposta. Nas demais abas o
+        // controle segue sem resposta, como em toda a pilha anterior.
+        if let EmbedderControl::FilePicker(picker) = control
+            && self.private
+            && privado::decide(privado::KIND_DOWNLOAD, true).allow == 0
+        {
+            picker.dismiss();
+            eprintln!("walden: seletor de arquivos recusado em aba privada");
+        }
+    }
     fn load_web_resource(&self, view: WebView, load: WebResourceLoad) {
         // The main request is the boundary for this document, including
         // reloads where Servo may omit the Started notification altogether.
@@ -195,6 +216,7 @@ impl Page {
         area: Area,
         shield: Rc<Shield>,
         permissions: Rc<Permissions>,
+        private: bool,
         hidden_test: bool,
         shared: Option<&Graphics>,
     ) -> Result<Self> {
@@ -210,6 +232,7 @@ impl Page {
         let delegate = Rc::new(Delegate {
             id,
             instance: document::token(),
+            private,
             notices: Cell::new(None),
             events: proxy,
             shield,
@@ -538,6 +561,12 @@ impl Page {
         )
     }
     pub fn begin_pip(&self, hit: u64, ticket: u64) {
+        // Uma aba privada não pede vídeo flutuante ao motor: o delegate
+        // recusa antes de qualquer script — a decisão é da regra (tipo PIP,
+        // consultada pelo host), aplicada também aqui na página.
+        if self.delegate.private {
+            return;
+        }
         self.query(media::float(hit, ticket), move |id, generation, v| {
             Wake::Float(id, generation, ticket, matches!(v, JSValue::Boolean(true)))
         });
@@ -562,7 +591,7 @@ impl Page {
         mask_title: bool,
         occupied: &[Area],
     ) -> Result<()> {
-        if self.pip.is_some() {
+        if self.pip.is_some() || self.delegate.private {
             return Ok(());
         }
         let title = if mask_title {

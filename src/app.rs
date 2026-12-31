@@ -2,7 +2,7 @@ use crate::{
     Wake, Waker, agent,
     desktop::{self, Area, Result},
     input, media,
-    model::{self, Action, Id, Panel, domain, op, suspension, timing},
+    model::{self, Action, Id, Panel, domain, op, privado, suspension, timing},
     network::Shield,
     page::{Capture, Page},
     permissions::Permissions,
@@ -262,6 +262,23 @@ impl Browser {
         self.link_in_space(id, self.ui.model.tab(id)?.space)
     }
 
+    // Abrir uma aba privada: a decisão é da regra (tipo OPEN) e a aplicação
+    // é do host — uma aba nova no espaço atual, marcada como privada antes
+    // do primeiro carregamento.
+    fn open_private_tab(&mut self, events: &ActiveEventLoop) {
+        if privado::decide(privado::KIND_OPEN, true).allow == 0 {
+            return;
+        }
+        let previous = self.ui.model.active();
+        self.act(events, Action(op::NEW, 0));
+        if self.ui.model.active() == previous {
+            self.ui.toast("Não foi possível criar uma nova aba privada.");
+            self.pending.redraw = true;
+            return;
+        }
+        self.ui.model.privado.mark(self.ui.model.active());
+    }
+
     fn link_in_space(&self, id: Id, space: u32) -> Option<Link> {
         let page = self.ui.pages.get(&id)?;
         if page.url.is_empty() || page.url == "about:blank" {
@@ -384,6 +401,7 @@ impl Browser {
                     .build()
             });
             let shared = (load.share_graphics != 0).then_some(&self.shell.gfx);
+            let private = self.ui.model.privado.is(id);
             match Page::new(
                 events,
                 &self.shell.window,
@@ -394,6 +412,7 @@ impl Browser {
                 self.area,
                 self.shield.clone(),
                 self.permissions.clone(),
+                private,
                 self.testing,
                 shared,
             ) {
@@ -494,7 +513,7 @@ impl Browser {
                 && let Some(url) = location.as_ref().filter(|url| web_url(url))
             {
                 let space = self.ui.model.tab(id).map_or(0, |tab| tab.space);
-                self.ui.record_visit(space, &info.title, url);
+                self.ui.record_visit(id, space, &info.title, url);
             }
         }
         if plan.forget_resume != 0 {
@@ -571,6 +590,14 @@ impl Browser {
         if id == 0 {
             return;
         }
+        // Fechar uma aba privada é descarte total: a decisão é da regra
+        // (tipo DISCARD) e a aplicação é do host — a marca sai do modelo e
+        // o webview cai com o drop_view acima.
+        if self.ui.model.privado.is(id)
+            && privado::decide(privado::KIND_DISCARD, true).allow != 0
+        {
+            self.ui.model.privado.discard(id);
+        }
         if effects.clear_find != 0 {
             self.clear_find();
         }
@@ -636,6 +663,9 @@ impl Browser {
         }
         if effects.remember != 0
             && let Some(link) = previous
+            // Uma aba privada nunca entra na lista de reabrir: fechar é
+            // descarte total, decidido pela regra e aplicado abaixo.
+            && !self.ui.model.privado.is(effects.remember)
         {
             self.ui.closed.insert(effects.remember, link);
         }
@@ -705,6 +735,7 @@ impl Browser {
                 self.ui.journal_action(code, answer);
                 self.pending.redraw = true;
             }
+            Command::Control(privado::PRV_OPEN, _) => self.open_private_tab(events),
             Command::Control(code @ 140..=143, space) => return self.arrange_players(code, space),
             Command::Inspect(kind, id, ticket) => self.gesture(events, kind, id, ticket),
             Command::Act(Action(op::SLEEP, id)) => self.gesture(events, 1, id, 0),

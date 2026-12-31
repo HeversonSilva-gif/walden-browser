@@ -203,7 +203,13 @@ impl Interface {
     // The address never crosses the FFI: the host reduces a completed load
     // to flags and counts, Blood decides what survives, and only survivors
     // gain a record, newest first. A refused visit changes nothing on disk.
-    pub(crate) fn record_visit(&mut self, space: u32, title: &str, url: &Url) {
+    // A recusa come antes: a aba privada não grava visita — a decisão é da
+    // regra (tipo HISTORY), a aplicação é do host.
+    pub(crate) fn record_visit(&mut self, id: Id, space: u32, title: &str, url: &Url) {
+        let private = self.model.privado.is(id);
+        if crate::model::privado::decide(crate::model::privado::KIND_HISTORY, private).allow == 0 {
+            return;
+        }
         if self.historico_sealed
             || space == 0
             || url.as_str().len() > 8192
@@ -504,6 +510,7 @@ impl Interface {
                         home: page.url.is_empty().into(),
                         video: page.local_video().into(),
                         favicon: page.icon.is_some().into(),
+                        privacy: self.model.privado.is(tab.id).into(),
                         ..Default::default()
                     }
                 });

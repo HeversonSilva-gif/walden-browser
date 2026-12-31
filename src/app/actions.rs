@@ -339,6 +339,14 @@ impl Browser {
                     .current()
                     .take_while(|_| !pending)
                     .filter_map(|tab| {
+                        // A aba privada não entra em sessão salva: a decisão
+                        // é da regra, aplicada aqui — nada do passeio vira
+                        // registro em disco.
+                        if model.privado.is(tab.id)
+                            && privado::decide(privado::KIND_SESSION, true).allow == 0
+                        {
+                            return None;
+                        }
                         let page = self.link_in_space(tab.id, tab.space)?;
                         let row = domain::SessionRow {
                             id: tab.id,
@@ -678,6 +686,16 @@ impl Browser {
         ticket: u64,
         ok: bool,
     ) {
+        // Uma resposta de vídeo para uma aba privada não abre janela: a
+        // decisão é da regra; o host devolve o vídeo à aba e nada flutua.
+        if self.ui.model.privado.is(id)
+            && privado::decide(privado::KIND_PIP, true).allow == 0
+        {
+            if let Some(p) = self.views.get(&id) {
+                p.script(media::restore(ticket));
+            }
+            return;
+        }
         let plan = self
             .ui
             .model
@@ -773,10 +791,18 @@ impl Browser {
         if plan.pip_full != 0 {
             self.ui.toast("Já há 25 vídeos flutuantes.");
         }
-        if plan.begin_pip != 0
-            && let Some(hit) = hit
-        {
-            page.begin_pip(hit, ticket);
+        if plan.begin_pip != 0 {
+            // PiP é desabilitado em aba privada: a decisão é da regra e a
+            // aplicação é do host — a recusa fica visível, sem janela nova.
+            let private = self.ui.model.privado.is(id);
+            if privado::decide(privado::KIND_PIP, private).allow != 0
+                && let Some(hit) = hit
+            {
+                page.begin_pip(hit, ticket);
+            } else if private {
+                self.ui.toast("O modo privado não abre vídeo flutuante.");
+                return;
+            }
         }
         if (plan.play != 0 || plan.mute != 0) && hit.is_some() {
             page.script(media::control(hit, plan.mute != 0));

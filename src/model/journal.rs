@@ -77,6 +77,15 @@ impl Interface {
                 event.omitted = event.omitted.saturating_add(1);
                 continue;
             };
+            // A aba privada nunca entra na cópia de recuperação: a recusa é
+            // da regra (tipo CHECKPOINT) e fica audível como omissão — o
+            // passeio da sessão privada não deixa cópia em disco.
+            if self.model.privado.is(tab.id)
+                && super::privado::decide(super::privado::KIND_CHECKPOINT, true).allow == 0
+            {
+                event.omitted = event.omitted.saturating_add(1);
+                continue;
+            }
             let slot = tab.space.wrapping_sub(1) as usize;
             if slot >= pages.len() || cards.len() >= 256 {
                 event.rejected = 1;
@@ -364,6 +373,26 @@ mod tests {
             (0, 4, 0)
         );
         assert!(denied.bytes > 0);
+    }
+
+    #[test]
+    fn a_private_tab_is_refused_by_the_rule_and_never_reaches_the_copy() {
+        let mut ui = fixture();
+        tab(&mut ui, 1, 0, 1);
+        tab(&mut ui, 2, 0, 1);
+        ui.model.privado.mark(1);
+        let mut event = Event {
+            kind: 167,
+            ..Default::default()
+        };
+        let mut pages = Pages::default();
+        let rows = ui.journal_cards(&mut event, &mut pages);
+        // A aba comum segue para a cópia; a privada vira omissão audível e
+        // não deixa página, título nem endereço em nenhum espaço.
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].space, 2);
+        assert_eq!(event.omitted, 1);
+        assert!(pages[0].is_empty() && pages[1].len() == 1);
     }
 
     #[test]

@@ -8,6 +8,7 @@ pub(crate) mod journal;
 pub(crate) mod leaving;
 pub(crate) mod library;
 pub(crate) mod locate;
+pub(crate) mod permissoes;
 pub(crate) mod review;
 pub(crate) mod suspension;
 pub(crate) mod tiles;
@@ -95,8 +96,10 @@ pub enum Panel {
     Resources,
     Search,
     Updates,
-    // 11 and 12 are the next free ids. 12 is the leave panel; 13 is in-page.
+    // 11 is the history panel. 12 is the leave panel; 13 is in-page.
+    // 14 organizes the persisted per-origin permission decisions.
     Historico = 11,
+    Permissoes = 14,
     InPage = 13,
 }
 

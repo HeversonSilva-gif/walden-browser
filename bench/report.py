@@ -110,10 +110,10 @@ def validate(rows, *, startup=False, legacy_visibility=False):
     # Os cenários exigidos vêm das observações aceitas: assim a bateria padrão
     # continua válida sem 20/50 abas, e uma série de muitas abas vale sozinha.
     kinds = ("single","five") if startup else tuple(dict.fromkeys(k for _,k,_ in accepted))
-    # A contagem de rodadas vem dos próprios dados: o padrão do protocolo é
-    # ROUNDS, e rodadas extras (decisão de quem executa) formam o retângulo
-    # completo de 1 até a maior rodada presente.
-    rounds = range(1, max(r["round"] for r in rows)+1)
+    # O mínimo de rodadas é o do protocolo (ROUNDS), não o que os dados trazem;
+    # rodadas extras (decisão de quem executa) formam o retângulo completo de 1
+    # até a maior rodada presente.
+    rounds = range(1, max(ROUNDS[-1], *(r["round"] for r in rows))+1)
     expected=set(itertools.product(BROWSERS,kinds,rounds))
     missing=expected.difference(accepted)
     if missing or len(accepted)!=len(expected):

@@ -8,6 +8,12 @@ use super::{HOST_ORIGIN, checked, ffi, gate};
 pub(crate) const HIST_RECORD: u32 = 184;
 pub(crate) const HIST_PURGE: u32 = 185;
 
+// Panel commands the host applies, mirrored from core/historico.blood:
+// opcodes 180..189 belong to the history; 180 clear, 181 toggle, 182 window.
+pub(crate) const HIST_CLEAR: u32 = 180;
+pub(crate) const HIST_TOGGLE: u32 = 181;
+pub(crate) const HIST_WINDOW: u32 = 182;
+
 pub(crate) struct Visit {
     pub query: bool,
     pub fragment: bool,

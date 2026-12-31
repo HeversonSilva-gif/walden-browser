@@ -9,6 +9,7 @@ use crate::{
     ui::{Command, Interface, paint_primary},
 };
 use egui::{Align2, FontId, Id, Key, Rect, Ui, UiBuilder, pos2, vec2};
+use std::borrow::Cow;
 
 use Face::*;
 

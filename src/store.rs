@@ -1,6 +1,7 @@
 //! Local profile, encrypted for the current Windows user. There is no credentials schema.
 use crate::dpapi::protect;
 pub(crate) mod checkpoint;
+pub(crate) mod historico;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,

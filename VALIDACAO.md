@@ -150,3 +150,23 @@ A aba privada (`Ctrl+N`) é uma promessa de não persistência: a regra em Blood
 7. Registre o resultado nesta seção, com data e versão do binário.
 
 Até essa execução, o resultado do modo privado segue **não confirmado**. O jar HTTP privado do motor (`create_http_states`) e o `_private_storage_directory` dependem de marcação do webview no lado do motor: o `WebViewBuilder` do servo 0.9.0 não expõe opção privada (verificado na fonte publicada), e a marca atual é do lado do host — é onde ela fica nesta versão: **não há patch do motor na Frente B** (o PR-B4 é o descarte de cookies por troca de espaço, 100% no host, como decidido na revisão da spec de 31/12/2026). A limitação herdada — caches do motor que a marca do host não alcança — é o que os passos acima monitoram.
+
+## Cookies descartados na troca de espaço (em validação)
+
+Trocar de espaço descarta os jars de cookie do motor em memória. A decisão é da regra Blood `walden_cookies_v1` (`core/cookies.blood`): uma troca real de espaço (1→2, 1→3 e voltas) autoriza o descarte dos dois jars — público e privado; evento desconhecido, espaço fora do contrato e troca para o mesmo espaço não descartam nada (falha fechada). O host aplica com a API pública do motor (`Servo::site_data_manager().clear_cookies()`, que limpa os dois jars) e avisa na barra: "Cookies descartados na troca de espaço". Nenhum cookie persiste em disco nesta versão (`temporary_storage`); a limitação declarada é que o descarte é **por troca**, não partição — até a primeira troca da sessão, os espaços compartilham os mesmos cookies. O motor não expõe contagens do jar, então o registro auditável é o evento (linha `evento 210` no log do host), não um total de cookies ou bytes.
+
+**O que foi verificado no sandbox (Linux):** 72 testes Python dos scripts, `python -B scripts/revisar.py --indice` sem alertas, `git diff --cached --check`. `blood check`/`blood test`, `cargo test` e `cargo fmt --check` não rodam neste sandbox (sem toolchain Windows; `.obvious/obvious.md`).
+
+**O que falta (execução em Windows x64):** `blood check` e `blood test` da regra nova; `cargo test` dos testes novos (`a_workspace_switch_discards_both_jars_in_memory`, `an_unknown_event_or_space_fails_closed`, `switching_to_the_same_workspace_discards_nothing`, em `src/model/cookies.rs`); `cargo fmt --check`.
+
+**Verificação do descarte (procedimento, não simulável no sandbox):**
+
+1. Compile e abra o navegador com um perfil descritível e um site de teste que fixe um cookie de sessão visível (por exemplo, um endereço local que registre o valor recebido).
+2. Visite o site no espaço Pessoal e anote o estado de sessão do site.
+3. Troque para Trabalho e confirme o aviso "Cookies descartados na troca de espaço" e a linha `evento 210` no log. Visite o mesmo site: o estado de sessão deve vir zerado.
+4. Torne a fixar o cookie em Trabalho e volte a Pessoal: o estado deve vir zerado de novo — o descarte vale nos dois sentidos.
+5. Confirme que nada de cookie foi a disco: nenhuma gravação nova em `%LOCALAPPDATA%\Walden` na troca (o perfil só é escrito por ações explícitas da interface) e nenhum arquivo `cookie_jar.json` em lugar algum.
+6. Feche e reabra o navegador sem trocar de espaço: nenhum cookie da sessão anterior deve sobreviver (o jar é só memória; a confirmação do comportamento real de `temporary_storage` — risco R2 — fecha este item).
+7. Registre o resultado nesta seção, com data e versão do binário.
+
+Até essa execução, o resultado do descarte por troca de espaço segue **não confirmado**.

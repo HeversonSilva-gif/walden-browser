@@ -95,6 +95,14 @@ A promessa é de não persistência: enquanto a aba privada estiver aberta, o Wa
 
 Fechar a aba descarta a sessão dela. O que sobra no computador se limita ao que o motor já joga fora em qualquer aba: os dados do motor ficam em armazenamento temporário e nada vai para `%LOCALAPPDATA%\Walden` além do que as abas comuns e as suas escolhas explícitas gravam. Ainda assim, o Walden é uma alpha: evite contas reais e dados pessoais também no modo privado — os limites estão no [relatório de validação](../VALIDACAO.md#modo-privado-por-aba-em-validação).
 
+## Cookies e a troca de espaços
+
+Os cookies não têm partição por espaço nesta versão: o motor guarda um par de jars em memória (público e privado), e os espaços compartilham a mesma navegação.
+
+O que a troca de espaço faz é **descartar**: ao trocar de Pessoal para Trabalho (ou para Estudos), os jars em memória são limpos — sites que dependiam de sessão voltam ao estado desligado nos dois lados da troca. A decisão é da regra `walden_cookies_v1` (`core/cookies.blood`) e a aplicação fica no host, sem alteração no motor. Nenhum cookie vai a disco nesta versão.
+
+A limitação é declarada: o descarte é **por troca**, não partição. Até a primeira troca da sessão, o mesmo site visitado em dois espaços compartilha os mesmos cookies — abrir o site em Pessoal e depois em Trabalho, antes de qualquer troca, é a mesma sessão para o site. Se a sua barra indicar "Cookies descartados na troca de espaço", o descarte acabou de acontecer.
+
 ## Quando o computador ficar lento
 
 Pressione **Shift + Esc** ou abra **⋯ → Recursos e abas**. A RAM privada indica quanto da memória física é de uso exclusivo do aplicativo e dos seus processos diretos de conteúdo. A CPU mostra a fração da capacidade total do computador ocupada por esse grupo. O iniciador do portátil e o Ollama ficam fora da conta. A primeira leitura de CPU requer duas amostras. Ela recomeça se um processo mudar. Feche o painel com **Esc**.
@@ -111,7 +119,7 @@ Para entender o peso dos outros navegadores abertos, use o [diagnóstico local d
 
 O agente é opcional. Com o [Ollama](https://ollama.com/) em execução, informe o nome de um modelo local já instalado, conforme `ollama list`. Se quiser incluir um trecho da página, selecione o texto, autorize uma leitura e confira a prévia antes de enviar. O agente não tem controle sobre o navegador.
 
-- **Dados locais.** O Windows protege o perfil com DPAPI no contexto da sua conta. Rascunhos não salvos ficam na memória. Os espaços separam a organização das abas e compartilham a sessão de navegação.
+- **Dados locais.** O Windows protege o perfil com DPAPI no contexto da sua conta. Rascunhos não salvos ficam na memória. Os espaços separam a organização das abas; os cookies em memória são descartados a cada troca de espaço e nada deles vai a disco.
 - **Conexões.** As buscas confirmadas na barra de endereços usam o DuckDuckGo. O agente consulta o Ollama local quando você envia uma pergunta. A busca interna do espaço usa os dados locais.
 - **Proteção de rede.** O escudo usa [adblock-rust](https://github.com/brave/adblock-rust) e uma [lista reduzida de regras](../assets/filtros.txt). A cobertura é parcial. Não há filtros cosméticos nem atualização automática dessas listas.
 

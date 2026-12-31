@@ -72,6 +72,14 @@ Abra **⋯ → Histórico** para ver, do mais recente para o mais antigo, os end
 
 A retenção padrão mantém os registros por 90 dias, com teto de 5.000 no total. No painel, desligue **Registrar páginas visitadas** para parar de gravar, escolha **Manter por** entre as janelas disponíveis ou use **Limpar agora** para apagar os registros deste espaço. O que já passou da janela sai quando você reabre o navegador, muda a opção ou visita uma página — com o registro desligado, a escolhida continua apagando.
 
+## Permissões das páginas
+
+Câmera, microfone, notificações e geolocalização começam **negados** para toda página. Quando uma página pede uma dessas quatro permissões, o Walden nega e guarda a decisão: a origem aparece em **⋯ → Opções → Permissões**, com o recurso pedido e o estado atual.
+
+No painel, toque em uma decisão para alternar entre **permitido** e **negado** — a página passa a receber a mesma resposta sem perguntar de novo. O botão **Revogar** apaga o registro: a origem volta à negação padrão e deixa de aparecer na lista. A decisão vale para a origem exata (por exemplo, `https://exemplo.org:8443` — trocar de porta é trocar de decisão) e para os três espaços. Tudo fica só neste computador, protegido pela sua conta do Windows junto com o resto do perfil.
+
+Os demais pedidos do motor (armazenamento, MIDI, Bluetooth e outros) continuam negados incondicionalmente e não aparecem no painel.
+
 ## Quando o computador ficar lento
 
 Pressione **Shift + Esc** ou abra **⋯ → Recursos e abas**. A RAM privada indica quanto da memória física é de uso exclusivo do aplicativo e dos seus processos diretos de conteúdo. A CPU mostra a fração da capacidade total do computador ocupada por esse grupo. O iniciador do portátil e o Ollama ficam fora da conta. A primeira leitura de CPU requer duas amostras. Ela recomeça se um processo mudar. Feche o painel com **Esc**.

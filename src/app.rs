@@ -2,7 +2,7 @@ use crate::{
     Wake, Waker, agent,
     desktop::{self, Area, Result},
     input, media,
-    model::{self, Action, Id, Panel, domain, op, privado, suspension, timing},
+    model::{self, Action, Id, Panel, cookies, domain, op, privado, suspension, timing},
     network::Shield,
     page::{Capture, Page},
     permissions::Permissions,
@@ -286,6 +286,21 @@ impl Browser {
         self.ui.toast(
             "Aba privada: nada vai para o histórico, a sessão ou a recuperação. Nesta versão, cookies e cache do motor são os mesmos das abas comuns.",
         );
+    }
+
+    // O descarte é por troca, não partição: até a primeira troca, os
+    // espaços compartilham os cookies da sessão. O motor não expõe
+    // contagens — o registro auditável é o evento 210, não um total.
+    fn discard_cookies(&mut self, from: u32, to: u32) {
+        if cookies::decide(cookies::EVENT_SWITCH, from, to).allow == 0 {
+            return;
+        }
+        if let Some(servo) = &self.servo {
+            servo.site_data_manager().clear_cookies(None);
+        }
+        eprintln!("walden: evento 210 descartou os jars de cookie em memória (troca de espaço)");
+        self.ui.toast("Cookies descartados na troca de espaço.");
+        self.pending.redraw = true;
     }
 
     fn link_in_space(&self, id: Id, space: u32) -> Option<Link> {
@@ -656,6 +671,7 @@ impl Browser {
         } else {
             None
         };
+        let space = self.ui.model.session.space;
         let effects = self.ui.act(action, self.testing, previous.is_some());
         if effects.accepted == 0 {
             if effects.warn_panel != 0 {
@@ -664,6 +680,12 @@ impl Browser {
                 self.pending.redraw = true;
             }
             return;
+        }
+        // A troca de espaço é o gatilho do descarte decidido pela regra
+        // walden_cookies_v1 (core/cookies.blood): os jars público e privado
+        // do motor são limpos em memória e nada de cookie persiste.
+        if self.ui.model.session.space != space {
+            self.discard_cookies(space, self.ui.model.session.space);
         }
 
         let id = self.ui.model.active();

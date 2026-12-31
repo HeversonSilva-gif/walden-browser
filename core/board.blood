@@ -241,7 +241,7 @@ priv fn updates_board(mut doc: Document, state: BoardState, version: str, report
 
 priv fn spaces_board(mut doc: Document, space: u32) {
     heading(mut doc, "Espaços", "profile")
-    paragraph(mut doc, "Cada espaço separa abas, notas, sessões e favoritos. Os sites compartilham a mesma sessão de navegação.")
+    paragraph(mut doc, "Cada espaço separa abas, notas, sessões e favoritos. Ao trocar de espaço, os cookies em memória são descartados; até a primeira troca da sessão, os sites compartilham a mesma navegação.")
     gap(mut doc, 6.0)
     choice(mut doc, VisualRoute { code: 4, arg: 1 }, "profile", "Pessoal", 41.0, space == 1)
     choice(mut doc, VisualRoute { code: 4, arg: 2 }, "bag", "Trabalho", 41.0, space == 2)

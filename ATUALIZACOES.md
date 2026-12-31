@@ -44,6 +44,10 @@ As buscas confirmadas na barra de endereços passam a usar o mecanismo escolhido
 
 O menu da página (botão direito) ganhou **Salvar página como imagem**: um PNG vai para a pasta escolhida no diálogo nativo "Salvar como" do Windows — fora do perfil (`%LOCALAPPDATA%\Walden`); em aba privada o comando é recusado com um aviso. A permissão é regra em Blood (`walden_pagina_imagem_v1`, `core/pagina_imagem.blood`): aba comum e viva permite; aba privada nega (nada toca o disco); estado desconhecido nega em falha fechada. Limitações declaradas do motor Servo 0.9.0: não há impressão nem PDF (o comando não existe no motor), e o PNG cobre o viewport — o que está visível na aba — não a página inteira rolada; PNG não é PDF. A decisão de revisar e mesclar continua do mantenedor.
 
+### Downloads indisponíveis com aviso
+
+O Walden não baixa arquivos nesta versão: o motor Servo 0.9.0 não expõe callback de download ao aplicativo (verificado nas fontes publicadas), e o cabeçalho de resposta que marca um download é invisível ao embedder. O que muda nesta versão: navegações da própria aba que parecem download — pela extensão do endereço, numa lista conservadora de instaladores, pacotes e arquivos compactados mantida no host — são recusadas pela regra Blood `walden_download_v1` (`core/download.blood`) com o aviso “Downloads indisponíveis nesta versão.” em vez de página vazia; navegações de quadros embutidos e esquemas não web seguem o comportamento de antes. Nenhum byte é salvo nem por esta versão nem por conta do aplicativo. Se a validação em Windows mostrar falsos positivos intoleráveis, o recurso se reduz ao aviso sem heurística — ou à limitação declarada —, decisão do mantenedor. A decisão de revisar e mesclar continua do mantenedor.
+
 ### De onde vêm os pacotes
 
 | Configuração do portátil | Comportamento |

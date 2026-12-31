@@ -92,6 +92,10 @@ No menu da página (botão direito), **Salvar página como imagem** grava um PNG
 
 Limitações desta versão, do motor Servo 0.9.0: não há impressão nem PDF (o comando não existe no motor), e o PNG captura o **viewport** — a parte visível da página — não a página inteira rolada. PNG não é PDF: se você precisa de um documento paginado, esta versão ainda não oferece; quando o motor expor impressão, o recurso pode virar outra proposta.
 
+## Baixar arquivos
+
+O Walden não baixa arquivos nesta versão: o motor Servo 0.9.0 não expõe download ao aplicativo (o comando não existe no motor), e reimplementar a rede por conta do navegador não é uma troca aceitável. Quando um link parece de download — pela extensão do endereço, limitada a instaladores, pacotes e arquivos compactados — e a navegação vem da própria aba (não de um quadro embutido na página), o Walden recusa a navegação e mostra o aviso **“Downloads indisponíveis nesta versão.”** em vez de uma página vazia ou de uma falha silenciosa. A decisão é da regra Blood `walden_download_v1` (`core/download.blood`) e nada é gravado no computador. Se o endereço recusado era uma página comum (a extensão sozinha não garante nada), abra o link de novo ou informe o site ao relato do projeto — o aviso é uma heurística, e ela pode errar.
+
 ## Modo privado por aba
 
 Pressione <kbd>Ctrl</kbd> + <kbd>N</kbd> para abrir uma aba privada. Na lista de abas, ela mostra o ícone de privacidade e anuncia o status **Privada** para leitores de tela; uma aba fixada continua com o ponto de fixação.

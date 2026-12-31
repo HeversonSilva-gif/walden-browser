@@ -4,6 +4,7 @@ pub(crate) mod board;
 pub(crate) mod busca;
 pub(crate) mod cookies;
 pub(crate) mod document;
+pub(crate) mod download;
 pub(crate) mod domain;
 pub(crate) mod historico;
 pub(crate) mod journal;
@@ -206,6 +207,9 @@ pub mod op {
     // 240..249 is the save-page-image range. 240 is the menu command; the
     // permission decision is walden_pagina_imagem_v1.
     pub const SAVE_PAGE_IMAGE: u32 = 240;
+    // 250..259 is the download-consent range. There is no user command: the
+    // navigation refusal is decided by walden_download_v1 and the host
+    // shows the localized warning instead of a blank page.
 }
 
 impl Action {

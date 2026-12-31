@@ -1,0 +1,62 @@
+namespace walden
+
+// File choice stays in Blood. The host reports whether the engine named
+// the requesting origin. A missing origin never borrows the tab URL.
+priv const FILE_DENY: u32 = 0
+priv const FILE_ALLOW: u32 = 1
+priv const FILE_ASK: u32 = 2
+
+priv const FILE_PENDING: u32 = 0
+priv const FILE_ACCEPT: u32 = 1
+priv const FILE_REFUSE: u32 = 2
+
+@repr(C) @derive(Copy)
+pub struct FileAsk {
+    origin_known: u32 = 0
+    answer: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct FileDecision {
+    verdict: u32 = 0
+    show: u32 = 0
+    hand: u32 = 0
+    hide: u32 = 0
+}
+
+priv fn file_deny() -> FileDecision {
+    FileDecision { verdict: FILE_DENY }
+}
+
+priv fn file_prefix(origin: [u8], prefix: str) -> bool {
+    if origin.len() < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if origin[i] != prefix.byte(i) { return false }
+    }
+    true
+}
+
+priv fn file_origin_ok(origin: [u8]) -> bool {
+    if origin.len() < 8 || origin.len() > 253 { return false }
+    let start: u64 = if file_prefix(origin, "https://") { 8 } else if file_prefix(origin, "http://") { 7 } else { 0 }
+    if start == 0 || start >= origin.len() { return false }
+    let host: u32 = 0
+    for i in start..origin.len() {
+        let c = origin[i]
+        if c <= 32 || c == 47 || c == 63 || c == 35 || c == 64 || c == 92 { return false }
+        host = host + 1
+    }
+    host != 0
+}
+
+@export("walden_file_choice_v1")
+pub fn file_choice(ask: FileAsk, origin: [u8]) -> FileDecision {
+    if ask.origin_known == 0 { return file_deny() }
+    if !file_origin_ok(origin) { return file_deny() }
+    if ask.answer == FILE_REFUSE { return file_deny() }
+    if ask.answer == FILE_ACCEPT {
+        return FileDecision { verdict: FILE_ALLOW, hand: 1 }
+    }
+    if ask.answer != FILE_PENDING { return file_deny() }
+    FileDecision { verdict: FILE_ASK, show: 1, hide: 1 }
+}

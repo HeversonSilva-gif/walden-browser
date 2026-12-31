@@ -74,6 +74,15 @@ pub enum Command {
     Follow(Link),
     Restore(usize, Option<u64>),
     TabMenu(Id, egui::Pos2),
+    Ask(u32),
+}
+
+#[derive(Clone, Debug)]
+pub struct AskView {
+    pub kind: u32,
+    pub origin: String,
+    pub message: String,
+    pub prompt: String,
 }
 
 pub struct Interface {
@@ -104,6 +113,7 @@ pub struct Interface {
     pub message: Option<(String, Instant)>,
     pub rail_start: usize,
     pub updates: crate::updates::Updates,
+    pub ask: Option<AskView>,
 }
 
 impl Interface {
@@ -140,6 +150,7 @@ impl Interface {
             message: None,
             rail_start: 0,
             updates: Default::default(),
+            ask: None,
         };
         ui.load_journal();
         if let Some(w) = warning {

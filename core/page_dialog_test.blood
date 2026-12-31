@@ -1,0 +1,38 @@
+namespace walden
+
+test "an unknown dialog origin is denied even when a tab URL is supplied" {
+    let tab = std.bytes.of_str("https://exemplo.test")
+    let hidden = DialogAsk { kind: 1, origin_known: 0 }
+    let decided = page_dialog(hidden, tab)
+    assert decided.verdict == 0 && decided.show == 0 && decided.hide == 0
+    let confirm = DialogAsk { kind: 2, origin_known: 0 }
+    assert page_dialog(confirm, tab).show == 0
+}
+
+test "alert and confirm show only for a named origin" {
+    let origin = std.bytes.of_str("https://dialogo.test")
+    let alert = page_dialog(DialogAsk { kind: 1, origin_known: 1 }, origin)
+    assert alert.verdict == 1 && alert.show == 1 && alert.hide == 1
+    let confirm = page_dialog(DialogAsk { kind: 2, origin_known: 1 }, origin)
+    assert confirm.show == 1 && confirm.hide == 1
+    let prompt = page_dialog(DialogAsk { kind: 3, origin_known: 1 }, origin)
+    assert prompt.show == 1
+}
+
+test "opaque origins and unknown dialog kinds fail closed" {
+    let known = DialogAsk { kind: 1, origin_known: 1 }
+    assert page_dialog(known, std.bytes.of_str("https://exemplo.test/alerta")).verdict == 0
+    assert page_dialog(known, std.bytes.of_str("about:blank")).verdict == 0
+    let odd = DialogAsk { kind: 9, origin_known: 1 }
+    assert page_dialog(odd, std.bytes.of_str("https://dialogo.test")).verdict == 0
+}
+
+test "dialog answers stay bound to the named origin" {
+    let origin = std.bytes.of_str("https://dialogo.test")
+    let ok = page_dialog(DialogAsk { kind: 2, origin_known: 1, answer: 1 }, origin)
+    assert ok.verdict == 2 && ok.show == 0
+    let cancel = page_dialog(DialogAsk { kind: 2, origin_known: 1, answer: 2 }, origin)
+    assert cancel.verdict == 3 && cancel.show == 0
+    let hidden_ok = page_dialog(DialogAsk { kind: 1, origin_known: 0, answer: 1 }, origin)
+    assert hidden_ok.verdict == 0
+}

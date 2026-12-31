@@ -1,0 +1,63 @@
+# Verificações mecânicas do projeto: núcleo Blood, testes Python, revisão do índice e formatação Rust.
+# Não compila o Servo (limites de disco e cache do runner — ver docs/DESENVOLVIMENTO.md).
+name: Verificações
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verificacoes:
+    name: Verificações do Walden
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Obtém o código
+        uses: actions/checkout@v4
+
+      - name: Restaura as ferramentas fixadas
+        uses: actions/cache@v4
+        with:
+          path: .tools
+          key: walden-tools-blood-0.0.25-llvm-21.1.8-gst-1.28.10
+
+      - name: Prepara as dependências fixadas
+        shell: pwsh
+        run: .\scripts\preparar.ps1
+
+      - name: Núcleo Blood (check, test, lint)
+        shell: pwsh
+        run: |
+          . .\scripts\ambiente.ps1
+          Push-Location core
+          blood check
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          blood test
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          blood lint
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Pop-Location
+
+      - name: Testes Python dos scripts
+        shell: pwsh
+        run: python -B -m unittest discover -s scripts -p "test_*.py"
+
+      - name: Testes Python do protocolo de medição
+        shell: pwsh
+        run: python -B -m unittest discover -s bench -p "test_*.py"
+
+      - name: Revisão do índice
+        shell: pwsh
+        run: python -B scripts\revisar.py --indice
+
+      - name: Formatação Rust
+        shell: pwsh
+        run: |
+          cargo fmt --package walden --check
+          cargo fmt --manifest-path updater\Cargo.toml --check

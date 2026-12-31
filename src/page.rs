@@ -3,7 +3,7 @@ use crate::{
     Wake,
     desktop::{self, Area, Graphics, Result},
     media,
-    model::{self, Id, PendingFrame, Surface, document, permissoes, timing, web_url},
+    model::{self, Id, PendingFrame, Surface, document, timing, web_url},
     network::Shield,
     permissions::Permissions,
     store::Link,
@@ -110,35 +110,31 @@ impl WebViewDelegate for Delegate {
         self.notice(|n| n.crashed = 1);
     }
     fn request_permission(&self, view: WebView, request: PermissionRequest) {
-        // Só as quatro features expostas chegam à regra; as demais mantêm a
-        // negação incondicional que o Walden sempre aplicou.
-        let Some(feature) = feature_of(request.feature()) else {
-            request.deny();
-            return;
-        };
         // A decisão é da regra, chaveada pela origem exata da página
-        // (esquema://host:porta). Página sem origem web nunca é permitida.
+        // (esquema://host:porta); o plano puro (src/permissions.rs) cobre
+        // a negação incondicional das features não expostas e o registro
+        // da primeira negação. Página sem origem web nunca é permitida.
+        let feature = feature_of(request.feature());
         let origin = view
             .url()
             .filter(web_url)
             .map(|url| url.origin().ascii_serialization());
-        let saved = origin
-            .as_ref()
-            .map_or(0, |origin| self.permissions.state(origin, feature));
-        let decision = permissoes::decide(permissoes::CLASS_PAGE, feature, saved);
-        if decision.allow == 1 {
-            request.allow();
-            return;
-        }
-        request.deny();
-        // A primeira negação fica registrada para o painel Permissões: o
-        // host persiste a decisão e espelha de volta neste handle.
-        if saved == 0
-            && let Some(origin) = origin
-        {
-            let _ = self
-                .events
-                .send_event(Wake::Permission(self.id, self.instance, feature, origin));
+        let saved = match (&feature, &origin) {
+            (Some(feature), Some(origin)) => self.permissions.state(origin, *feature),
+            _ => 0,
+        };
+        match permissions::plan(feature, origin, saved) {
+            permissions::Plan::Allow => request.allow(),
+            permissions::Plan::DenyAndRecord { origin, feature } => {
+                request.deny();
+                // A primeira negação fica registrada para o painel
+                // Permissões: o host persiste a decisão e espelha de
+                // volta neste handle.
+                let _ = self
+                    .events
+                    .send_event(Wake::Permission(self.id, self.instance, feature, origin));
+            }
+            permissions::Plan::Deny | permissions::Plan::DenyUnexposed => request.deny(),
         }
     }
     fn request_navigation(&self, _: WebView, request: NavigationRequest) {

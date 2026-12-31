@@ -146,7 +146,7 @@ priv fn visual_plan(session: Session, input: VisualInput) -> VisualPlan {
     // A stale or unknown panel must never expose a private body during presentation.
     let state = session
     if state.panel == LEAVE_PANEL { state.focus = 0 }
-    else if state.focus != 0 || (state.panel > 11 && state.panel != LOCATE_PANEL) || (state.presentation != 0 && state.panel != 6 && state.panel != 7) {
+    else if state.focus != 0 || (state.panel > 14 && state.panel != LOCATE_PANEL) || (state.presentation != 0 && state.panel != 6 && state.panel != 7) {
         state.panel = 0
     }
     let width = visual_extent(input.width)

@@ -214,7 +214,7 @@ pub fn panel_list(view: PanelViewport, rows: [BoardRow]) -> PanelList {
     if !((view.panel == 5 && (row.widget == 17 || row.widget == 19)) ||
          (view.panel == RESOURCES && row.widget == 15) ||
          (view.panel == 9 && row.widget == 1) ||
-         ((view.panel == 4 || view.panel == 9 || view.panel == 11) && row.widget == 18)) { return plan }
+         ((view.panel == 4 || view.panel == 9 || view.panel == 11 || view.panel == 14) && row.widget == 18)) { return plan }
     if !(row.height > 0.0 && row.height <= 4096.0 && view.gap >= 0.0 && view.gap <= 4096.0) { return plan }
     plan.stride = row.height + view.gap
     if view.button > 0.0 && view.button <= 4096.0 {

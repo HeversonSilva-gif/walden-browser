@@ -105,7 +105,8 @@ priv const ACCEPT_SLEEP: u32 = 110
 priv fn result_route(panel: u32, row: BoardRow) -> VisualRoute {
     if panel == 4 && row.style != 4 { return VisualRoute {} }
     if panel == 11 && row.style != 12 { return VisualRoute {} }
-    if panel != 4 && panel != 9 && panel != 11 { return VisualRoute {} }
+    if panel == 14 && row.style != 13 { return VisualRoute {} }
+    if panel != 4 && panel != 9 && panel != 11 && panel != 14 { return VisualRoute {} }
     match row.style {
         9 => VisualRoute { code: 3, arg: row.action },
         0 => visual_open_panel(1),
@@ -113,6 +114,9 @@ priv fn result_route(panel: u32, row: BoardRow) -> VisualRoute {
         4 => VisualRoute { code: FOLLOW_BOOKMARK, arg: row.action },
         5 => VisualRoute { code: OPEN_SESSION, arg: row.action },
         12 => VisualRoute { code: FOLLOW_HISTORY, arg: row.action },
+        // A permission row activates to the toggle command; the side tool
+        // (slot 1) carries the revoke instead.
+        13 => VisualRoute { code: PERM_TOGGLE, arg: row.action },
         _ => VisualRoute {},
     }
 }
@@ -191,11 +195,12 @@ priv fn panel_route(panel: u32, row: BoardRow, slot: u32) -> VisualRoute {
     if panel == 5 && slot == 3 && row.widget == 17 && row.argument == 80 {
         return VisualRoute { code: 80, arg: row.action }
     }
-    if panel == 0 || panel > 11 || slot > 2 { return none }
+    if panel == 0 || panel > 14 || slot > 2 { return none }
     let arg = row.action
     if slot != 0 {
         return match row.widget {
             16 if panel == 1 => VisualRoute { code: REMOVE_NOTE, arg },
+            18 if panel == 14 => VisualRoute { code: PERM_REVOKE, arg },
             17 if panel == 5 => VisualRoute { code: REMOVE_SESSION, arg },
             19 if panel == 5 && slot == 1 => VisualRoute { code: FORGET_TAB, arg },
             20 if panel == 1 && slot == 1 && row.icon.size != 0 => VisualRoute { code: FOLLOW_NOTE, arg },

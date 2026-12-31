@@ -1936,6 +1936,7 @@ fn a_local_arrow_keeps_the_idle_geometry_and_does_not_replay_on_release() {
                 "",
                 std::iter::empty(),
                 &[],
+                &[],
             )
             .unwrap();
     let start = doc.rows.iter().position(|r| r.run != 0).unwrap();
@@ -2150,6 +2151,7 @@ fn alternating_session_heights_share_a_plan_and_skip_unavailable_actions() {
                 "",
                 std::iter::empty(),
                 &[],
+                &[],
             )
             .unwrap();
     assert_eq!(
@@ -2319,6 +2321,7 @@ fn global_search_shares_one_view_but_keeps_source_boundaries_and_stable_tab_stop
                 &h.ui.storage.profile,
                 "",
                 std::iter::empty(),
+                &[],
                 &[],
             )
             .unwrap();

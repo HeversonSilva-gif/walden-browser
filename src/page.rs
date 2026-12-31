@@ -3,13 +3,14 @@ use crate::{
     Wake,
     desktop::{self, Area, Graphics, Result},
     media,
-    model::{self, Id, PendingFrame, Surface, document, timing, web_url},
+    model::{self, Id, PendingFrame, Surface, document, permissoes, timing, web_url},
     network::Shield,
+    permissions::Permissions,
     store::Link,
 };
 use servo::{
-    JSValue, LoadStatus, NavigationRequest, PermissionRequest, RenderingContext, Servo,
-    WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
+    JSValue, LoadStatus, NavigationRequest, PermissionFeature, PermissionRequest, RenderingContext,
+    Servo, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
 };
 use std::{cell::Cell, rc::Rc, time::Instant};
 use url::Url;
@@ -28,12 +29,26 @@ pub enum Capture {
     Sample(Option<u64>),
 }
 
+// Features expostas a decisão persistida, na ordem do contrato do núcleo
+// (core/permissoes.blood): 1 câmera, 2 microfone, 3 notificações,
+// 4 geolocalização. Qualquer outra feature do motor não tem decisão.
+fn feature_of(feature: PermissionFeature) -> Option<u32> {
+    match feature {
+        PermissionFeature::Camera => Some(1),
+        PermissionFeature::Microphone => Some(2),
+        PermissionFeature::Notifications => Some(3),
+        PermissionFeature::Geolocation => Some(4),
+        _ => None,
+    }
+}
+
 struct Delegate {
     id: Id,
     instance: u64,
     notices: Cell<Option<document::News>>,
     events: EventLoopProxy<Wake>,
     shield: Rc<Shield>,
+    permissions: Rc<Permissions>,
     blocked: Cell<u32>,
     frames: Cell<u64>,
     frame_generation: Cell<u64>,
@@ -94,8 +109,37 @@ impl WebViewDelegate for Delegate {
         self.generation.set(document::token());
         self.notice(|n| n.crashed = 1);
     }
-    fn request_permission(&self, _: WebView, request: PermissionRequest) {
-        request.deny()
+    fn request_permission(&self, view: WebView, request: PermissionRequest) {
+        // Só as quatro features expostas chegam à regra; as demais mantêm a
+        // negação incondicional que o Walden sempre aplicou.
+        let Some(feature) = feature_of(request.feature()) else {
+            request.deny();
+            return;
+        };
+        // A decisão é da regra, chaveada pela origem exata da página
+        // (esquema://host:porta). Página sem origem web nunca é permitida.
+        let origin = view
+            .url()
+            .filter(web_url)
+            .map(|url| url.origin().ascii_serialization());
+        let saved = origin
+            .as_ref()
+            .map_or(0, |origin| self.permissions.state(origin, feature));
+        let decision = permissoes::decide(permissoes::CLASS_PAGE, feature, saved);
+        if decision.allow == 1 {
+            request.allow();
+            return;
+        }
+        request.deny();
+        // A primeira negação fica registrada para o painel Permissões: o
+        // host persiste a decisão e espelha de volta neste handle.
+        if saved == 0
+            && let Some(origin) = origin
+        {
+            let _ = self
+                .events
+                .send_event(Wake::Permission(self.id, self.instance, feature, origin));
+        }
     }
     fn request_navigation(&self, _: WebView, request: NavigationRequest) {
         if web_url(&request.url) || request.url.as_str() == "about:blank" {
@@ -154,6 +198,7 @@ impl Page {
         url: Url,
         area: Area,
         shield: Rc<Shield>,
+        permissions: Rc<Permissions>,
         hidden_test: bool,
         shared: Option<&Graphics>,
     ) -> Result<Self> {
@@ -172,6 +217,7 @@ impl Page {
             notices: Cell::new(None),
             events: proxy,
             shield,
+            permissions,
             blocked: Cell::new(0),
             frames: Cell::new(0),
             frame_generation: Cell::new(0),
@@ -207,6 +253,10 @@ impl Page {
     }
     pub fn frames(&self) -> u64 {
         self.delegate.frames.get()
+    }
+
+    pub fn instance(&self) -> u64 {
+        self.delegate.instance
     }
     pub fn can_sample(&self, link: &Link) -> bool {
         self.ready && matches!(self.view.load_status(), LoadStatus::Complete) && self.at_link(link)

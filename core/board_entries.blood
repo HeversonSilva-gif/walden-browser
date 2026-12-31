@@ -108,6 +108,23 @@ priv fn history_rows(mut doc: Document, state: Session, entries: [BoardEntry]) {
     }
 }
 
+// Permission decisions are global per origin, not per space: the list is
+// the same in every space, and an empty panel explains the default denial
+// instead of staying blank.
+priv fn permission_rows(mut doc: Document, entries: [BoardEntry]) {
+    let rows: u64 = 0
+    let icon = store_label(mut doc, "privacy")
+    let revoke = store_label(mut doc, "Revogar")
+    for entry in entries {
+        if entry.kind != 13 { continue }
+        doc.rows.push(BoardRow { widget: 18, action: entry.index, style: 13, icon, other: revoke, height: 36.0 })
+        rows = rows + 1
+    }
+    if rows == 0 {
+        paragraph(mut doc, "Páginas que pediram câmera, microfone, notificações ou localização aparecem aqui, negadas por padrão.")
+    }
+}
+
 priv fn board_items(state: Session, entries: [BoardEntry], mut rows: [BoardRow], mut bytes: [u8]) -> BoardHeader {
     if !restore_scope(state, state.space) { return BoardHeader {} }
     if entries.len() > rows.len() || entries.len() > 4294967295 { return BoardHeader {} }
@@ -119,6 +136,7 @@ priv fn board_items(state: Session, entries: [BoardEntry], mut rows: [BoardRow],
     match state.panel {
         1 | 5 => collection_rows(mut doc, state, entries),
         11 => history_rows(mut doc, state, entries),
+        14 => permission_rows(mut doc, entries),
         _ => return BoardHeader {},
     }
     publish_doc(mut doc, mut rows, mut bytes)

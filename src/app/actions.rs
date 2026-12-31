@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     model::library::{self, Facts},
-    store::{Edit, Profile},
+    store::{Edit, PermissionRule, Profile, MAX_PERMISSIONS},
 };
 
 const LIBRARY_ERROR: &str = "Não foi possível gravar no perfil local.";
@@ -474,6 +474,71 @@ impl Browser {
         true
     }
 
+    // Uma primeira negação chegou do delegate: registra a decisão (2,
+    // negado) para a origem exata, sem duplicar o que já está salvo. O
+    // teto protege o perfil de origens que pedem permissão em excesso; o
+    // espelho para os delegates é substituído junto.
+    pub(super) fn record_permission_denial(
+        &mut self,
+        id: Id,
+        instance: u64,
+        feature: u32,
+        origin: String,
+    ) {
+        if self.views.get(&id).is_none_or(|page| page.instance() != instance)
+            || self.ui.model.tab(id).is_none()
+            || feature != u32::from(feature as u8)
+            || feature == 0
+            || origin.is_empty()
+        {
+            return;
+        }
+        let profile = &self.ui.storage.profile;
+        let known = profile
+            .permissions
+            .iter()
+            .any(|rule| rule.feature as u32 == feature && rule.origin == origin);
+        if known || profile.permissions.len() >= MAX_PERMISSIONS {
+            return;
+        }
+        let record = PermissionRule {
+            origin,
+            feature: feature as u8,
+            state: 2,
+        };
+        if !self.commit(|p| &mut p.permissions, Edit::Append { record }) {
+            return;
+        }
+        self.permissions
+            .replace(self.ui.storage.profile.permissions.clone());
+    }
+
+    // Painel Permissões: 190 alterna a decisão salva (permitir/negar),
+    // 191 revoga — o registro some e a origem volta à negação padrão.
+    pub(super) fn permission_action(&mut self, code: u32, index: usize) {
+        let Some(rule) = self.ui.storage.profile.permissions.get(index).cloned() else {
+            return;
+        };
+        let edit = match code {
+            190 => Edit::Replace {
+                index,
+                record: PermissionRule {
+                    state: if rule.state == 1 { 2 } else { 1 },
+                    ..rule
+                },
+            },
+            191 => Edit::Remove {
+                indices: vec![index],
+            },
+            _ => return,
+        };
+        if !self.commit(|p| &mut p.permissions, edit) {
+            return;
+        }
+        self.permissions
+            .replace(self.ui.storage.profile.permissions.clone());
+    }
+
     pub(super) fn panel_action(&mut self, events: &ActiveEventLoop, cmd: Command) {
         let id = self.ui.model.active();
         match cmd {
@@ -495,6 +560,9 @@ impl Browser {
             }
             Command::Control(code @ 180..=182, arg) => {
                 self.ui.history_action(code, arg);
+            }
+            Command::Control(code @ 190..=191, arg) => {
+                self.permission_action(code, arg as usize);
             }
             Command::Control(op::RESTART, _) => self.before_leaving(events, 98, id, None),
             Command::Control(kind @ 43..=48, index) => self.note_action(kind, index as usize),

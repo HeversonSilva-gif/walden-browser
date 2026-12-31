@@ -19,6 +19,23 @@ A versão foi compilada em modo otimizado para Windows x64. Os testes usam perfi
 
 A verificação de tipos e o lint do Blood passaram sem apontamentos. O cache de resultados ficou desativado nos dois motores. Os testes nativos usaram otimização. A formatação do aplicativo e do atualizador passou por `cargo fmt --check`.
 
+## Integração contínua — primeira execução (PR #14)
+
+Primeiro run do workflow [Verificações](https://github.com/HeversonSilva-gif/walden-browser/actions/runs/53013391249), no PR #14 (head `87d3b14`), em `windows-latest`, em 31 de dezembro de 2026. Resultado: **sucesso**, 1 min 59 s no total, sem cache prévio (execução a frio).
+
+| Etapa | Tempo observado | Observações |
+| --- | ---: | --- |
+| Preparar as dependências fixadas | 68 s | Baixou e conferiu os ~983 MB a frio (Blood, LLVM, innoextract, GStreamer) — estimativa da spec (5–10 min) ficou acima do real |
+| Núcleo Blood (check, test, lint) | 11 s | 90 arquivos `.blood` do `core/` |
+| Testes Python dos scripts | 1 s | 72 testes |
+| Testes Python do protocolo de medição | 2 s | Rodam no Windows sem compilar, como previsto |
+| Revisão do índice | 1 s | Varredura de metadados |
+| Formatação Rust | 8 s | `cargo fmt --check` no aplicativo e no atualizador |
+
+O cache de `.tools` foi gravado ao fim desta execução (18 s de envio). Pendências para as próximas execuções: tempos com cache quente e confirmação de que a restauração do registro do GStreamer (`.tools\reg128.bin`) evita o re-escaneamento.
+
+O que a CI não cobre segue declarado em `docs/DESENVOLVIMENTO.md`: compilação do Servo, ensaios nativos, validação de interface e decisão de mesclar.
+
 ## Portátil de 29 de dezembro de 2026
 
 O pacote usa Blood 0.0.25, Rust 1.97.1 para Windows x64, Servo 0.9.0 e GStreamer 1.28.10. A etapa final do aplicativo usou `rustc` em modo otimizado, com oito unidades de geração de código e o linker MSVC. Foram reutilizadas as bibliotecas de distribuição identificadas pelos registros do Cargo. Conferimos as sete cópias modificadas de dependências com os pacotes de origem, os hashes fixados e as substituições dos scripts do motor.

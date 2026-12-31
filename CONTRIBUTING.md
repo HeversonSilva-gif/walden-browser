@@ -54,7 +54,7 @@ python -B scripts\revisar.py --indice
 
 Toda mudança de código abre um pull request. Nada entra direto em `main`. O merge é do Heverson.
 
-Quem constrói a mudança não revisa o próprio trabalho. Outra pessoa ou outro agente faz a revisão, no máximo duas rodadas. A revisão só bloqueia com uma reprodução.
+Quem constrói a mudança não revisa o próprio trabalho. O Heverson revisa os pull requests, no máximo duas rodadas. A revisão só bloqueia com uma reprodução.
 
 O pull request fica pronto para revisão depois que as checagens que aquela máquina consegue executar tiverem passado. O que a máquina não conseguiu executar fica escrito, com as limitações.
 
@@ -68,7 +68,7 @@ Uma mudança de código preserva as metas do produto: velocidade, pouco uso de r
 
 Pull requests de colaboradores precisam da aprovação do [responsável pelo código](.github/CODEOWNERS). Mudanças de código após a aprovação exigem nova revisão. Resolva as conversas pendentes e explique como tratou os comentários. Uma aprovação de proposta permite trabalhar na ideia. A decisão de incorporar o código vem depois dos testes e da revisão.
 
-O proprietário mantém acesso direto para manutenção. Apenas o mantenedor prepara distribuições oficiais. A integração na `main` não publica uma versão.
+Apenas o mantenedor prepara distribuições oficiais. A integração na `main` não publica uma versão.
 
 ## Convivência e moderação
 

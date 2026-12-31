@@ -28,6 +28,10 @@ As quatro permissões expostas — câmera, microfone, notificações e geolocal
 
 `Ctrl+N` abre uma aba privada, com o ícone de privacidade e o status "Privada" na lista de abas. A promessa é de não persistência pela interface, decidida pela regra Blood `walden_privado_v1` (`core/privado.blood`) e aplicada pelo host: a aba privada não entra no histórico, na cópia de recuperação, em sessão salva nem na lista de reabrir aba fechada; o seletor de arquivos é recusado e o vídeo flutuante (PiP) não abre. Ao abrir a aba, o Walden avisa, no mecanismo de mensagem que já existe na interface, sobre o limite abaixo. **Nesta versão o modo privado não isola dados do motor:** cookies, armazenamento e cache são os mesmos das abas comuns — um site aberto na aba privada encontra a conta já aberta nas outras, e um login feito nela continua valendo depois que ela fecha. O motor (Servo 0.9.0) não expõe opção de navegação privada, como registrado em [VALIDACAO.md](VALIDACAO.md). Nada do que a interface controla vai para o perfil; a validação completa em Windows x64 (monitoramento de disco durante a navegação) está registrada em [VALIDACAO.md](VALIDACAO.md).
 
+### Cookies descartados na troca de espaço
+
+Trocar de espaço descarta os jars de cookie do motor em memória — os jars público e privado são limpos pela API pública do motor (`Servo::site_data_manager().clear_cookies()`) e nenhum cookie persiste em disco nesta versão. A decisão é da regra Blood `walden_cookies_v1` (`core/cookies.blood`); a aplicação, do host. A limitação é declarada no [guia](docs/GUIA.md#cookies-e-a-troca-de-espacos): o descarte é por troca, não partição — até a primeira troca da sessão, os espaços compartilham os mesmos cookies. A hipótese de partição por `CookieStoreId` foi refutada nas fontes do servo 0.9.0 e a abordagem de patch do motor foi abandonada nesta frente. A decisão de revisar e mesclar continua do mantenedor.
+
 ### De onde vêm os pacotes
 
 | Configuração do portátil | Comportamento |

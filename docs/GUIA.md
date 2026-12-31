@@ -86,6 +86,12 @@ Os demais pedidos do motor (armazenamento, MIDI, Bluetooth e outros) continuam n
 
 As buscas confirmadas na barra de endereços vão ao mecanismo escolhido em **⋯ → Opções**, seção Busca: **DuckDuckGo (HTML)** (padrão) ou **DuckDuckGo Lite**. A consulta digitada sai da máquina em qualquer escolha — o que muda é para qual endereço ela vai. A escolha fica salva no perfil protegido, e um id desconhecido volta ao padrão com um aviso no diagnóstico.
 
+## Salvar a página como imagem
+
+No menu da página (botão direito), **Salvar página como imagem** grava um PNG do que está visível na aba — você escolhe a pasta no diálogo do Windows, e o navegador não guarda o arquivo no perfil. Em aba privada o comando é recusado com um aviso: nada toca o disco.
+
+Limitações desta versão, do motor Servo 0.9.0: não há impressão nem PDF (o comando não existe no motor), e o PNG captura o **viewport** — a parte visível da página — não a página inteira rolada. PNG não é PDF: se você precisa de um documento paginado, esta versão ainda não oferece; quando o motor expor impressão, o recurso pode virar outra proposta.
+
 ## Modo privado por aba
 
 Pressione <kbd>Ctrl</kbd> + <kbd>N</kbd> para abrir uma aba privada. Na lista de abas, ela mostra o ícone de privacidade e anuncia o status **Privada** para leitores de tela; uma aba fixada continua com o ponto de fixação.

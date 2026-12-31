@@ -151,7 +151,13 @@ pub fn save_image(window: &Window, suggested: &str) -> Option<std::path::PathBuf
     if unsafe { GetSaveFileNameW(&mut ofn) } == 0 {
         return None;
     }
-    let end = file.iter().position(|c| *c == 0).unwrap_or(0);
+    let end = match file.iter().position(|c| *c == 0) {
+        Some(end) => end,
+        // A name that fills the 260 u16 without a NUL never comes from the
+        // dialog (nor from the sanitized title); fail closed instead of
+        // inventing an empty path.
+        None => return None,
+    };
     Some(std::path::PathBuf::from(String::from_utf16_lossy(
         &file[..end],
     )))

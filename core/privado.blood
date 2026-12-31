@@ -1,17 +1,19 @@
 namespace walden
 
-// Uma aba privada não persiste nada. O host guarda a marca (um id numérico)
-// e pergunta a esta regra antes de cada canal que toca o disco ou expõe um
-// privilégio: a cópia de recuperação, a recuperação em si, o histórico, a
-// sessão salva, o vídeo flutuante e o seletor de arquivos — o único controle
-// do motor que expõe o sistema de arquivos ao conteúdo. Uma aba comum mantém
-// todo o comportamento existente. Fechar uma aba privada é descarte total e
-// abrir uma é o único privilégio que a sessão privada ganha.
+// Uma aba privada não persiste nada e não entrega o próprio conteúdo. O
+// host guarda a marca (um id numérico) e pergunta a esta regra antes de
+// cada canal que toca o disco ou expõe um privilégio: a cópia de
+// recuperação, a recuperação em si, o histórico, a sessão salva, o vídeo
+// flutuante e o seletor de arquivos — o único controle do motor que expõe
+// o sistema de arquivos ao conteúdo — e o trecho de página que o agente
+// local levaria. Uma aba comum mantém todo o comportamento existente. Uma
+// aba privada apenas se descarta ou se abre; fechar uma é descarte total
+// e abrir uma é o único privilégio que ela ganha.
 //
 // Opcodes 200..209 belong to the private tab. 200 is the host command that
 // opens one (mirrored by the host and by core/domain_keys.blood, Ctrl+N);
-// 201..209 stay reserved. Persistence kinds are part of the host log
-// contract and are named in the test file header.
+// 201..209 stay reserved. Persistence and exposure kinds are part of the
+// host log contract and are named in the test file header.
 priv const PRV_OPEN: u32 = 200
 
 priv const KIND_CHECKPOINT: u32 = 1
@@ -29,6 +31,10 @@ priv const KIND_DOWNLOAD: u32 = 6
 priv const KIND_DISCARD: u32 = 7
 priv const KIND_OPEN: u32 = 8
 
+// KIND_AGENT (tipo 9) é o canal que leva o trecho da página ao agente
+// local: em aba privada o conteúdo da aba não sai para fora dela.
+priv const KIND_AGENT: u32 = 9
+
 priv const REASON_KIND: u32 = 1
 priv const REASON_PRIVATE: u32 = 2
 priv const REASON_REFUSED: u32 = 3
@@ -41,10 +47,11 @@ pub struct PrivadoDecisao {
 
 // Failure is closed: an unknown kind or a privacy flag outside the contract
 // refuses the operation and names the motive. A public tab (private == 0)
-// keeps every existing behavior; a private tab only discards itself or opens.
+// keeps every existing behavior; a private tab only discards itself, opens
+// — and never hands its own content to the agent.
 @export("walden_privado_v1")
 pub fn privado_decide(kind: u32, private: u32) -> PrivadoDecisao {
-    if kind == 0 || kind > KIND_OPEN { return PrivadoDecisao { reason: REASON_KIND } }
+    if kind == 0 || kind > KIND_AGENT { return PrivadoDecisao { reason: REASON_KIND } }
     if private != 0 && private != 1 { return PrivadoDecisao { reason: REASON_PRIVATE } }
     if private == 0 { return PrivadoDecisao { allow: 1 } }
     if kind == KIND_DISCARD || kind == KIND_OPEN { return PrivadoDecisao { allow: 1 } }

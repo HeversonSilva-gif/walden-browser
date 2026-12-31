@@ -1,10 +1,11 @@
 namespace walden
 
 // Motivos espelham os priv consts de privado.blood: 1 tipo de operação fora
-// do contrato, 2 marca de privacidade fora do contrato, 3 persistência
-// recusada em aba privada. Tipos de operação: 1 cópia de recuperação,
-// 2 recuperação, 3 histórico, 4 sessão salva, 5 vídeo flutuante,
-// 6 seletor de arquivos (downloads), 7 descarte ao fechar, 8 abrir.
+// do contrato, 2 marca de privacidade fora do contrato, 3 persistência ou
+// exposição recusada em aba privada. Tipos de operação: 1 cópia de
+// recuperação, 2 recuperação, 3 histórico, 4 sessão salva, 5 vídeo
+// flutuante, 6 seletor de arquivos (downloads), 7 descarte ao fechar,
+// 8 abrir, 9 trecho da página para o agente local.
 
 test "a private tab persists nothing" {
     for kind in 1..7 {
@@ -26,15 +27,22 @@ test "checkpoint and recovery attempts of a private tab are refused" {
 }
 
 test "a public tab keeps every existing behavior" {
-    for kind in 1..9 {
+    for kind in 1..10 {
         let decision = privado_decide(kind, 0)
         assert decision.allow == 1 && decision.reason == 0
     }
 }
 
+test "the page excerpt never leaves a private tab for the agent" {
+    let agent = privado_decide(9, 1)
+    assert agent.allow == 0 && agent.reason == REASON_REFUSED
+    let agent_public = privado_decide(9, 0)
+    assert agent_public.allow == 1 && agent_public.reason == 0
+}
+
 test "an unknown kind or privacy flag fails closed" {
     assert privado_decide(0, 1).reason == REASON_KIND
-    assert privado_decide(9, 1).reason == REASON_KIND
+    assert privado_decide(10, 1).reason == REASON_KIND
     assert privado_decide(4294967295, 1).reason == REASON_KIND
     assert privado_decide(1, 2).reason == REASON_PRIVATE
     assert privado_decide(7, 4294967295).reason == REASON_PRIVATE

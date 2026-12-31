@@ -2,7 +2,7 @@
 from http.client import HTTPConnection
 from contextlib import redirect_stdout
 from io import StringIO
-from itertools import product
+from itertools import count, product
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, main
@@ -14,7 +14,8 @@ from config import BROWSERS, PAGES_PER_SCENARIO, check_visibility, one_visible_p
 from check_native import enough_memory, player_result, sample_playback, steady_window
 from fixtures import Lab
 from gpu import grouped
-from diagnostics import prepare, resources, video_logs
+from diagnostics import (confirm_resume, prepare, resources, resume_state, resume_summary,
+                         tab_point, video_logs)
 from report import RESTING_CPU_LIMIT, aggregate, export, first_completed, labels_for, percentile, p95_of, read_sources, resting_cpu_verdict, validate
 from run import EXTRA_SCENARIOS, SCENARIOS, baseline, schedule, startup_sample
 from uso import summarize
@@ -210,8 +211,79 @@ class ProtocolTests(TestCase):
             self.assertIn(b"visibilitychange", lab.work["pages"]["page1"])
             prepare(lab,"script")
             self.assertIn(b"getComputedStyle", lab.work["pages"]["page1"])
+            self.assertEqual(len(prepare(lab,"resume")),5)
+            self.assertIn(b"visibilityState", lab.work["pages"]["page1"])
             lab.prepare("single")
             self.assertNotIn(b"getComputedStyle", lab.work["pages"]["page1"])
+
+    def resume_events(self):
+        events = []
+        clock = iter(float(t) for t in count(1))
+        def load(index, layout=5664, visible=False):
+            events.append((next(clock), "load", index,
+                           dict(layout=layout, visible="visible" if visible else "hidden")))
+        for index in range(1, 6):
+            load(index, visible=index == 5)
+        return events
+
+    def test_tab_points_follow_the_collapsed_rail_geometry(self):
+        # Coluna única do trilho estreito, passada de 36 px a partir de (22, 67).
+        self.assertEqual(tab_point(0),(22,67))
+        self.assertEqual(tab_point(3),(22,67+3*36))
+
+    def test_resume_state_counts_loads_and_finds_the_second(self):
+        events = self.resume_events()
+        counts, resumed = resume_state(events)
+        self.assertEqual(counts, {i: 1 for i in range(1, 6)})
+        self.assertIsNone(resumed)
+        events.append((30.0, "load", 1, dict(layout=5664, visible="visible")))
+        counts, resumed = resume_state(events)
+        self.assertEqual(counts[1], 2)
+        self.assertEqual(resumed, 30.0)
+
+    def test_resume_case_confirms_the_native_suspension_invariants(self):
+        events = self.resume_events()
+        events.append((17.5, "load", 1, dict(layout=5664, visible="visible")))
+        self.assertEqual(confirm_resume(events, 5), 17.5)
+
+    def test_resume_confirmations_reject_suspension_misfires(self):
+        events = self.resume_events()
+        events.append((20.0, "load", 1, dict(layout=5664, visible="visible")))
+        def without_resume(rows=None):
+            return [e for e in (rows or events) if not (e[1] == "load" and e[2] == 1 and e[0] == 20.0)]
+        # Uma suspensão que recarregou quem não devia (resto em espera quebrado).
+        mistaken = events + [(21.0, "load", 3, dict(layout=5664, visible="hidden"))]
+        with self.assertRaises(RuntimeError):
+            confirm_resume(mistaken, 5)
+        # Menu que fechou a aba alvo: o segundo load nunca chega.
+        with self.assertRaises(RuntimeError):
+            confirm_resume(without_resume(), 5)
+        # A página reportou erro.
+        with self.assertRaises(RuntimeError):
+            confirm_resume(events + [(22.0, "error", 1, dict(cause="script"))], 5)
+        # Conteúdo restaurado com layout diferente.
+        events[-1] = (20.0, "load", 1, dict(layout=9999, visible="visible"))
+        with self.assertRaises(RuntimeError):
+            confirm_resume(events, 5)
+        # A retomada voltou oculta em vez de visível.
+        events[-1] = (20.0, "load", 1, dict(layout=5664, visible="hidden"))
+        with self.assertRaises(RuntimeError):
+            confirm_resume(events, 5)
+        # A aba ativa na abertura não é a última aberta.
+        swapped = [(e[0], e[1], e[2], dict(e[3], visible="visible" if e[2] == 1 else "hidden"))
+                   if e[1] == "load" and e[0] < 10 else e for e in events]
+        with self.assertRaises(RuntimeError):
+            confirm_resume(swapped, 5)
+
+    def test_resume_summary_reports_median_and_marks_short_p95(self):
+        with self.assertRaises(ValueError):
+            resume_summary([])
+        self.assertEqual(resume_summary([3.0, 1.0, 2.0]),
+                         dict(median_ms=2.0, p95_ms="amostras insuficientes"))
+        ten = [float(i) for i in range(1, 11)]
+        summary = resume_summary(ten)
+        self.assertEqual(summary["median_ms"], 5.5)
+        self.assertEqual(summary["p95_ms"], round(percentile(ten, .95), 3))
 
     def test_balanced_and_no_duplicate_trials(self):
         jobs = list(schedule(BROWSERS, SCENARIOS, 5, 1))

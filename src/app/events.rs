@@ -281,6 +281,19 @@ impl Browser {
                 self.changed(id, instance);
                 return;
             }
+            Wake::Permission(id, instance, feature, origin) => {
+                self.record_permission_denial(id, instance, feature, origin);
+            }
+            Wake::Refused(id, instance) => {
+                if self.views.get(&id).is_some_and(|page| page.instance() == instance) {
+                    self.ui.toast("Downloads indisponíveis nesta versão.");
+                }
+            }
+            Wake::Denied(id, instance) => {
+                if self.views.get(&id).is_some_and(|page| page.instance() == instance) {
+                    self.ui.toast("Por segurança, o Walden não abre endereços locais.");
+                }
+            }
             Wake::Context(id, generation, ticket, p, ix) => {
                 let Some(elapsed_ns) = self
                     .views
@@ -289,6 +302,7 @@ impl Browser {
                 else {
                     return;
                 };
+                let now_ns = self.ui.model.clock();
                 if self
                     .ui
                     .model
@@ -296,6 +310,7 @@ impl Browser {
                         kind: 1,
                         reply: self.reply(id, generation),
                         elapsed_ns,
+                        now_ns,
                         ..Default::default()
                     })
                     .menu
@@ -315,6 +330,7 @@ impl Browser {
                     ticket,
                     kind: op::CONSUME,
                     empty: text.trim().is_empty().into(),
+                    now_ns: self.ui.model.clock(),
                     ..Default::default()
                 },
                 Some(text),
@@ -324,6 +340,7 @@ impl Browser {
                     id,
                     ticket,
                     kind: 2,
+                    now_ns: self.ui.model.clock(),
                     ..Default::default()
                 },
                 Some(text),

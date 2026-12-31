@@ -60,21 +60,24 @@ priv fn search_hit(mut results: SearchResults, kind: u32, index: u32, linked: u3
     }
 }
 
-priv fn show_hits(mut doc: Document, hits: [SearchHit], icon: BoardText, height: f32, reverse: bool) {
+priv fn show_hits(mut doc: Document, hits: [SearchHit], icon: BoardText, height: f32, reverse: bool, remove: BoardText) {
     for i in 0..hits.len() {
         let position = if reverse { hits.len() - i - 1 } else { i }
         let hit = hits[position]
         // The UI key already includes source and stable ID. A formatted
         // copy per result would scale the label arena with the collection.
-        doc.rows.push(BoardRow { widget: 18, action: hit.index, style: hit.style, height, icon })
+        doc.rows.push(BoardRow { widget: 18, action: hit.index, style: hit.style, height, icon, other: remove })
     }
 }
 
-priv fn show_group(mut doc: Document, group: SearchGroup, kind: u32, global: bool, hide_empty: bool) -> u64 {
+priv fn show_group(mut doc: Document, group: SearchGroup, kind: u32, global: bool, hide_empty: bool, removable: u32) -> u64 {
     let count = group.exact.len() + group.prefix.len() + group.other.len()
     if (kind == 5 || hide_empty) && count == 0 { return 0 }
     let name = if kind == 9 { "globe" } else if kind == 1 { "note" } else if kind == 5 { "folder" } else { "star" }
     let icon = store_label(mut doc, name)
+    // Only the plain Bookmarks panel offers the removal tool; the global
+    // search results keep the plain follow route.
+    let remove = if removable != 0 { store_label(mut doc, "Excluir favorito") } else { BoardText {} }
     if global {
         let title = if kind == 9 { "Abas" } else if kind == 1 { "Notas" } else if kind == 5 { "Sessões" } else { "Favoritos" }
         // One scroll index spans all groups. The count skips a group in
@@ -83,9 +86,9 @@ priv fn show_group(mut doc: Document, group: SearchGroup, kind: u32, global: boo
         doc.rows.push(BoardRow { widget: 1, style: kind, argument: count.to_u32(), label, height: PANEL_CAPTION })
     }
     let height: f32 = if kind == 9 { 34.0 } else if kind == 1 { 35.0 } else { 36.0 }
-    show_hits(mut doc, group.exact, icon, height, kind != 9)
-    show_hits(mut doc, group.prefix, icon, height, kind != 9)
-    show_hits(mut doc, group.other, icon, height, kind != 9)
+    show_hits(mut doc, group.exact, icon, height, kind != 9, remove)
+    show_hits(mut doc, group.prefix, icon, height, kind != 9, remove)
+    show_hits(mut doc, group.other, icon, height, kind != 9, remove)
     count
 }
 
@@ -94,12 +97,12 @@ priv fn show_results(mut doc: Document, panel: u32, results: SearchResults, plan
     let hide_empty = plan.narrowed != 0
     let count: u64 = 0
     if panel == 9 {
-        count = show_group(mut doc, results.tabs, 9, true, hide_empty)
-        count = count + show_group(mut doc, results.notes, 1, true, hide_empty)
+        count = show_group(mut doc, results.tabs, 9, true, hide_empty, 0)
+        count = count + show_group(mut doc, results.notes, 1, true, hide_empty, 0)
     }
-    count = count + show_group(mut doc, results.bookmarks, 4, panel == 9, hide_empty)
+    count = count + show_group(mut doc, results.bookmarks, 4, panel == 9, hide_empty, visual_flag(panel == 4))
     if panel == 9 && filtering {
-        count = count + show_group(mut doc, results.sessions, 5, true, hide_empty)
+        count = count + show_group(mut doc, results.sessions, 5, true, hide_empty, 0)
     }
     if count == 0 {
         paragraph(mut doc, if filtering { "Nenhum resultado neste espaço." }
@@ -146,7 +149,7 @@ pub fn catalog(state: Session, plan: SearchPlan, query: [u8], clauses: [SearchCl
 
 priv fn query_catalog(state: Session, plan: SearchPlan, query: [u8], clauses: [SearchClause], items: [BoardEntry], fields: [SearchField], source: [u8], mut rows: [BoardRow], mut bytes: [u8]) -> BoardHeader {
     if !restore_scope(state, plan.space) { return BoardHeader {} }
-    if state.panel == 1 || state.panel == 5 {
+    if state.panel == 1 || state.panel == 5 || state.panel == 11 || state.panel == 14 {
         if !query.is_empty() || !fields.is_empty() || !source.is_empty() || !clauses.is_empty() {
             return BoardHeader {}
         }

@@ -1,6 +1,6 @@
 use crate::{
     art::*,
-    model::{Action, Effects, Id, Model, Panel, domain, visual},
+    model::{Action, Effects, Id, Model, Panel, domain, visual, web_url},
     store::{Link, Storage},
 };
 use egui::{Align2, Context, Rect, Ui, vec2};
@@ -8,6 +8,12 @@ use std::{
     collections::HashMap,
     time::{Duration, Instant},
 };
+use url::Url;
+
+// Aviso do modo privado no caminho do agente: o trecho selecionado não sai
+// da aba; a pergunta sem trecho segue funcionando e o painel permanece
+// aberto. A decisão é da regra walden_privado_v1 (core/privado.blood).
+pub(crate) const EXCERPT_WITHHELD: &str = "Trecho não enviado em aba privada.";
 
 #[derive(Default)]
 pub struct Info {
@@ -84,6 +90,11 @@ pub struct Interface {
     pub model: Model,
     pub storage: Storage,
     pub(crate) archive: crate::store::checkpoint::Archive,
+    pub(crate) historico: crate::store::historico::Archive,
+    // An unreadable archive is never overwritten: this session records in
+    // memory only (and refuses writes) until the file is restored.
+    pub(crate) historico_sealed: bool,
+    historico_warned: bool,
     pub pages: HashMap<Id, Info>,
     pub closed: HashMap<Id, Link>,
     pub command: Option<Command>,
@@ -112,6 +123,11 @@ impl Interface {
         let mut pages = HashMap::new();
         pages.insert(model.active(), Info::default());
         let warning = storage.error.clone();
+        let (historico, historico_sealed) = match storage.read_historico() {
+            Ok(Some(data)) => (data, false),
+            Ok(None) => (Default::default(), false),
+            Err(_) => (Default::default(), true),
+        };
         let mut ui = Self {
             art: Art::load(ctx),
             view: Default::default(),
@@ -120,6 +136,9 @@ impl Interface {
             model,
             storage,
             archive: Default::default(),
+            historico,
+            historico_sealed,
+            historico_warned: false,
             pages,
             closed: HashMap::new(),
             command: None,
@@ -144,6 +163,8 @@ impl Interface {
         ui.load_journal();
         if let Some(w) = warning {
             ui.toast(w)
+        } else if ui.historico_sealed {
+            ui.toast("Não consegui ler o histórico. Ele ficará sem gravar nesta sessão.")
         }
         ui
     }
@@ -170,6 +191,120 @@ impl Interface {
         if self.storage.save().is_err() {
             self.toast("Não foi possível gravar no perfil local.");
         }
+    }
+
+    fn save_historico(&mut self) {
+        if self.historico_sealed || self.storage.write_historico(&self.historico).is_ok() {
+            return;
+        }
+        // The failed replacement left the original file intact. Keep the
+        // records in memory and try again on the next visit, with one toast.
+        if !self.historico_warned {
+            self.historico_warned = true;
+            self.toast("Não foi possível gravar o histórico.");
+        }
+    }
+
+    // The address never crosses the FFI: the host reduces a completed load
+    // to flags and counts, Blood decides what survives, and only survivors
+    // gain a record, newest first. A refused visit changes nothing on disk.
+    // A recusa come antes: a aba privada não grava visita — a decisão é da
+    // regra (tipo HISTORY), a aplicação é do host.
+    pub(crate) fn record_visit(&mut self, id: Id, space: u32, title: &str, url: &Url) {
+        let private = self.model.privado.is(id);
+        if crate::model::privado::decide(crate::model::privado::KIND_HISTORY, private).allow == 0 {
+            return;
+        }
+        if self.historico_sealed
+            || space == 0
+            || url.as_str().len() > 8192
+            || !web_url(url)
+        {
+            return;
+        }
+        // A duplicate of the newest record (a reload of the same page) is
+        // not a second visit.
+        if self
+            .historico
+            .entries
+            .first()
+            .is_some_and(|e| e.space == space && e.url == url.as_str())
+        {
+            return;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let flags = crate::model::historico::Visit {
+            query: url.query().is_some(),
+            fragment: url.fragment().is_some(),
+            credentials: !url.username().is_empty() || url.password().is_some(),
+        };
+        let stale = self.historico.stale(now);
+        let step = crate::model::historico::visit(
+            self.historico.entries.len() as u32,
+            self.historico.days,
+            self.historico.cap,
+            flags,
+            stale,
+            crate::store::historico::UNIT_BYTES,
+        );
+        debug_assert!(step.reason <= 5);
+        if step.reason != 0 {
+            return;
+        }
+        debug_assert!(
+            step.effect == crate::model::historico::HIST_RECORD
+                || step.effect == crate::model::historico::HIST_PURGE
+        );
+        self.historico.entries.insert(
+            0,
+            crate::store::historico::Entry {
+                title: title.chars().take(220).collect(),
+                url: url.as_str().to_owned(),
+                space,
+                at: now,
+            },
+        );
+        // The purge retires the oldest records, which are the tail.
+        let total = self.historico.entries.len();
+        if step.dropped as usize >= total {
+            self.historico.entries.clear();
+        } else if step.dropped > 0 {
+            self.historico
+                .entries
+                .truncate(total - step.dropped as usize);
+        }
+        debug_assert_eq!(self.historico.entries.len() as u32, step.kept);
+        self.save_historico();
+    }
+
+    // Panel commands arrive pre-validated by walden_panel_route_v4; the
+    // host applies them to its copy of the policy and persists it.
+    pub(crate) fn history_action(&mut self, code: u32, arg: u32) {
+        match code {
+            crate::model::historico::HIST_CLEAR => self.historico.entries.clear(),
+            crate::model::historico::HIST_TOGGLE => {
+                if arg > 1 {
+                    return;
+                }
+                self.historico.days = match (arg, self.historico.days) {
+                    (1, 0) => 90,
+                    (1, days) => days,
+                    _ => 0,
+                };
+            }
+            crate::model::historico::HIST_WINDOW => {
+                if arg == 7 || arg == 30 || arg == 90 || arg == 365 {
+                    self.historico.days = arg;
+                } else {
+                    return;
+                }
+            }
+            _ => return,
+        }
+        self.save_historico();
     }
     pub(crate) fn review_action(&mut self, kind: u32, arg: u32) -> Option<Command> {
         self.pending_delete = None;
@@ -380,6 +515,7 @@ impl Interface {
                         home: page.url.is_empty().into(),
                         video: page.local_video().into(),
                         favicon: page.icon.is_some().into(),
+                        privacy: self.model.privado.is(tab.id).into(),
                         ..Default::default()
                     }
                 });

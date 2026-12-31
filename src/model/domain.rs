@@ -14,12 +14,18 @@ use super::{Model, Session, checked, ffi};
 // Output buffers and pending captures are exclusively borrowed. checked reads the
 // thread-local trap code immediately, before any other entry into the DLL.
 pub(crate) fn activate(model: &Model, view: Activation) -> ffi::walden_DomainPlacement {
+    if !super::gate("activate", super::HOST_ORIGIN, true, 0, 0, 0, 0, 0) {
+        return ffi::walden_DomainPlacement::default();
+    }
     checked(unsafe {
         ffi::walden_domain_activate_v4(&model.session, model.tabs.as_ptr(), model.tabs.len(), &view)
     })
 }
 
 pub(crate) fn zoom(current: f32, direction: u32) -> f32 {
+    if !super::gate("zoom", super::HOST_ORIGIN, true, 0, 0, 0, 0, 0) {
+        return current;
+    }
     checked(unsafe { ffi::walden_domain_zoom_v2(current, direction) })
 }
 
@@ -29,6 +35,18 @@ pub const PIP: u32 = 1;
 pub(crate) fn menu(model: &Model, facts: MenuFacts) -> Vec<(u32, String)> {
     let mut rows = [ffi::walden_BoardRow::default(); 10];
     let mut bytes = [0u8; 384];
+    if !super::gate(
+        "menu",
+        super::HOST_ORIGIN,
+        true,
+        bytes.len() as u64,
+        bytes.len() as u64,
+        0,
+        0,
+        0,
+    ) {
+        return Vec::new();
+    }
     // SAFETY: no references are retained. Validate the complete reply before
     // passing any command to the native menu.
     let head = checked(unsafe {
@@ -53,7 +71,8 @@ pub(crate) fn menu(model: &Model, facts: MenuFacts) -> Vec<(u32, String)> {
                 let start = row.label.start as usize;
                 let name = body.get(start..start + row.label.size as usize)?;
                 let allowed = if facts.tab_menu == 0 {
-                    matches!(row.action, 1..=6 | 9 | 10)
+                    // 240 saves the page as an image (walden_pagina_imagem_v1).
+                    matches!(row.action, 1..=6 | 9 | 10 | 240)
                 } else {
                     matches!(row.action, 2 | 12 | 20 | 28 | 51..=57 | 59)
                 };
@@ -67,10 +86,28 @@ pub(crate) fn menu(model: &Model, facts: MenuFacts) -> Vec<(u32, String)> {
 
 impl Model {
     pub fn player_event(&mut self, mut event: PlayerEvent) -> ffi::walden_PlayerPlan {
+        // The player reply belongs to a live tab. The event carries the clock
+        // of its origin, and the gate measures that stamp against the
+        // delivery clock; the delivery stamp reaches the core, re-applied
+        // after validation.
+        let now_ns = self.clock();
+        let known = self.tab(event.reply.id).is_some();
+        if !super::gate(
+            "player",
+            event.reply.id,
+            known,
+            0,
+            0,
+            event.now_ns,
+            now_ns,
+            super::MESSAGE_WINDOW_NS,
+        ) {
+            return ffi::walden_PlayerPlan::default();
+        }
         if event.kind == 2 && event.menu.chosen == PIP {
             self.players.push(Default::default());
         }
-        event.now_ns = self.epoch.elapsed().as_nanos() as u64;
+        event.now_ns = now_ns;
         // SAFETY: initialized disjoint tab and request storage. The native
         // window and renderer stay in the host and only IDs cross the ABI.
         let result = checked(unsafe {
@@ -91,6 +128,18 @@ impl Model {
 pub(crate) type WindowPlan = ffi::walden_DomainRoute;
 
 pub(crate) fn window(state: &Session, facts: WindowFacts, name: &[u8]) -> WindowPlan {
+    if !super::gate(
+        "window",
+        super::HOST_ORIGIN,
+        true,
+        name.len() as u64,
+        name.len() as u64,
+        0,
+        0,
+        0,
+    ) {
+        return WindowPlan::default();
+    }
     checked(unsafe { ffi::walden_window_input_v2(state, &facts, name.as_ptr(), name.len()) })
 }
 
@@ -100,7 +149,11 @@ pub(crate) fn capture(
     facts: CaptureFacts,
     plan: &mut Save,
     rows: &mut [SessionRow],
+    known: bool,
 ) -> ffi::walden_DomainCaptured {
+    if !super::gate("capture", reply.id, known, 0, 0, 0, 0, 0) {
+        return ffi::walden_DomainCaptured::default();
+    }
     checked(unsafe {
         ffi::walden_domain_capture_v10(state, &reply, &facts, plan, rows.as_mut_ptr(), rows.len())
     })

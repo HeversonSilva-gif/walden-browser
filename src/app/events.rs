@@ -319,6 +319,10 @@ impl Browser {
                 },
                 Some(text),
             ),
+            Wake::Ask(id, instance) => {
+                self.open_ask(id, instance);
+                return;
+            }
             Wake::Answer(id, ticket, text) => self.exchange(
                 model::LocalEvent {
                     id,

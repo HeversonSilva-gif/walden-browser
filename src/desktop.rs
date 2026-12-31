@@ -1,5 +1,8 @@
 use servo::{RenderingContext, WindowRenderingContext};
-use std::{path::Path, rc::Rc};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 use webrender_api::units::{DeviceIntPoint, DeviceIntRect};
 use windows_sys::Win32::{
     Foundation::{HWND, POINT},
@@ -224,5 +227,120 @@ pub fn copy_frame(window: &Window, gfx: &dyn RenderingContext) {
             DIB_RGB_COLORS,
         );
         ReleaseDC(handle, dc);
+    }
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+fn filter_text(patterns: &[String]) -> Vec<u16> {
+    let mut spec = String::from("*.*");
+    if !patterns.is_empty() {
+        spec = patterns
+            .iter()
+            .map(|pattern| {
+                let clean = pattern.trim_start_matches('.');
+                format!("*.{clean}")
+            })
+            .collect::<Vec<_>>()
+            .join(";");
+    }
+    let mut out = wide("Arquivos");
+    out.pop();
+    out.push(0);
+    out.extend(spec.encode_utf16());
+    out.push(0);
+    out.push(0);
+    out
+}
+
+/// Native file dialog. Cancel returns no paths. The caller decides whether
+/// the page may receive the selection.
+pub fn pick_files(
+    window: &Window,
+    title: &str,
+    patterns: &[String],
+    multiple: bool,
+    directory: bool,
+) -> Option<Vec<PathBuf>> {
+    if directory {
+        return pick_folder(window, title).map(|path| vec![path]);
+    }
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY,
+        OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+    let mut file = vec![0u16; 32_768];
+    let filter = filter_text(patterns);
+    let caption = wide(title);
+    let mut open = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: hwnd(window),
+        lpstrFilter: filter.as_ptr(),
+        lpstrFile: file.as_mut_ptr(),
+        nMaxFile: file.len() as u32,
+        lpstrTitle: caption.as_ptr(),
+        Flags: OFN_EXPLORER
+            | OFN_FILEMUSTEXIST
+            | OFN_PATHMUSTEXIST
+            | OFN_HIDEREADONLY
+            | if multiple { OFN_ALLOWMULTISELECT } else { 0 },
+        ..Default::default()
+    };
+    // SAFETY: the dialog reads the filter, title and owner and writes into
+    // the file buffer. All of those live until the modal call returns.
+    if unsafe { GetOpenFileNameW(&mut open) } == 0 {
+        return None;
+    }
+    let parts = file
+        .split(|unit| *unit == 0)
+        .filter(|part| !part.is_empty())
+        .map(String::from_utf16_lossy)
+        .collect::<Vec<_>>();
+    match parts.as_slice() {
+        [] => None,
+        [only] => Some(vec![PathBuf::from(only)]),
+        [folder, names @ ..] => Some(
+            names
+                .iter()
+                .map(|name| PathBuf::from(folder).join(name))
+                .collect(),
+        ),
+    }
+}
+
+fn pick_folder(window: &Window, title: &str) -> Option<PathBuf> {
+    use windows_sys::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{BIF_RETURNONLYFSDIRS, BROWSEINFOW, SHBrowseForFolderW, SHGetPathFromIDListW},
+    };
+    let caption = wide(title);
+    let mut display = [0u16; 260];
+    let browse = BROWSEINFOW {
+        hwndOwner: hwnd(window),
+        pszDisplayName: display.as_mut_ptr(),
+        lpszTitle: caption.as_ptr(),
+        ulFlags: BIF_RETURNONLYFSDIRS,
+        ..Default::default()
+    };
+    // SAFETY: the browse record and title live for the modal call. A returned
+    // item list is freed after the path is copied.
+    unsafe {
+        let pidl = SHBrowseForFolderW(&browse);
+        if pidl.is_null() {
+            return None;
+        }
+        let mut path = [0u16; 260];
+        let ok = SHGetPathFromIDListW(pidl, path.as_mut_ptr());
+        CoTaskMemFree(pidl.cast());
+        if ok == 0 {
+            return None;
+        }
+        let end = path
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(path.len());
+        Some(PathBuf::from(String::from_utf16_lossy(&path[..end])))
     }
 }

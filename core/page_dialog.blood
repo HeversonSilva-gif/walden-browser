@@ -1,0 +1,70 @@
+namespace walden
+
+// Page dialogs stay in Blood. Alert, confirm and prompt share the same
+// origin rule: the host shows the named origin and never the tab URL.
+priv const DIALOG_DENY: u32 = 0
+priv const DIALOG_SHOW: u32 = 1
+priv const DIALOG_ACCEPT: u32 = 2
+priv const DIALOG_DISMISS: u32 = 3
+
+priv const DIALOG_ALERT: u32 = 1
+priv const DIALOG_CONFIRM: u32 = 2
+priv const DIALOG_PROMPT: u32 = 3
+
+priv const DIALOG_PENDING: u32 = 0
+priv const DIALOG_OK: u32 = 1
+priv const DIALOG_CANCEL: u32 = 2
+
+@repr(C) @derive(Copy)
+pub struct DialogAsk {
+    kind: u32 = 0
+    origin_known: u32 = 0
+    answer: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct DialogDecision {
+    verdict: u32 = 0
+    show: u32 = 0
+    hide: u32 = 0
+}
+
+priv fn dialog_deny() -> DialogDecision {
+    DialogDecision { verdict: DIALOG_DENY }
+}
+
+priv fn dialog_prefix(origin: [u8], prefix: str) -> bool {
+    if origin.len() < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if origin[i] != prefix.byte(i) { return false }
+    }
+    true
+}
+
+priv fn dialog_origin_ok(origin: [u8]) -> bool {
+    if origin.len() < 8 || origin.len() > 253 { return false }
+    let start: u64 = if dialog_prefix(origin, "https://") { 8 } else if dialog_prefix(origin, "http://") { 7 } else { 0 }
+    if start == 0 || start >= origin.len() { return false }
+    let host: u32 = 0
+    for i in start..origin.len() {
+        let c = origin[i]
+        if c <= 32 || c == 47 || c == 63 || c == 35 || c == 64 || c == 92 { return false }
+        host = host + 1
+    }
+    host != 0
+}
+
+priv fn dialog_kind_ok(kind: u32) -> bool {
+    kind == DIALOG_ALERT || kind == DIALOG_CONFIRM || kind == DIALOG_PROMPT
+}
+
+@export("walden_page_dialog_v1")
+pub fn page_dialog(ask: DialogAsk, origin: [u8]) -> DialogDecision {
+    if ask.origin_known == 0 { return dialog_deny() }
+    if !dialog_kind_ok(ask.kind) { return dialog_deny() }
+    if !dialog_origin_ok(origin) { return dialog_deny() }
+    if ask.answer == DIALOG_CANCEL { return DialogDecision { verdict: DIALOG_DISMISS } }
+    if ask.answer == DIALOG_OK { return DialogDecision { verdict: DIALOG_ACCEPT } }
+    if ask.answer != DIALOG_PENDING { return dialog_deny() }
+    DialogDecision { verdict: DIALOG_SHOW, show: 1, hide: 1 }
+}

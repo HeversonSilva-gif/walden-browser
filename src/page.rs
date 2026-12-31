@@ -8,10 +8,15 @@ use crate::{
     store::Link,
 };
 use servo::{
-    JSValue, LoadStatus, NavigationRequest, PermissionRequest, RenderingContext, Servo,
-    WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
+    EmbedderControl, EmbedderControlId, JSValue, LoadStatus, NavigationRequest, PermissionRequest,
+    RenderingContext, Servo, SimpleDialog, WebResourceLoad, WebView, WebViewBuilder,
+    WebViewDelegate,
 };
-use std::{cell::Cell, rc::Rc, time::Instant};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Instant,
+};
 use url::Url;
 use winit::{
     dpi::{LogicalSize, PhysicalPosition},
@@ -38,6 +43,7 @@ struct Delegate {
     frames: Cell<u64>,
     frame_generation: Cell<u64>,
     generation: Cell<u64>,
+    ask: RefCell<Option<EmbedderControl>>,
 }
 
 impl Delegate {
@@ -59,6 +65,25 @@ impl Delegate {
         if self.notices.get().is_some_and(|n| n.crashed == 0) {
             self.notices.set(None);
         }
+        self.dismiss_ask();
+    }
+
+    fn dismiss_ask(&self) {
+        if let Some(control) = self.ask.borrow_mut().take() {
+            refuse(control);
+        }
+    }
+
+    fn wake_ask(&self) {
+        let _ = self.events.send_event(Wake::Ask(self.id, self.instance));
+    }
+}
+
+fn refuse(control: EmbedderControl) {
+    match control {
+        EmbedderControl::FilePicker(picker) => picker.dismiss(),
+        EmbedderControl::SimpleDialog(dialog) => dialog.dismiss(),
+        _ => {}
     }
 }
 
@@ -78,6 +103,7 @@ impl WebViewDelegate for Delegate {
     }
     fn notify_url_changed(&self, _: WebView, _: Url) {
         self.generation.set(document::token());
+        self.dismiss_ask();
         self.notice(|n| n.location = 1);
     }
     fn notify_load_status_changed(&self, _: WebView, status: LoadStatus) {
@@ -92,10 +118,61 @@ impl WebViewDelegate for Delegate {
     }
     fn notify_crashed(&self, _: WebView, _: String, _: Option<String>) {
         self.generation.set(document::token());
+        self.dismiss_ask();
         self.notice(|n| n.crashed = 1);
     }
     fn request_permission(&self, _: WebView, request: PermissionRequest) {
         request.deny()
+    }
+    fn show_embedder_control(&self, _: WebView, control: EmbedderControl) {
+        // The tab URL is not the requester. Origin comes only from the engine.
+        match &control {
+            EmbedderControl::FilePicker(picker) => {
+                let origin = model::file_choice::engine_origin(picker);
+                let known = origin.is_some();
+                let decision = model::file_choice::decide(
+                    model::file_choice::Ask {
+                        origin_known: known.into(),
+                        answer: model::file_choice::PENDING,
+                    },
+                    origin.as_deref().unwrap_or(""),
+                );
+                if decision.show == 0 || self.ask.borrow().is_some() {
+                    refuse(control);
+                    return;
+                }
+            }
+            EmbedderControl::SimpleDialog(dialog) => {
+                let origin = model::page_dialog::engine_origin(dialog);
+                let known = origin.is_some();
+                let decision = model::page_dialog::decide(
+                    model::page_dialog::Ask {
+                        kind: model::page_dialog::kind(dialog),
+                        origin_known: known.into(),
+                        answer: model::page_dialog::PENDING,
+                    },
+                    origin.as_deref().unwrap_or(""),
+                );
+                if decision.show == 0 || self.ask.borrow().is_some() {
+                    refuse(control);
+                    return;
+                }
+            }
+            _ => return,
+        }
+        *self.ask.borrow_mut() = Some(control);
+        self.wake_ask();
+    }
+    fn hide_embedder_control(&self, _: WebView, control_id: EmbedderControlId) {
+        let same = self
+            .ask
+            .borrow()
+            .as_ref()
+            .is_some_and(|control| control.id() == control_id);
+        if same {
+            self.ask.borrow_mut().take();
+        }
+        self.wake_ask();
     }
     fn request_navigation(&self, _: WebView, request: NavigationRequest) {
         if web_url(&request.url) || request.url.as_str() == "about:blank" {
@@ -176,6 +253,7 @@ impl Page {
             frames: Cell::new(0),
             frame_generation: Cell::new(0),
             generation: Cell::new(document::token()),
+            ask: RefCell::new(None),
         });
         let view = WebViewBuilder::new(servo, gfx.clone())
             .url(url)
@@ -257,8 +335,45 @@ impl Page {
     pub fn generation(&self) -> u64 {
         self.delegate.generation.get()
     }
+    pub fn delegate_instance(&self) -> u64 {
+        self.delegate.instance
+    }
     pub fn blocked(&self) -> u32 {
         self.delegate.blocked.get()
+    }
+    pub fn take_ask(&self) -> Option<EmbedderControl> {
+        self.delegate.ask.borrow_mut().take()
+    }
+    pub fn dismiss_ask(&self) {
+        self.delegate.dismiss_ask();
+    }
+    pub fn ask_origin(control: &EmbedderControl) -> Option<String> {
+        match control {
+            EmbedderControl::FilePicker(picker) => model::file_choice::engine_origin(picker),
+            EmbedderControl::SimpleDialog(dialog) => model::page_dialog::engine_origin(dialog),
+            _ => None,
+        }
+    }
+    pub fn ask_kind(control: &EmbedderControl) -> u32 {
+        match control {
+            EmbedderControl::FilePicker(_) => 0,
+            EmbedderControl::SimpleDialog(dialog) => model::page_dialog::kind(dialog),
+            _ => 0,
+        }
+    }
+    pub fn ask_message(control: &EmbedderControl) -> String {
+        match control {
+            EmbedderControl::SimpleDialog(dialog) => dialog.message().chars().take(500).collect(),
+            _ => String::new(),
+        }
+    }
+    pub fn ask_prompt(control: &EmbedderControl) -> String {
+        match control {
+            EmbedderControl::SimpleDialog(SimpleDialog::Prompt(prompt)) => {
+                prompt.current_value().chars().take(500).collect()
+            }
+            _ => String::new(),
+        }
     }
     pub fn load(&mut self, url: Url, resume: Option<Link>) {
         self.ready = false;

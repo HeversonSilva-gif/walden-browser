@@ -1,0 +1,33 @@
+namespace walden
+
+test "an unknown file requester is denied even when a tab URL is supplied" {
+    let tab = std.bytes.of_str("https://exemplo.test")
+    let hidden = FileAsk { origin_known: 0 }
+    let decided = file_choice(hidden, tab)
+    assert decided.verdict == 0 && decided.show == 0 && decided.hand == 0 && decided.hide == 0
+    let accepted = FileAsk { origin_known: 0, answer: 1 }
+    assert file_choice(accepted, tab).hand == 0
+}
+
+test "opaque or path-bearing origins cannot open a file grant" {
+    let known = FileAsk { origin_known: 1 }
+    assert file_choice(known, std.bytes.of_str("about:blank")).verdict == 0
+    assert file_choice(known, std.bytes.of_str("https://user@exemplo.test")).verdict == 0
+    assert file_choice(known, std.bytes.of_str("https://exemplo.test/form")).verdict == 0
+    assert file_choice(known, std.bytes.of_str("")).verdict == 0
+}
+
+test "a named origin must consent before any file is handed over" {
+    let origin = std.bytes.of_str("https://arquivo.test")
+    let asked = file_choice(FileAsk { origin_known: 1 }, origin)
+    assert asked.verdict == 2 && asked.show == 1 && asked.hand == 0 && asked.hide == 1
+    let allowed = file_choice(FileAsk { origin_known: 1, answer: 1 }, origin)
+    assert allowed.verdict == 1 && allowed.hand == 1 && allowed.show == 0
+    let refused = file_choice(FileAsk { origin_known: 1, answer: 2 }, origin)
+    assert refused.verdict == 0 && refused.hand == 0 && refused.show == 0
+}
+
+test "an unknown answer fails closed" {
+    let origin = std.bytes.of_str("https://arquivo.test")
+    assert file_choice(FileAsk { origin_known: 1, answer: 9 }, origin).verdict == 0
+}

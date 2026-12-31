@@ -247,6 +247,63 @@ impl Interface {
         {
             self.command = Some(command);
         }
+        self.paint_ask(ui);
+    }
+
+    fn paint_ask(&mut self, ui: &mut Ui) {
+        let Some(ask) = self.ask.as_mut() else {
+            return;
+        };
+        let origin = ask.origin.clone();
+        let kind = ask.kind;
+        let message = ask.message.clone();
+        let mut prompt = ask.prompt.clone();
+        let mut answer = None;
+        egui::Modal::new(egui::Id::new("walden-page-ask")).show(ui.ctx(), |ui| {
+            ui.set_max_width(420.0);
+            ui.label(match kind {
+                0 => "Escolha de arquivo",
+                1 => "Aviso da página",
+                2 => "Confirmação da página",
+                _ => "Pergunta da página",
+            });
+            ui.label(format!("Origem: {origin}"));
+            if kind == 0 {
+                ui.label("A página só recebe o arquivo depois que você permitir.");
+            } else if !message.is_empty() {
+                ui.label(&message);
+            }
+            if kind == 3 {
+                ui.text_edit_singleline(&mut prompt);
+            }
+            ui.horizontal(|ui| {
+                if kind == 0 {
+                    if ui.button("Permitir").clicked() {
+                        answer = Some(1);
+                    }
+                    if ui.button("Negar").clicked() {
+                        answer = Some(2);
+                    }
+                } else if kind == 1 {
+                    if ui.button("OK").clicked() {
+                        answer = Some(1);
+                    }
+                } else {
+                    if ui.button("OK").clicked() {
+                        answer = Some(1);
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        answer = Some(2);
+                    }
+                }
+            });
+        });
+        if let Some(view) = self.ask.as_mut() {
+            view.prompt = prompt;
+        }
+        if let Some(choice) = answer {
+            self.command = Some(Command::Ask(choice));
+        }
     }
 }
 

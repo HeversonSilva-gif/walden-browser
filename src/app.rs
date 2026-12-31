@@ -77,6 +77,7 @@ pub struct Browser {
     tile_history: [Option<tiles::Last>; 3],
     surfaces: Vec<model::Surface>,
     pending_frames: Vec<model::PendingFrame>,
+    held_ask: Option<(Id, servo::EmbedderControl)>,
 }
 
 impl Browser {
@@ -133,6 +134,7 @@ impl Browser {
             tile_history: Default::default(),
             surfaces: Vec::new(),
             pending_frames: Vec::new(),
+            held_ask: None,
         };
         if app.test.is_none() {
             app.shell.window.set_visible(true);
@@ -195,6 +197,7 @@ impl Browser {
                 let _ = page.return_pip(&self.shell.window);
             }
         }
+        self.drop_ask();
         self.views.clear();
         self.spin();
         self.servo.take();
@@ -230,10 +233,11 @@ impl Browser {
     fn sync(&mut self) {
         self.surfaces.clear();
         self.surfaces.extend(self.views.values().map(Page::surface));
-        let corner = self
-            .ui
-            .model
-            .place(self.main_hidden, self.area, &mut self.surfaces);
+        let covered = self.ui.ask.is_some();
+        let corner =
+            self.ui
+                .model
+                .place(self.main_hidden || covered, self.area, &mut self.surfaces);
         let radius = (corner as f64 * self.shell.window.scale_factor()).round() as i32;
         self.surfaces.retain(|row| {
             if (row.hide != 0 || row.place != 0)
@@ -252,6 +256,15 @@ impl Browser {
             }
             row.live != 0
         });
+        if covered {
+            for page in self.views.values_mut() {
+                page.window.set_visible(false);
+                page.view.hide();
+                if let Some(pip) = &page.pip {
+                    pip.set_visible(false);
+                }
+            }
+        }
     }
 
     pub(crate) fn link(&self, id: Id) -> Option<Link> {
@@ -414,7 +427,156 @@ impl Browser {
         self.pending.redraw = true;
     }
 
+    fn drop_ask(&mut self) {
+        if let Some((_, control)) = self.held_ask.take() {
+            match control {
+                servo::EmbedderControl::FilePicker(picker) => picker.dismiss(),
+                servo::EmbedderControl::SimpleDialog(dialog) => dialog.dismiss(),
+                _ => {}
+            }
+        }
+        self.ui.ask = None;
+        for page in self.views.values() {
+            page.dismiss_ask();
+        }
+        self.pending.layout = true;
+        self.pending.redraw = true;
+    }
+
+    fn open_ask(&mut self, id: Id, instance: u64) {
+        let Some(page) = self.views.get(&id) else {
+            return;
+        };
+        if page.delegate_instance() != instance {
+            page.dismiss_ask();
+            return;
+        }
+        let Some(control) = page.take_ask() else {
+            if self.held_ask.as_ref().is_some_and(|(tab, _)| *tab == id) {
+                self.drop_ask();
+            }
+            return;
+        };
+        if self.held_ask.is_some() {
+            match control {
+                servo::EmbedderControl::FilePicker(picker) => picker.dismiss(),
+                servo::EmbedderControl::SimpleDialog(dialog) => dialog.dismiss(),
+                _ => {}
+            }
+            return;
+        }
+        let Some(origin) = Page::ask_origin(&control) else {
+            match control {
+                servo::EmbedderControl::FilePicker(picker) => picker.dismiss(),
+                servo::EmbedderControl::SimpleDialog(dialog) => dialog.dismiss(),
+                _ => {}
+            }
+            return;
+        };
+        self.ui.ask = Some(crate::ui::AskView {
+            kind: Page::ask_kind(&control),
+            origin,
+            message: Page::ask_message(&control),
+            prompt: Page::ask_prompt(&control),
+        });
+        self.held_ask = Some((id, control));
+        self.pending.layout = true;
+        self.pending.redraw = true;
+        if !self.testing {
+            desktop::focus(&self.shell.window);
+        }
+    }
+
+    fn answer_ask(&mut self, answer: u32) {
+        let Some((id, control)) = self.held_ask.take() else {
+            self.ui.ask = None;
+            return;
+        };
+        let origin = self
+            .ui
+            .ask
+            .as_ref()
+            .map(|ask| ask.origin.clone())
+            .unwrap_or_default();
+        let prompt = self
+            .ui
+            .ask
+            .as_ref()
+            .map(|ask| ask.prompt.clone())
+            .unwrap_or_default();
+        self.ui.ask = None;
+        self.pending.layout = true;
+        match control {
+            servo::EmbedderControl::FilePicker(mut picker) => {
+                let decision = model::file_choice::decide(
+                    model::file_choice::Ask {
+                        origin_known: 1,
+                        answer,
+                    },
+                    &origin,
+                );
+                if decision.hand == 0 {
+                    picker.dismiss();
+                    return;
+                }
+                let patterns = picker
+                    .filter_patterns()
+                    .iter()
+                    .map(|pattern| pattern.0.clone())
+                    .collect::<Vec<_>>();
+                let title = format!("Arquivo para {origin}");
+                let picked = desktop::pick_files(
+                    &self.shell.window,
+                    &title,
+                    &patterns,
+                    picker.allow_select_multiple(),
+                    picker.select_directory(),
+                );
+                match picked {
+                    Some(paths) if !paths.is_empty() => {
+                        picker.select(&paths);
+                        picker.submit();
+                    }
+                    _ => picker.dismiss(),
+                }
+            }
+            servo::EmbedderControl::SimpleDialog(dialog) => {
+                let decision = model::page_dialog::decide(
+                    model::page_dialog::Ask {
+                        kind: model::page_dialog::kind(&dialog),
+                        origin_known: 1,
+                        answer,
+                    },
+                    &origin,
+                );
+                let accept = decision.verdict == model::page_dialog::ACCEPT;
+                match dialog {
+                    servo::SimpleDialog::Prompt(mut prompt_dialog) => {
+                        if accept {
+                            prompt_dialog.set_current_value(&prompt);
+                            prompt_dialog.confirm();
+                        } else {
+                            prompt_dialog.dismiss();
+                        }
+                    }
+                    other => {
+                        if accept {
+                            other.confirm();
+                        } else {
+                            other.dismiss();
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        let _ = id;
+    }
+
     fn changed(&mut self, id: Id, instance: u64) {
+        if self.held_ask.as_ref().is_some_and(|(tab, _)| *tab == id) {
+            self.drop_ask();
+        }
         let (Some(page), Some(previous)) = (self.views.get(&id), self.ui.pages.get(&id)) else {
             return;
         };
@@ -723,6 +885,7 @@ impl Browser {
                 }
             }
             Command::Control(op::VIDEO, t) => self.return_pip(t),
+            Command::Ask(answer) => self.answer_ask(answer),
             Command::TabMenu(t, point) => {
                 let items = domain::menu(
                     &self.ui.model,

@@ -95,6 +95,9 @@ pub struct Interface {
     // memory only (and refuses writes) until the file is restored.
     pub(crate) historico_sealed: bool,
     historico_warned: bool,
+    // O aviso do teto de permissões é único por episódio: emite no
+    // primeiro descarte e rearma quando um registro novo entra no painel.
+    pub(crate) permissions_warned: bool,
     pub pages: HashMap<Id, Info>,
     pub closed: HashMap<Id, Link>,
     pub command: Option<Command>,
@@ -139,6 +142,7 @@ impl Interface {
             historico,
             historico_sealed,
             historico_warned: false,
+            permissions_warned: false,
             pages,
             closed: HashMap::new(),
             command: None,

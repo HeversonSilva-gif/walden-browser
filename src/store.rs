@@ -45,6 +45,27 @@ pub struct PermissionRule {
 // criam registros sozinhos, e o perfil tem teto próprio de 16 MiB.
 pub(crate) const MAX_PERMISSIONS: usize = 500;
 
+// Como o host trata uma negação nova diante do teto: registra (painel com
+// espaço), descarta calado (o aviso já saiu neste episódio) ou descarta
+// com o aviso único. O aviso não se repete a cada descarte; um registro
+// novo rearma o aviso para o episódio seguinte.
+#[derive(Debug, PartialEq)]
+pub(crate) enum CapDecision {
+    Record,
+    Discard,
+    Warn,
+}
+
+pub(crate) fn cap_decision(len: usize, warned: bool) -> CapDecision {
+    if len < MAX_PERMISSIONS {
+        return CapDecision::Record;
+    }
+    if warned {
+        return CapDecision::Discard;
+    }
+    CapDecision::Warn
+}
+
 // O contrato de walden_permissao_v1 vale também no disco: feature 1..=4,
 // state 1..=2 (1 permitido, 2 negado) e origem não vazia. Registro fora
 // do contrato é descartado na leitura do perfil — o painel nunca pode
@@ -239,6 +260,20 @@ fn read_protected<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> io:
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_permission_cap_warns_once_per_episode() {
+        use CapDecision::*;
+        // Painel cheio: só a primeira negação descartada emite o aviso; as
+        // seguintes descartam caladas — um toast por descarte não é único.
+        assert_eq!(cap_decision(MAX_PERMISSIONS, false), Warn);
+        assert_eq!(cap_decision(MAX_PERMISSIONS, true), Discard);
+        assert_eq!(cap_decision(MAX_PERMISSIONS, true), Discard);
+        // Painel com espaço registra de novo — e o host rearma o aviso do
+        // episódio seguinte no registro.
+        assert_eq!(cap_decision(MAX_PERMISSIONS - 1, true), Record);
+        assert_eq!(cap_decision(MAX_PERMISSIONS - 1, false), Record);
+    }
+
     #[test]
     fn legacy_profiles_default_to_the_first_check_and_keep_existing_preferences() {
         let old: Profile =

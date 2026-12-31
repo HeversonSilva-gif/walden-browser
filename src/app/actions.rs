@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     model::{library::{self, Facts}, pagina_imagem},
-    store::{Edit, PermissionRule, Profile, MAX_PERMISSIONS},
+    store::{CapDecision, Edit, PermissionRule, Profile, cap_decision},
 };
 
 const LIBRARY_ERROR: &str = "Não foi possível gravar no perfil local.";
@@ -537,8 +537,23 @@ impl Browser {
             .permissions
             .iter()
             .any(|rule| rule.feature as u32 == feature && rule.origin == origin);
-        if known || profile.permissions.len() >= MAX_PERMISSIONS {
+        if known {
             return;
+        }
+        // O teto protege o perfil de origens que pedem permissão em
+        // excesso: o descarte é calado depois do primeiro aviso — o
+        // usuário não recebe um toast a cada negação descartada.
+        match cap_decision(profile.permissions.len(), self.ui.permissions_warned) {
+            CapDecision::Record => {}
+            CapDecision::Discard => return,
+            CapDecision::Warn => {
+                self.ui.permissions_warned = true;
+                self.ui.toast(
+                    "Teto de decisões de permissão atingido. Revogue uma no \
+                     painel Permissões para registrar novas.",
+                );
+                return;
+            }
         }
         let record = PermissionRule {
             origin,
@@ -548,6 +563,8 @@ impl Browser {
         if !self.commit(|p| &mut p.permissions, Edit::Append { record }) {
             return;
         }
+        // Painel com espaço de novo: o próximo teto avisa de novo.
+        self.ui.permissions_warned = false;
         self.permissions
             .replace(self.ui.storage.profile.permissions.clone());
     }

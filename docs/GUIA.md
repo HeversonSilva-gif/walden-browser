@@ -70,7 +70,7 @@ A cópia comporta até 256 endereços HTTP ou HTTPS sem credenciais, consulta ou
 
 Abra **⋯ → Histórico** para ver, do mais recente para o mais antigo, os endereços que este espaço visitou. Clique em um registro para voltar à página. A lista guarda só endereços HTTP ou HTTPS sem credenciais, consulta ou fragmento — a mesma regra da recuperação — e fica somente neste computador, protegida pela sua conta do Windows.
 
-A retenção padrão mantém os registros por 90 dias, com teto de 5.000 no total. No painel, desligue **Registrar páginas visitadas** para parar de gravar, escolha **Manter por** entre as janelas disponíveis ou use **Limpar agora** para apagar tudo. Os registros expirados saem na próxima visita.
+A retenção padrão mantém os registros por 90 dias, com teto de 5.000 no total. No painel, desligue **Registrar páginas visitadas** para parar de gravar, escolha **Manter por** entre as janelas disponíveis ou use **Limpar agora** para apagar os registros deste espaço. O que já passou da janela sai quando você reabre o navegador, muda a opção ou visita uma página — com o registro desligado, a escolhida continua apagando.
 
 ## Quando o computador ficar lento
 

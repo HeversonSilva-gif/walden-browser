@@ -1,0 +1,235 @@
+namespace walden
+
+// The host measures the candidate. This rule only decides whether that
+// candidate may replace the last good list. Unknown facts keep the previous list.
+@repr(C) @derive(Copy)
+pub struct FilterListInput {
+    current_generation: u32 = 0
+    candidate_generation: u32 = 0
+    present: u32 = 0
+    signature_ok: u32 = 0
+    parse_ok: u32 = 0
+    size_ok: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct FilterListDecision {
+    replace: u32 = 0
+    keep: u32 = 1
+    generation: u32 = 0
+    reason: u32 = 0
+}
+
+priv fn filter_flag(value: u32) -> bool {
+    value == 0 || value == 1
+}
+
+priv fn filter_keep(generation: u32, reason: u32) -> FilterListDecision {
+    FilterListDecision { keep: 1, generation, reason }
+}
+
+priv fn decide_list(input: FilterListInput) -> FilterListDecision {
+    // Fail closed. Any fact outside 0 or 1 keeps the generation already active.
+    if !filter_flag(input.present) || !filter_flag(input.signature_ok) || !filter_flag(input.parse_ok) || !filter_flag(input.size_ok) {
+        return filter_keep(input.current_generation, filter_reason_unknown())
+    }
+    // No candidate file means there is nothing to promote.
+    if input.present != 1 { return filter_keep(input.current_generation, 2) }
+    // An unsigned list is not trusted, even when the bytes look complete.
+    if input.signature_ok != 1 { return filter_keep(input.current_generation, filter_reason_unsigned()) }
+    // A truncated, oversized or scriptlet list cannot replace the last good one.
+    if input.parse_ok != 1 || input.size_ok != 1 { return filter_keep(input.current_generation, filter_reason_unreadable()) }
+    // The same generation or an older one is not an update.
+    if input.candidate_generation <= input.current_generation {
+        return filter_keep(input.current_generation, filter_reason_stale())
+    }
+    FilterListDecision { replace: 1, keep: 0, generation: input.candidate_generation, reason: 1 }
+}
+
+@export("walden_filter_list_v1")
+pub fn filter_list_decide(input: FilterListInput) -> FilterListDecision {
+    decide_list(input)
+}
+
+@export("walden_cosmetic_v1")
+pub fn cosmetic_apply(shield_on: u32, list_ready: u32) -> u32 {
+    if shield_on == 1 && list_ready == 1 { 1 } else { 0 }
+}
+
+priv const FILTER_LIMIT: u64 = 524288
+
+@repr(C) @derive(Copy)
+pub struct FilterScan {
+    parse_ok: u32 = 0
+    size_ok: u32 = 0
+    generation: u32 = 0
+    rules: u32 = 0
+    selectors: u32 = 0
+    bytes: u32 = 0
+}
+
+priv fn filter_trim(line: str) -> str {
+    line.trim()
+}
+
+priv fn filter_comment(line: str) -> bool {
+    line.len() == 0 || line.starts_with("!")
+}
+
+priv fn filter_generation_line(line: str) -> u32 {
+    let prefix = "! walden-generation:"
+    if !line.starts_with(prefix) { return 0 }
+    let digits = line[prefix.len()..line.len()].trim()
+    if digits.len() == 0 { return 0 }
+    let value: u32 = 0
+    for i in 0..digits.len() {
+        let c = digits.byte(i)
+        if c < 48 || c > 57 { return 0 }
+        let digit = (c - 48).to_u32()
+        if value > (std.u32.MAX - digit) / 10 { return 0 }
+        value = value * 10 + digit
+    }
+    value
+}
+
+priv fn filter_rule_line(line: str) -> bool {
+    !filter_comment(line)
+}
+
+priv fn filter_scriptlet(line: str) -> bool {
+    line.contains("##+js") || line.contains("#$#") || line.contains("#?#") || line.contains("#@#+js")
+}
+
+priv fn filter_network_rule(line: str) -> bool {
+    filter_rule_line(line) && !line.contains("##") && !line.contains("#@#")
+}
+
+priv fn filter_reason_unsigned() -> u32 { 3 }
+priv fn filter_reason_unreadable() -> u32 { 4 }
+priv fn filter_reason_unknown() -> u32 { 5 }
+priv fn filter_reason_stale() -> u32 { 6 }
+
+priv fn filter_selector_ok(selector: str) -> bool {
+    if selector.len() == 0 || selector.starts_with("+js") { return false }
+    for i in 0..selector.len() {
+        let c = selector.byte(i)
+        if c == 123 || c == 125 || c == 60 || c == 10 || c == 13 { return false }
+    }
+    true
+}
+
+priv fn filter_generic_selector(line: str) -> str {
+    if !line.starts_with("##") { return "" }
+    if line.contains("#@#") || line.contains("#?#") || line.contains("#$#") { return "" }
+    let selector = line[2..line.len()].trim()
+    if filter_selector_ok(selector) { selector } else { "" }
+}
+
+priv fn filter_write_selector(mut out: [u8], used: u64, selector: str) -> u64 {
+    let extra = if used == 0 { 0 } else { 1 }
+    let need = used + extra + selector.len()
+    if need > out.len() { return used }
+    let pos = used
+    if extra == 1 {
+        out[pos] = 10
+        pos = pos + 1
+    }
+    for i in 0..selector.len() {
+        out[pos] = selector.byte(i)
+        pos = pos + 1
+    }
+    pos
+}
+
+// The host supplies the raw candidate. This scan decides whether the bytes
+// are a usable list and copies the generic hide selectors for the page.
+@export("walden_filter_scan_v1")
+pub fn filter_scan(bytes: [u8], mut out: [u8]) -> FilterScan {
+    let scan = FilterScan {}
+    scan.size_ok = domain_flag(bytes.len() > 0 && bytes.len() <= FILTER_LIMIT)
+    if scan.size_ok != 1 { return scan }
+    let text = std.bytes.to_str(bytes) ?? ""
+    if text.len() == 0 { return scan }
+    let generation: u32 = 0
+    let rules: u32 = 0
+    let network: u32 = 0
+    let selectors: u32 = 0
+    let used: u64 = 0
+    let scriptlets: u32 = 0
+    for raw in text.lines() {
+        let line = filter_trim(raw)
+        let found = filter_generation_line(line)
+        if found != 0 { generation = found }
+        if filter_scriptlet(line) { scriptlets = scriptlets + 1 }
+        if filter_rule_line(line) { rules = rules + 1 }
+        if filter_network_rule(line) { network = network + 1 }
+        let selector = filter_generic_selector(line)
+        if selector.len() != 0 {
+            let next = filter_write_selector(mut out, used, selector)
+            if next != used {
+                used = next
+                selectors = selectors + 1
+            }
+        }
+    }
+    scan.generation = generation
+    scan.rules = rules
+    scan.selectors = selectors
+    scan.bytes = used.to_u32()
+    scan.parse_ok = domain_flag(filter_scan_ready(generation, rules, network, scriptlets))
+    scan
+}
+
+priv fn filter_scan_ready(generation: u32, rules: u32, network: u32, scriptlets: u32) -> bool {
+    if generation == 0 { return false }
+    if rules == 0 { return false }
+    if network == 0 { return false }
+    if scriptlets != 0 { return false }
+    true
+}
+
+priv fn filter_cosmetic_ready(scan: FilterScan) -> bool {
+    scan.parse_ok == 1 && scan.size_ok == 1 && scan.selectors != 0
+}
+
+@export("walden_filter_cosmetic_ready_v1")
+pub fn filter_cosmetic_ready_export(scan: FilterScan) -> u32 {
+    domain_flag(filter_cosmetic_ready(scan))
+}
+
+// One offer: scanned facts plus the host signature bit. A refused offer
+// keeps the generation already in use.
+@export("walden_filter_offer_v1")
+pub fn filter_offer(current: u32, scan: FilterScan, present: u32, signature_ok: u32) -> FilterListDecision {
+    decide_list(FilterListInput {
+        current_generation: current,
+        candidate_generation: scan.generation,
+        present,
+        signature_ok,
+        parse_ok: scan.parse_ok,
+        size_ok: scan.size_ok
+    })
+}
+
+// Persist only a replacement the decision already accepted. A keep leaves
+// the previous file untouched, including after a missing signature.
+priv fn persist_list_ok(decision: FilterListDecision) -> u32 {
+    if decision.replace == 1 && decision.keep == 0 && decision.generation != 0 && decision.reason == 1 {
+        return 1
+    }
+    0
+}
+
+@export("walden_filter_persist_v1")
+pub fn filter_persist(decision: FilterListDecision) -> u32 {
+    persist_list_ok(decision)
+}
+
+priv fn filter_host_may_swap(decision: FilterListDecision, same: FilterListDecision) -> bool {
+    decision.replace == 1 && same.replace == 1 && decision.generation == same.generation && persist_list_ok(decision) == 1
+}
+
+@export("walden_filter_swap_v1")
+pub fn filter_swap(decision: FilterListDecision, same: FilterListDecision) -> u32 {
+    domain_flag(filter_host_may_swap(decision, same))
+}

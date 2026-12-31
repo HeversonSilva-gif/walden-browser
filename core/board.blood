@@ -321,7 +321,7 @@ priv fn shield_board(mut doc: Document, state: BoardState) {
     rule(mut doc)
     let action = if state.excepted != 0 { "Ativar neste site" } else { "Desativar neste site" }
     button(mut doc, 41, action)
-    paragraph(mut doc, "O ajuste recarrega esta página. O filtro de rede usa a biblioteca do Brave com uma lista local reduzida.")
+    paragraph(mut doc, "O ajuste recarrega esta página. O escudo usa uma lista local reduzida, com bloqueio de rede e ocultação de elementos.")
     rule(mut doc)
     paragraph(mut doc, "Câmera, microfone e localização ficam bloqueados nesta versão.")
 }

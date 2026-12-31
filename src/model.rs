@@ -3,6 +3,7 @@ use url::Url;
 pub(crate) mod board;
 pub(crate) mod document;
 pub(crate) mod domain;
+pub(crate) mod filter_list;
 pub(crate) mod journal;
 pub(crate) mod leaving;
 pub(crate) mod library;

@@ -83,7 +83,7 @@ O agente é opcional. Com o [Ollama](https://ollama.com/) em execução, informe
 
 - **Dados locais.** O Windows protege o perfil com DPAPI no contexto da sua conta. Rascunhos não salvos ficam na memória. Os espaços separam a organização das abas e compartilham a sessão de navegação.
 - **Conexões.** As buscas confirmadas na barra de endereços usam o DuckDuckGo. O agente consulta o Ollama local quando você envia uma pergunta. A busca interna do espaço usa os dados locais.
-- **Proteção de rede.** O escudo usa [adblock-rust](https://github.com/brave/adblock-rust) e uma [lista reduzida de regras](../assets/filtros.txt). A cobertura é parcial. Não há filtros cosméticos nem atualização automática dessas listas.
+- **Proteção de rede.** O escudo usa [adblock-rust](https://github.com/brave/adblock-rust) e uma [lista reduzida de regras](../assets/filtros.txt). A cobertura continua parcial. A lista ativa também oculta elementos marcados por regras cosméticas. Uma lista nova só entra se a assinatura do canal conferir e a geração for maior. Sem essa prova, o Walden mantém a última lista boa. Não há busca remota de listas de terceiros.
 
 ## Atualizar uma cópia portátil
 

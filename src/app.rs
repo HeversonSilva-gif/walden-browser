@@ -77,6 +77,16 @@ pub struct Browser {
     tile_history: [Option<tiles::Last>; 3],
     surfaces: Vec<model::Surface>,
     pending_frames: Vec<model::PendingFrame>,
+    download: Option<PendingDownload>,
+    saving_download: bool,
+}
+
+struct PendingDownload {
+    id: Id,
+    instance: u64,
+    url: Url,
+    origin: String,
+    name: String,
 }
 
 impl Browser {
@@ -133,6 +143,8 @@ impl Browser {
             tile_history: Default::default(),
             surfaces: Vec::new(),
             pending_frames: Vec::new(),
+            download: None,
+            saving_download: false,
         };
         if app.test.is_none() {
             app.shell.window.set_visible(true);
@@ -195,6 +207,8 @@ impl Browser {
                 let _ = page.return_pip(&self.shell.window);
             }
         }
+        self.download = None;
+        self.ui.download = None;
         self.views.clear();
         self.spin();
         self.servo.take();
@@ -230,10 +244,11 @@ impl Browser {
     fn sync(&mut self) {
         self.surfaces.clear();
         self.surfaces.extend(self.views.values().map(Page::surface));
-        let corner = self
-            .ui
-            .model
-            .place(self.main_hidden, self.area, &mut self.surfaces);
+        let corner = self.ui.model.place(
+            self.main_hidden || self.ui.download.is_some() || self.saving_download,
+            self.area,
+            &mut self.surfaces,
+        );
         let radius = (corner as f64 * self.shell.window.scale_factor()).round() as i32;
         self.surfaces.retain(|row| {
             if (row.hide != 0 || row.place != 0)
@@ -252,6 +267,109 @@ impl Browser {
             }
             row.live != 0
         });
+        if self.ui.download.is_some() || self.saving_download {
+            for page in self.views.values_mut() {
+                page.window.set_visible(false);
+                page.view.hide();
+                if let Some(pip) = &page.pip {
+                    pip.set_visible(false);
+                }
+            }
+        }
+    }
+
+    fn offer_download(&mut self, id: Id, instance: u64, url: String) {
+        let Some(page) = self.views.get(&id) else {
+            return;
+        };
+        if page.delegate_instance() != instance {
+            return;
+        }
+        if self.download.is_some() || self.saving_download {
+            return;
+        }
+        let Ok(parsed) = Url::parse(&url) else {
+            self.ui.toast("Origem do download desconhecida.");
+            return;
+        };
+        let Some((origin, name)) = crate::download::offer(&parsed, true) else {
+            self.ui.toast("Origem do download desconhecida.");
+            return;
+        };
+        self.download = Some(PendingDownload {
+            id,
+            instance,
+            url: parsed,
+            origin: origin.clone(),
+            name: name.clone(),
+        });
+        self.ui.download = Some(crate::ui::DownloadView { origin, name });
+        self.pending.layout = true;
+        self.pending.redraw = true;
+        if !self.testing {
+            desktop::focus(&self.shell.window);
+        }
+    }
+
+    fn answer_download(&mut self, answer: u32) {
+        let Some(pending) = self.download.take() else {
+            self.ui.download = None;
+            return;
+        };
+        self.ui.download = None;
+        self.pending.layout = true;
+        if answer == model::download::REFUSE {
+            let decision =
+                model::download::decide(Some(&pending.origin), None, model::download::REFUSE, true);
+            if decision.save == 0 {
+                self.ui.toast("Download recusado.");
+            }
+            return;
+        }
+        if answer != model::download::ACCEPT {
+            self.ui.toast("Download recusado.");
+            return;
+        }
+        if self.testing {
+            self.ui.toast("Pasta de destino desconhecida.");
+            return;
+        }
+        let Some(folder) = desktop::pick_folder(&self.shell.window, "Pasta para o download") else {
+            let _ =
+                model::download::decide(Some(&pending.origin), None, model::download::ACCEPT, true);
+            self.ui.toast("Pasta de destino desconhecida.");
+            return;
+        };
+        let folder_text = folder.to_string_lossy().into_owned();
+        let decision = model::download::decide(
+            Some(&pending.origin),
+            Some(&folder_text),
+            model::download::ACCEPT,
+            true,
+        );
+        if decision.save == 0 || decision.execute != 0 {
+            self.ui.toast("O download foi recusado.");
+            return;
+        }
+        let url = pending.url;
+        let name = pending.name;
+        let proxy = self.waker.0.clone();
+        self.saving_download = true;
+        self.ui.toast("Baixando o arquivo.");
+        std::thread::spawn(move || {
+            let result =
+                crate::download::save(&url, &folder, &name).map(|path| path.display().to_string());
+            let _ = proxy.send_event(Wake::Saved(result));
+        });
+    }
+
+    fn finish_download(&mut self, result: Result<String, String>) {
+        self.saving_download = false;
+        self.pending.layout = true;
+        match result {
+            Ok(path) => self.ui.toast(format!("Arquivo gravado em {path}")),
+            Err(error) => self.ui.toast(error),
+        }
     }
 
     pub(crate) fn link(&self, id: Id) -> Option<Link> {
@@ -723,6 +841,7 @@ impl Browser {
                 }
             }
             Command::Control(op::VIDEO, t) => self.return_pip(t),
+            Command::Download(answer) => self.answer_download(answer),
             Command::TabMenu(t, point) => {
                 let items = domain::menu(
                     &self.ui.model,

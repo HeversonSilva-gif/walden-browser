@@ -74,6 +74,13 @@ pub enum Command {
     Follow(Link),
     Restore(usize, Option<u64>),
     TabMenu(Id, egui::Pos2),
+    Download(u32),
+}
+
+#[derive(Clone, Debug)]
+pub struct DownloadView {
+    pub origin: String,
+    pub name: String,
 }
 
 pub struct Interface {
@@ -104,6 +111,7 @@ pub struct Interface {
     pub message: Option<(String, Instant)>,
     pub rail_start: usize,
     pub updates: crate::updates::Updates,
+    pub download: Option<DownloadView>,
 }
 
 impl Interface {
@@ -140,6 +148,7 @@ impl Interface {
             message: None,
             rail_start: 0,
             updates: Default::default(),
+            download: None,
         };
         ui.load_journal();
         if let Some(w) = warning {

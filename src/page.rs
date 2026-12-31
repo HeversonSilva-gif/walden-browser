@@ -110,6 +110,28 @@ impl WebViewDelegate for Delegate {
         if load.request().is_for_main_frame {
             self.blocked.set(0);
         }
+        let request = load.request();
+        let url = request.url.as_url().clone();
+        if crate::download::hold(&url, request.is_for_main_frame, request.method.as_str()) {
+            // Servo 0.9.0 has no download callback. Hold the main-frame bytes
+            // here and let the host ask, then save only after a folder choice.
+            // Unknown origin still holds: the host refuses and does not fetch.
+            let mut response = servo::WebResourceResponse::new(url.clone());
+            response.headers.insert(
+                http::header::CONTENT_TYPE,
+                "text/html; charset=utf-8".parse().unwrap(),
+            );
+            response
+                .headers
+                .insert(http::header::CACHE_CONTROL, "no-store".parse().unwrap());
+            let mut stream = load.intercept(response);
+            stream.send_body_data(crate::download::notice().to_vec());
+            stream.finish();
+            let _ = self
+                .events
+                .send_event(Wake::Download(self.id, self.instance, url.to_string()));
+            return;
+        }
         let before = self.blocked.get();
         self.shield.respond(view.url(), load, &self.blocked);
         if self.blocked.get() != before {
@@ -256,6 +278,9 @@ impl Page {
     }
     pub fn generation(&self) -> u64 {
         self.delegate.generation.get()
+    }
+    pub fn delegate_instance(&self) -> u64 {
+        self.delegate.instance
     }
     pub fn blocked(&self) -> u32 {
         self.delegate.blocked.get()

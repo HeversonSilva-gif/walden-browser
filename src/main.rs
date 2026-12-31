@@ -4,6 +4,7 @@ mod app;
 mod art;
 mod chrome;
 mod desktop;
+mod download;
 mod dpapi;
 mod input;
 #[cfg(test)]
@@ -51,6 +52,8 @@ enum Wake {
     Captured(Id, u64, Capture, store::Link),
     Located(model::locate::Event, String),
     Updated(updates::Report, bool),
+    Download(Id, u64, String),
+    Saved(Result<String, String>),
 }
 
 #[derive(Clone)]

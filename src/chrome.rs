@@ -247,6 +247,34 @@ impl Interface {
         {
             self.command = Some(command);
         }
+        self.paint_download(ui);
+    }
+
+    fn paint_download(&mut self, ui: &mut Ui) {
+        let Some(download) = self.download.as_ref() else {
+            return;
+        };
+        let origin = download.origin.clone();
+        let name = download.name.clone();
+        let mut answer = None;
+        egui::Modal::new(egui::Id::new("walden-download")).show(ui.ctx(), |ui| {
+            ui.set_max_width(420.0);
+            ui.label("Baixar arquivo");
+            ui.label(format!("Origem: {origin}"));
+            ui.label(format!("Arquivo: {name}"));
+            ui.label("O arquivo só é gravado depois que você escolher uma pasta. O Walden não abre o arquivo.");
+            ui.horizontal(|ui| {
+                if ui.button("Permitir").clicked() {
+                    answer = Some(1);
+                }
+                if ui.button("Recusar").clicked() {
+                    answer = Some(2);
+                }
+            });
+        });
+        if let Some(choice) = answer {
+            self.command = Some(Command::Download(choice));
+        }
     }
 }
 

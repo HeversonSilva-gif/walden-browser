@@ -186,7 +186,8 @@ O painel **Favoritos** permite excluir um favorito com confirmação. A decisão
 3. Confirme: o favorito sai da lista e não volta ao fechar e reabrir o navegador; os favoritos dos demais espaços permanecem.
 4. Troque de espaço com uma confirmação armada: a confirmação não atravessa a troca.
 5. Repita com a barra compacta e expandida, janela estreita e escala de tela alterada; confira teclado, foco visível, contraste e acentos no novo botão.
-6. Regressão: a tecla `D` e o botão favorito da barra continuam alternando o favorito da página aberta.
-7. Registre o resultado nesta seção, com data e versão do binário.
+6. Com um favorito de título muito longo, a linha e a confirmação de exclusão continuam legíveis; com o **modo apresentação** ativo, a confirmação não chega a aparecer (a regra visual recusa `presentation != 0`).
+7. Regressão: a tecla `D` e o botão favorito da barra continuam alternando o favorito da página aberta.
+8. Registre o resultado nesta seção, com data e versão do binário.
 
 Até essa execução, o resultado da exclusão pelo painel segue **não confirmado**.

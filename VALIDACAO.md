@@ -213,6 +213,7 @@ As buscas da barra de endereços vão ao mecanismo escolhido em **⋯ → Opçõ
 4. Feche e reabra o navegador: a escolha permanece; um perfil antigo (sem o campo) abre com o padrão.
 5. Endereços completos, host com https e localhost continuam navegando direto com qualquer mecanismo escolhido (kinds 1/2/4 não mudam).
 6. Repita com a barra compacta e expandida, janela estreita e escala de tela alterada; confira teclado, foco visível, contraste e acentos nas novas escolhas.
-7. Registre o resultado nesta seção, com data e versão do binário.
+7. Com um texto longo na barra de endereços, a consulta e o resultado continuam legíveis; com o **modo apresentação** ativo, a seção Busca nas Opções continua navegável por teclado.
+8. Registre o resultado nesta seção, com data e versão do binário.
 
 Até essa execução, o resultado da busca configurável segue **não confirmado**.

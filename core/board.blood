@@ -65,6 +65,7 @@ pub struct BoardState {
     trend: MeterChange = MeterChange {}
     baseline: Measurement = Measurement {}
     history_days: u32 = 0
+    search_engine: u32 = 0
 }
 
 priv struct Document {
@@ -152,6 +153,11 @@ priv fn options_board(mut doc: Document, state: BoardState, version: str) {
     choice(mut doc, VisualRoute { code: 34, arg: 1 }, "play", "Órbita baixa", 36.0, false)
     choice(mut doc, VisualRoute { code: 34, arg: 2 }, "play", "Os anéis de Saturno", 36.0, false)
     rule(mut doc)
+    // Busca padrão: a escolha (230) é validada em panel.blood e decidida
+    // por walden_busca_v1; a consulta vai ao mecanismo escolhido.
+    caption(mut doc, "Busca")
+    choice(mut doc, VisualRoute { code: 230, arg: 1 }, "search", "DuckDuckGo (HTML)", 35.0, state.search_engine != 2)
+    choice(mut doc, VisualRoute { code: 230, arg: 2 }, "search", "DuckDuckGo Lite", 35.0, state.search_engine == 2)
     caption(mut doc, "Walden $version  ·  Alpha")
     paragraph(mut doc, "Versão experimental. Use apenas páginas de confiança. O salvamento de senhas está desativado.")
 }

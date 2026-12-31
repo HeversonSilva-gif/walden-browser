@@ -200,7 +200,7 @@ priv fn panel_route(panel: u32, row: BoardRow, slot: u32) -> VisualRoute {
     if slot != 0 {
         return match row.widget {
             16 if panel == 1 => VisualRoute { code: REMOVE_NOTE, arg },
-            18 if panel == 14 => VisualRoute { code: PERM_REVOKE, arg },
+            18 if panel == 14 && slot == 1 => VisualRoute { code: PERM_REVOKE, arg },
             17 if panel == 5 => VisualRoute { code: REMOVE_SESSION, arg },
             19 if panel == 5 && slot == 1 => VisualRoute { code: FORGET_TAB, arg },
             20 if panel == 1 && slot == 1 && row.icon.size != 0 => VisualRoute { code: FOLLOW_NOTE, arg },

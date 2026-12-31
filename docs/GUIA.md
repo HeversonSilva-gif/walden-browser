@@ -47,6 +47,7 @@ O limite é de **25 janelas PiP** entre todos os espaços. O desempenho depende 
 | Ação | Atalho |
 | --- | --- |
 | Nova aba, fechar e reabrir | `Ctrl+T`, `Ctrl+W`, `Ctrl+Shift+T` |
+| Nova aba privada | `Ctrl+N` |
 | Alternar abas | `Ctrl+Tab`, `Ctrl+Shift+Tab` |
 | Mover a aba ativa | `Ctrl+Shift+PageUp`, `Ctrl+Shift+PageDown` |
 | Conferir o uso de RAM e CPU | `Shift+Esc` |
@@ -79,6 +80,20 @@ Câmera, microfone, notificações e geolocalização começam **negados** para 
 No painel, toque em uma decisão para alternar entre **permitido** e **negado** — a página passa a receber a mesma resposta sem perguntar de novo. O botão **Revogar** apaga o registro: a origem volta à negação padrão e deixa de aparecer na lista. A decisão vale para a origem exata (por exemplo, `https://exemplo.org:8443` — trocar de porta é trocar de decisão) e para os três espaços. Tudo fica só neste computador, protegido pela sua conta do Windows junto com o resto do perfil.
 
 Os demais pedidos do motor (armazenamento, MIDI, Bluetooth e outros) continuam negados incondicionalmente e não aparecem no painel. A lista guarda no máximo 500 decisões; ao atingir o teto, novas primeiras negações deixam de ser registradas.
+
+## Modo privado por aba
+
+Pressione <kbd>Ctrl</kbd> + <kbd>N</kbd> para abrir uma aba privada. Na lista de abas, ela mostra o ícone de privacidade e anuncia o status **Privada** para leitores de tela; uma aba fixada continua com o ponto de fixação.
+
+A promessa é de não persistência: enquanto a aba privada estiver aberta, o Walden não grava nada dela no perfil —
+
+- ela **não entra no histórico** (nada aparece em ⋯ → Histórico);
+- ela **não entra na cópia de recuperação** de abas, nem pode ser recuperada depois de fechar;
+- ela **não entra em sessão salva** nem na lista de reabrir aba fechada (<kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>T</kbd>);
+- o **seletor de arquivos** é recusado — páginas da aba privada não alcançam o sistema de arquivos;
+- o **vídeo flutuante (PiP) não abre** — o Walden avisa e devolve o vídeo à aba.
+
+Fechar a aba descarta a sessão dela. O que sobra no computador se limita ao que o motor já joga fora em qualquer aba: os dados do motor ficam em armazenamento temporário e nada vai para `%LOCALAPPDATA%\Walden` além do que as abas comuns e as suas escolhas explícitas gravam. Ainda assim, o Walden é uma alpha: evite contas reais e dados pessoais também no modo privado — os limites estão no [relatório de validação](../VALIDACAO.md#modo-privado-por-aba-em-validação).
 
 ## Quando o computador ficar lento
 

@@ -24,6 +24,10 @@ O painel **⋯ → Histórico** passa a registrar os endereços visitados por es
 
 As quatro permissões expostas — câmera, microfone, notificações e geolocalização — passam a ter decisão persistida por origem (`esquema://host:porta`), decidida pela regra Blood `walden_permissao_v1` (`core/permissoes.blood`): sem decisão salva, a resposta é não. A primeira negação de uma origem aparece no painel **⋯ → Opções → Permissões**, onde é possível permitir, negar de novo ou revogar; a decisão vive no perfil protegido pela DPAPI. As demais features do motor seguem com negação incondicional. Mudanças de decisão de permissão exigem revisão específica do mantenedor, declarada como pré-condição no PR. A decisão de revisar e mesclar continua do mantenedor.
 
+### Modo privado por aba
+
+`Ctrl+N` abre uma aba privada, com o ícone de privacidade e o status "Privada" na lista de abas. A promessa é de não persistência, decidida pela regra Blood `walden_privado_v1` (`core/privado.blood`) e aplicada pela interface: a aba privada não entra no histórico, na cópia de recuperação, em sessão salva nem na lista de reabrir aba fechada; o seletor de arquivos é recusado e o vídeo flutuante (PiP) não abre. Fechar a aba descarta a sessão dela. Nada do que a aba privada carrega vai para o perfil; a validação completa em Windows x64 (monitoramento de disco durante a navegação) está registrada em [VALIDACAO.md](VALIDACAO.md).
+
 ### De onde vêm os pacotes
 
 | Configuração do portátil | Comportamento |

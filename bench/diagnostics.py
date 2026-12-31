@@ -267,7 +267,7 @@ def resume_summary(values):
     return {"median_ms": round(median(values), 3), "p95_ms": p95_of(values)}
 
 
-get_class_name = api(user, "GetClassNameW", int, w.HWND, PSTR, int)
+get_class_name = api(user, "GetClassNameW", c.c_int, w.HWND, PSTR, c.c_int)
 
 
 def desktop_menus(job):

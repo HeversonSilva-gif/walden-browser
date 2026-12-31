@@ -73,11 +73,12 @@ IPC_PATCH = {
                 if self.entry_id.is_some() {
                     return;
                 }"""),
-        # Walden (PoC AppContainer): a content process inside an AppContainer
+        # Walden (AppContainer): a content process inside an AppContainer
         # runs at low integrity and cannot open the medium-integrity UI
         # process with PROCESS_DUP_HANDLE, so it cannot transfer handles into
-        # it. When WALDEN_POC_APPCONTAINER=1 and opening the server fails,
-        # send the local handle values instead and let the receiver recover
+        # it. Whenever opening the server fails (the content process is
+        # always inside the container since Frente A Entrega 2), send the
+        # local handle values instead and let the receiver recover
         # them from this process: recover_handles already duplicates from
         # target_process_id, and the existing gate activates exactly for
         # messages whose target is not the receiver. The source objects are
@@ -88,12 +89,10 @@ IPC_PATCH = {
         } else {
             (WinHandle::invalid(), 0)
         };""",
-         """        let appcontainer = std::env::var(\"WALDEN_POC_APPCONTAINER\").as_deref() == Ok(\"1\");
-        let (server_h, server_pid) = if !shared_memory_regions.is_empty() || !ports.is_empty() {
+         """        let (server_h, server_pid) = if !shared_memory_regions.is_empty() || !ports.is_empty() {
             match self.get_pipe_server_process_handle_and_pid() {
                 Ok(result) => result,
-                Err(_) if appcontainer => (WinHandle::invalid(), *CURRENT_PROCESS_ID),
-                Err(error) => return Err(error.into()),
+                Err(_) => (WinHandle::invalid(), *CURRENT_PROCESS_ID),
             }
         } else {
             (WinHandle::invalid(), 0)
@@ -178,8 +177,7 @@ IPC_PATCH = {
                     // recovery like the sends above.
                     match self.get_pipe_server_process_handle_and_pid() {
                         Ok(result) => result,
-                        Err(_) if appcontainer => (WinHandle::invalid(), *CURRENT_PROCESS_ID),
-                        Err(error) => return Err(error.into()),
+                        Err(_) => (WinHandle::invalid(), *CURRENT_PROCESS_ID),
                     }
                 };
 
@@ -245,7 +243,7 @@ WALDEN_APPCONTAINER = r'''// Walden: the content process is born inside its AppC
 // mirror windows-sys 0.61 (checked by the Frente A validation).
 #[cfg(target_os = "windows")]
 pub mod walden_appcontainer {
-    #![allow(non_camel_case_types, non_snake_case)]
+    #![allow(non_camel_case_types, non_snake_case, unsafe_code)]
 
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
@@ -378,6 +376,11 @@ pub mod walden_appcontainer {
         *mut DWORD,
         *mut *mut SID_AND_ATTRIBUTES,
         *mut DWORD,
+    ) -> BOOL;
+
+    type DeriveAppContainerSidFromAppContainerNameFn = unsafe extern "system" fn(
+        LPCWSTR,
+        *mut PSID,
     ) -> HRESULT;
 
     type CreateAppContainerProfileFn = unsafe extern "system" fn(
@@ -442,9 +445,13 @@ pub mod walden_appcontainer {
                     &mut sid_count,
                 )
             };
-            if status != 0 {
+            // A API devolve BOOL, não HRESULT: sucesso é valor diferente de
+            // zero (confirmado em Windows 11 — uma chamada bem-sucedida lê
+            // hr=0x00000001 no teste isolado do mantenedor).
+            if status == 0 {
                 return Err(format!(
-                    "DeriveCapabilitySidsFromName({name}) failed (hr=0x{status:08x})"
+                    "DeriveCapabilitySidsFromName({name}) failed (GetLastError={})",
+                    GetLastError()
                 ));
             }
             if sids.is_null() || sid_count == 0 {
@@ -464,6 +471,39 @@ pub mod walden_appcontainer {
             }
         }
         Ok(derived)
+    }
+
+    /// Derives the AppContainer SID (S-1-15-2-…) from the profile name.
+    /// DeriveCapabilitySidsFromName yields capability SIDs (S-1-15-3-…)
+    /// and cannot stand in for the container SID — CreateProcessW rejects
+    /// the wrong SID with error 4250 (confirmed on Windows 11). The API
+    /// lives in KernelBase, with Userenv as the fallback; the returned SID
+    /// is allocated by the API and, like the capability SIDs, outlives the
+    /// process on purpose (the launch must not risk a double free).
+    fn derive_container_sid(name: &str) -> Result<PSID, String> {
+        let mut loaded = Err(String::from(
+            "DeriveAppContainerSidFromAppContainerName not available",
+        ));
+        for library in ["KernelBase.dll", "Userenv.dll"] {
+            match unsafe { load_function(library, b"DeriveAppContainerSidFromAppContainerName\0") }
+            {
+                Ok(function) => {
+                    loaded = Ok(function);
+                    break;
+                }
+                Err(error) => loaded = Err(error),
+            }
+        }
+        let derive: DeriveAppContainerSidFromAppContainerNameFn =
+            loaded.map(|function| unsafe { core::mem::transmute(function) })?;
+        let mut sid: PSID = core::ptr::null_mut();
+        let status = unsafe { derive(wide(name).as_ptr(), &mut sid) };
+        if status != 0 || sid.is_null() {
+            return Err(format!(
+                "DeriveAppContainerSidFromAppContainerName({name}) failed (hr=0x{status:08x})"
+            ));
+        }
+        Ok(sid)
     }
 
     /// Creates the container profile that provides the AppContainer storage
@@ -496,10 +536,10 @@ pub mod walden_appcontainer {
     pub fn spawn_in_appcontainer(exe: &Path, token: &str) -> Result<u32, String> {
         let mut capabilities = derive_capability_sids(&CAPABILITY_NAMES)?;
         create_profile(&capabilities);
-        let container = derive_capability_sids(&[PROFILE_NAME])?;
+        let container_sid = derive_container_sid(PROFILE_NAME)?;
 
         let security_capabilities = SECURITY_CAPABILITIES {
-            AppContainerSid: container[0].Sid,
+            AppContainerSid: container_sid,
             Capabilities: capabilities.as_mut_ptr(),
             CapabilityCount: capabilities.len() as DWORD,
             Reserved: 0,
@@ -587,6 +627,17 @@ pub mod walden_appcontainer {
 CONSTELLATION_PATCH = {
     "sandboxing.rs": [
         (SPAWN_OLD, SPAWN_NEW),
+        (
+            """    let path_to_self = env::current_exe().expect("Failed to get current executor.");
+    let mut child_process = process::Command::new(path_to_self);
+    setup_common(&mut child_process, token);""",
+            """    let path_to_self = env::current_exe().expect("Failed to get current executor.");
+    let mut child_process = process::Command::new(path_to_self);
+    // Walden: the AppContainer launch below borrows the original token,
+    // so the command receives a copy (otherwise the value moved here is
+    // borrowed again by spawn_in_appcontainer: E0382).
+    setup_common(&mut child_process, token.clone());""",
+        ),
         (
             "impl CommandMethods for process::Command {",
             WALDEN_APPCONTAINER + "\nimpl CommandMethods for process::Command {",

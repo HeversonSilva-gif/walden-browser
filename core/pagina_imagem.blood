@@ -1,0 +1,34 @@
+namespace walden
+
+// Exportar a página como imagem (PNG) é decisão de produto em Blood. O
+// comando do menu (opcode 240) só executa quando a regra permite: aba
+// comum e viva. Aba privada nega — nada toca o disco em modo privado,
+// como no seletor de arquivos e no vídeo flutuante. Qualquer estado fora
+// do contrato nega (falha fechada); o PNG vai para a pasta que o usuário
+// escolhe no diálogo, nunca para o perfil.
+//
+// Opcodes 240..249 belong to saving a page as an image. 240 is the menu
+// command the interface emits from the page menu; 241..249 stay reserved.
+priv const PAGINA_IMAGEM: u32 = 240
+
+priv const MOTIVO_PRIVADA: u32 = 1
+priv const MOTIVO_FORA_DO_CONTRATO: u32 = 2
+
+@repr(C) @derive(Copy)
+pub struct PaginaImagemPlan {
+    allow: u32 = 0
+    reason: u32 = 0
+}
+
+// Falha fechada: um fato que não seja 0 ou 1, ou uma aba que não esteja
+// viva, não é interpretado — a recusa volta ao host nomeada, sem captura.
+@export("walden_pagina_imagem_v1")
+pub fn pagina_imagem(private: u32, live: u32) -> PaginaImagemPlan {
+    if private > 1 || live != 1 {
+        return PaginaImagemPlan { allow: 0, reason: MOTIVO_FORA_DO_CONTRATO }
+    }
+    if private == 1 {
+        return PaginaImagemPlan { allow: 0, reason: MOTIVO_PRIVADA }
+    }
+    PaginaImagemPlan { allow: 1, reason: 0 }
+}

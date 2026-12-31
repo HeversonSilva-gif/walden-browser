@@ -17,6 +17,18 @@ pub fn decide(
     other: &[Tile],
 ) -> Result<Plan, String> {
     let mut text = [0; 128];
+    if !super::gate(
+        "tiles",
+        super::HOST_ORIGIN,
+        true,
+        rows.len() as u64,
+        rows.len() as u64,
+        0,
+        0,
+        0,
+    ) {
+        return Err("Não foi possível confirmar a posição dos vídeos.".into());
+    }
     // SAFETY: disjoint, initialized slices. Only the plan may set target
     // bounds. Native observations and history are always read-only.
     let result = checked(unsafe {

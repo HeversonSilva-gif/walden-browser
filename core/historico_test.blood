@@ -1,0 +1,74 @@
+namespace walden
+
+// Motivos espelham os priv consts de historico.blood: 1 desativado,
+// 2 consulta, 3 fragmento, 4 credenciais, 5 política inválida. Efeitos:
+// 0 nada, 184 gravação, 185 expurgo. 180..182 são comandos do painel,
+// 183 e 186..189 reservados.
+
+test "the window edge only purges strictly older records" {
+    // Records inside the window leave nothing behind: a fresh list grows.
+    let inside = historico_passo(9, 90, 5000, 0, 0, 0, 0, 192)
+    assert inside.effect == HIST_RECORD && inside.reason == 0
+    assert inside.dropped == 0 && inside.bytes == 0 && inside.next.kept == 10
+    // At the frontier the host still measures nothing stale: strictly
+    // older is the rule, so the boundary day itself survives.
+    let edge = historico_passo(4999, 90, 5000, 0, 0, 0, 0, 192)
+    assert edge.effect == HIST_RECORD && edge.next.kept == 5000
+    // One record past the frontier purges even though the cap is far away.
+    let past = historico_passo(40, 90, 5000, 0, 0, 0, 1, 192)
+    assert past.effect == HIST_PURGE && past.dropped == 1
+    assert past.next.kept == 40
+}
+
+test "a record beyond the cap is purged" {
+    let full = historico_passo(5000, 90, 5000, 0, 0, 0, 0, 192)
+    assert full.effect == HIST_PURGE && full.dropped == 1
+    assert full.next.kept == 5000
+    // The window retires its stale records even at the cap: the new visit
+    // survives, the stale ones leave, nothing else is touched.
+    let both = historico_passo(5000, 90, 5000, 0, 0, 0, 3, 192)
+    assert both.effect == HIST_PURGE && both.dropped == 3
+    assert both.next.kept == 4998
+}
+
+test "a URL with query, fragment or credentials is refused" {
+    let next = HistoricoState { kept: 7, days: 90, cap: 5000 }
+    let query = historico_passo(7, 90, 5000, 1, 0, 0, 0, 192)
+    assert query.effect == 0 && query.reason == REASON_QUERY && query.next == next
+    let fragment = historico_passo(7, 90, 5000, 0, 1, 0, 0, 192)
+    assert fragment.reason == REASON_FRAGMENT && fragment.next == next
+    let credentials = historico_passo(7, 90, 5000, 0, 0, 1, 0, 192)
+    assert credentials.reason == REASON_CREDENTIALS && credentials.next == next
+}
+
+test "the purge is audible in records and bytes" {
+    let step = historico_passo(500, 90, 5000, 0, 0, 0, 40, 192)
+    assert step.effect == HIST_PURGE && step.dropped == 40
+    assert step.bytes == 7680 && step.next.kept == 461
+    // An oversized host estimate says the measurement is broken: the purge
+    // still runs, but the audit claims no bytes it cannot stand behind.
+    let broken = historico_passo(500, 90, 5000, 0, 0, 0, 40, 65537)
+    assert broken.dropped == 40 && broken.bytes == 0
+    // The audited bytes saturate instead of wrapping around the ABI.
+    let saturated = historico_passo(100000, 90, 1, 0, 0, 0, 0, 65536)
+    assert saturated.effect == HIST_PURGE && saturated.bytes == 4294967295
+}
+
+test "opted-out history records nothing" {
+    let step = historico_passo(7, 0, 5000, 0, 0, 0, 0, 192)
+    assert step.effect == 0 && step.reason == REASON_DISABLED
+    assert step.next == HistoricoState { kept: 7, days: 0, cap: 5000 }
+}
+
+test "an invalid policy fails closed" {
+    let long = historico_passo(7, 36501, 5000, 0, 0, 0, 0, 192)
+    assert long.effect == 0 && long.reason == REASON_CONFIG
+    assert long.next == HistoricoState { kept: 7, days: 36501, cap: 5000 }
+    let empty = historico_passo(7, 90, 0, 0, 0, 0, 0, 192)
+    assert empty.reason == REASON_CONFIG
+    let wide = historico_passo(7, 90, 100001, 0, 0, 0, 0, 192)
+    assert wide.reason == REASON_CONFIG
+    // A host fact inconsistent with its own list is refused too.
+    let stale = historico_passo(7, 90, 5000, 0, 0, 0, 8, 192)
+    assert stale.reason == REASON_CONFIG && stale.next.kept == 7
+}

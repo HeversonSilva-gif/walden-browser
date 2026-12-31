@@ -1,6 +1,7 @@
 //! Sole FFI boundary. Commands, selection, workspace state and PiP budget live in Blood.
 use url::Url;
 pub(crate) mod board;
+pub(crate) mod cookies;
 pub(crate) mod document;
 pub(crate) mod domain;
 pub(crate) mod historico;

@@ -16,6 +16,10 @@ A versão 0.1.0 não tinha iniciador. Para migrar dela, feche o programa e extra
 
 Os processos que renderizam páginas nasceram, desde esta versão, dentro de um AppContainer do Windows: não leem o perfil (protegido pela DPAPI), não gravam na pasta de instalação e não iniciam programas; o que a interface serve em nome deles é decisão do núcleo Blood. A validação completa em Windows x64 está registrada em [VALIDACAO.md](VALIDACAO.md).
 
+### Navegação a destinos locais recusada
+
+Digitar ou seguir um link para um endereço local — `127.0.0.1`, `localhost`, faixas privadas como `192.168.*`, link-local, nomes `.localhost` e `.local` — não abre página: a navegação de topo é recusada com o aviso **“Por segurança, o Walden não abre endereços locais.”** A decisão é da regra Blood `walden_destino_local_v1` (`core/destino_local.blood`), que recusa destinos locais em **qualquer porta**, inclusive quando a própria página aberta também é local — nenhuma página da internet precisa falar com serviços da sua máquina. O escudo de sub-recursos (anúncios e destinos locais em quadros embutidos) segue como estava. O agente local continua consultando o modelo pela interface do navegador, sem navegação. A decisão de revisar e mesclar continua do mantenedor.
+
 ### Histórico com retenção
 
 O painel **⋯ → Histórico** passa a registrar os endereços visitados por espaço, sem consultas nem fragmentos, em `historico-v1.dat` — a mesma pasta, a mesma proteção DPAPI e o mesmo bloqueio de instância do perfil. A política de retenção (90 dias e 5.000 registros por padrão, com opt-out no painel) é regra em Blood; a interface só aplica. A decisão de revisar e mesclar continua do mantenedor.

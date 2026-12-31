@@ -9,6 +9,7 @@ pub(crate) mod leaving;
 pub(crate) mod library;
 pub(crate) mod locate;
 pub(crate) mod permissoes;
+pub(crate) mod privado;
 pub(crate) mod review;
 pub(crate) mod suspension;
 pub(crate) mod tiles;
@@ -216,6 +217,9 @@ pub struct Model {
     pub leaving: ffi::walden_Leave,
     pub journal: journal::State,
     pub(crate) journal_dirty: bool,
+    // Os ids das abas privadas: estado do host, política do núcleo
+    // (core/privado.blood). Nenhum endereço ou título entra aqui.
+    pub privado: privado::Private,
     pub find: locate::Find,
     pub timing: timing::Timing,
     pub candidates: Vec<ffi::walden_Candidate>,
@@ -450,6 +454,7 @@ impl Model {
             leaving: Default::default(),
             journal: Default::default(),
             journal_dirty: false,
+            privado: Default::default(),
             find: Default::default(),
             timing: Default::default(),
             candidates: Vec::new(),

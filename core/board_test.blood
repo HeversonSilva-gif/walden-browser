@@ -83,11 +83,15 @@ test "menu carries the correct UTF-8 labels for presentation and pending updates
     let tasks = Vec.new<BoardTask>()
     let state = BoardState { panel: 7, presentation: 1, update: UpdateInput { event: 0, ready: 1 } }
     let header = board(state, empty, empty, empty, tasks, mut rows, mut bytes)
-    assert header.rows == 14
+    assert header.rows == 15
     assert read_label(bytes, header.title) == "Menu"
-    assert read_label(bytes, rows[3].label) == "Atualização pronta"
-    assert read_label(bytes, rows[5].label) == "Sair da apresentação"
-    assert rows[3].action == 7 && rows[3].argument == 10 && rows[5].action == 9
+    // The menu carries the history entry between the resources and the
+    // update rows; the entries after it shift by one.
+    assert read_label(bytes, rows[3].label) == "Histórico"
+    assert rows[3].action == 7 && rows[3].argument == 11
+    assert read_label(bytes, rows[4].label) == "Atualização pronta"
+    assert read_label(bytes, rows[6].label) == "Sair da apresentação"
+    assert rows[4].action == 7 && rows[4].argument == 10 && rows[6].action == 9
 }
 
 test "metrics distinguish unavailable, initial, partial and stable readings" {

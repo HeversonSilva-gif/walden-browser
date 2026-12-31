@@ -293,7 +293,7 @@ test "history rows plan a single-column result run" {
     rows[0].action = 3
     let plan = panel_list(list_view(11, 0.0, 92.0), rows)
     assert plan.extent == 120.0 && plan.stride == 42.0
-    assert plan.head.first == 0 && plan.head.end == 2
+    assert plan.head.first == 0 && plan.head.end == 3
     assert plan.main.w == 300.0 && plan.side.w == 0.0
     // A history run is only result rows. Sessions keep their own widgets.
     let saved = Vec.filled<BoardRow>(3, BoardRow { widget: 17, height: 36.0, style: 12 })

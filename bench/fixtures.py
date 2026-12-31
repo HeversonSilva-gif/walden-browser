@@ -7,7 +7,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from config import PAGES_PER_SCENARIO
+from config import PAGES_PER_SCENARIO, VIDEO_SCENARIOS
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
 
@@ -187,7 +187,7 @@ class Lab(ThreadingHTTPServer):
     def prepare(self,kind):
         base="/"+secrets.token_hex(12)
         media=('<video muted playsinline preload="auto" loop width="800" height="450" src="@BASE@/clip.webm"></video>'
-               if kind=="video" else '<img alt="Montanhas" width="920" height="185" src="@BASE@/scene.webp">')
+               if kind in VIDEO_SCENARIOS else '<img alt="Montanhas" width="920" height="185" src="@BASE@/scene.webp">')
         html=PAGE.replace("@MEDIA@",media).replace("@BASE@",base).replace("@KIND@",kind)
         pages={f"page{i}":html.replace("@INDEX@",str(i)).encode()
                for i in range(1,PAGES_PER_SCENARIO[kind]+1)}

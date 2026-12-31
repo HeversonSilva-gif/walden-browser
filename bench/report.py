@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from statistics import median
 
-from config import BROWSERS, PAGES_PER_SCENARIO, check_visibility, one_visible_page
+from config import BROWSERS, PAGES_PER_SCENARIO, VIDEO_SCENARIOS, check_visibility, one_visible_page
 
 KINDS = {"single":"1 aba", "five":"5 abas", "twenty":"20 abas", "fifty":"50 abas", "video":"Vídeo"}
 FIELDS = ("load_ms","first_ms","private_ws","private_commit","cpu","processes","other_cpu")
@@ -46,8 +46,10 @@ def p95_of(values):
 
 
 def resting_cpu_verdict(kind, cpu_median):
-    """Pass/fail do critério de CPU em repouso; só cenário estático é julgado."""
-    if kind not in ("single", "five"):
+    """Pass/fail do critério de CPU em repouso; só cenário estático é julgado.
+    O tipo de página vem de config (cenários de vídeo tocam decodificador); os
+    estáticos — presentes ou futuros — são julgados automaticamente."""
+    if kind in VIDEO_SCENARIOS:
         return ""
     return "aprovado" if cpu_median <= RESTING_CPU_LIMIT else "reprovado"
 
@@ -107,6 +109,10 @@ def validate(rows, *, startup=False, legacy_visibility=False):
         accepted[key]=r
     if not rows:
         raise ValueError("Nenhuma observação para validar.")
+    # Sem nenhuma medição aceita, a bateria é recusada com o motivo explícito,
+    # antes de virar uma contagem de lacunas.
+    if not accepted:
+        raise ValueError("Nenhuma medição foi aceita: todas as tentativas foram rejeitadas ou excluídas.")
     # Os cenários exigidos vêm das observações informadas, aceitas ou não: um
     # cenário inteiro recusado não pode sumir do relatório sem aviso. Assim a
     # bateria padrão continua válida sem 20/50 abas, e uma série de muitas

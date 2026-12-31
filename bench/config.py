@@ -12,6 +12,10 @@ BROWSERS=("Walden","Zen","Firefox","Brave","Chrome")
 # derivam a contagem esperada daqui, em vez de fixar 1 ou 5 páginas.
 PAGES_PER_SCENARIO={"single":1,"five":5,"twenty":20,"fifty":50,"video":1}
 
+# Cenários com mídia em movimento; todos os demais servem página estática
+# (<img>) e por isso são julgados pelo critério de CPU em repouso.
+VIDEO_SCENARIOS={"video"}
+
 
 def one_visible_page(row):
     """Require one foreground document, regardless of which tab started first."""

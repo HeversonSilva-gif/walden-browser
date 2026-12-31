@@ -514,6 +514,11 @@ class ProtocolTests(TestCase):
         self.assertEqual(resting_cpu_verdict("single",1.0),"reprovado")
         self.assertEqual(resting_cpu_verdict("single",RESTING_CPU_LIMIT),"aprovado")
         self.assertEqual(resting_cpu_verdict("video",0.0),"")
+        # Todo cenário estático é julgado, presente ou futuro; o tipo de página
+        # vem de config, não de um conjunto fixo de cenários.
+        for kind in ("twenty","fifty"):
+            self.assertEqual(resting_cpu_verdict(kind,0.0),"aprovado")
+            self.assertEqual(resting_cpu_verdict(kind,1.0),"reprovado")
         with TemporaryDirectory() as tmp,redirect_stdout(StringIO()):
             path=Path(tmp)
             export(self.examples(),path)
@@ -539,6 +544,14 @@ class ProtocolTests(TestCase):
             for i,name in product(range(1,6),BROWSERS)
         ]
 
+    def test_rejecting_every_trial_fails_loudly_with_no_accepted_measurements(self):
+        # Caso degenerado (revisão A2): sem aceitas, a validação recusa em vez
+        # de passar em silêncio e produzir relatório vazio.
+        rejected=[dict(r,accepted=False) for r in self.examples()]
+        self.assertEqual(len(validate(self.examples())),75)
+        with self.assertRaises(ValueError):
+            validate(rejected)
+
     def test_validation_derives_the_document_count_from_the_scenario(self):
         rows=self.twenty_examples()
         self.assertEqual(len(validate(rows)),25)
@@ -558,7 +571,8 @@ class ProtocolTests(TestCase):
         self.assertFalse(one_visible_page(row))
         row["docs"][7]["visible"]="prerender"
         self.assertFalse(one_visible_page(row))
-        self.assertEqual(resting_cpu_verdict("twenty",0.0),"")
+        # Cenário estático: o critério de CPU em repouso se aplica (A3).
+        self.assertEqual(resting_cpu_verdict("twenty",0.0),"aprovado")
 
     def test_cold_rows_are_flagged_and_never_mix_with_the_warm_series(self):
         rows=[dict(r,cold=True) for r in self.examples()]

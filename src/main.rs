@@ -3,6 +3,7 @@ mod agent;
 mod app;
 mod art;
 mod chrome;
+mod clipboard;
 mod desktop;
 mod dpapi;
 mod input;
@@ -44,6 +45,7 @@ enum Wake {
     Servo,
     Repaint(Instant),
     Document(Id, u64),
+    Clipboard(Id, u64),
     Context(Id, u64, u64, PhysicalPosition<f64>, Option<u32>),
     Float(Id, u64, u64, bool),
     Selection(Id, u64, u64, String),

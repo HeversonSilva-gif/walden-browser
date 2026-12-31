@@ -413,6 +413,7 @@ impl Interface {
                 3 => space,
                 4 => &space[..space.chars().next().map_or(0, char::len_utf8)],
                 5 => self.message.as_ref().map_or("", |m| m.0.as_str()),
+                6 => self.pages[&self.model.active()].clipboard_origin.as_str(),
                 _ => scene.text(node.label),
             };
             let hit = if matches!(node.kind, 10..=13 | 17) {
@@ -571,6 +572,7 @@ impl Interface {
                 self.editor = visual::Editor::SEARCH;
                 return None;
             }
+            172 | 173 => Command::Control(route.code, 0),
             _ => return None,
         })
     }

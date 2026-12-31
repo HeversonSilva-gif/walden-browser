@@ -281,6 +281,10 @@ impl Browser {
                 self.changed(id, instance);
                 return;
             }
+            Wake::Clipboard(id, instance) => {
+                self.show_clipboard(id, instance);
+                return;
+            }
             Wake::Context(id, generation, ticket, p, ix) => {
                 let Some(elapsed_ns) = self
                     .views

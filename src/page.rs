@@ -1,9 +1,10 @@
 mod locate;
 use crate::{
     Wake,
+    clipboard::{Gate, Hub},
     desktop::{self, Area, Graphics, Result},
     media,
-    model::{self, Id, PendingFrame, Surface, document, timing, web_url},
+    model::{self, Id, PendingFrame, Surface, clipboard, document, timing, web_url},
     network::Shield,
     store::Link,
 };
@@ -38,6 +39,7 @@ struct Delegate {
     frames: Cell<u64>,
     frame_generation: Cell<u64>,
     generation: Cell<u64>,
+    clipboard: Rc<Gate>,
 }
 
 impl Delegate {
@@ -156,6 +158,7 @@ impl Page {
         shield: Rc<Shield>,
         hidden_test: bool,
         shared: Option<&Graphics>,
+        clipboard: Rc<Hub>,
     ) -> Result<Self> {
         let window = Rc::new(desktop::child(events, parent, area)?);
         let gfx: Rc<dyn RenderingContext> = if let Some(parent) = shared {
@@ -166,21 +169,25 @@ impl Page {
         } else {
             desktop::context(events, &window)?
         };
+        let instance = document::token();
         let delegate = Rc::new(Delegate {
             id,
-            instance: document::token(),
+            instance,
             notices: Cell::new(None),
-            events: proxy,
+            events: proxy.clone(),
             shield,
             blocked: Cell::new(0),
             frames: Cell::new(0),
             frame_generation: Cell::new(0),
             generation: Cell::new(document::token()),
+            clipboard: Rc::new(Gate::new(id, instance, proxy, clipboard)),
         });
+        let gate: Rc<dyn servo::ClipboardDelegate> = delegate.clipboard.clone();
         let view = WebViewBuilder::new(servo, gfx.clone())
             .url(url)
             .hidpi_scale_factor(euclid::Scale::new(window.scale_factor() as f32))
             .delegate(delegate.clone())
+            .clipboard_delegate(gate)
             .build();
         Ok(Self {
             window,
@@ -257,6 +264,21 @@ impl Page {
     pub fn generation(&self) -> u64 {
         self.delegate.generation.get()
     }
+    pub fn instance(&self) -> u64 {
+        self.delegate.instance
+    }
+    pub fn clipboard_asking(&self) -> bool {
+        self.delegate.clipboard.asking()
+    }
+    pub fn clipboard_pending(&self) -> Option<(u32, String)> {
+        self.delegate.clipboard.pending_origin()
+    }
+    pub fn answer_clipboard(&self, allow: bool) {
+        self.delegate.clipboard.answer(allow);
+    }
+    pub fn cancel_clipboard(&self) {
+        self.delegate.clipboard.cancel();
+    }
     pub fn blocked(&self) -> u32 {
         self.delegate.blocked.get()
     }
@@ -264,12 +286,14 @@ impl Page {
         self.ready = false;
         self.resume = resume;
         self.delegate.requested();
+        self.delegate.clipboard.cancel();
         self.view.load(url);
     }
     pub fn history(&mut self, back: bool) {
         // Invalidate pending borrows before the first asynchronous notice.
         // Fragment history need not trigger another load notification.
         self.delegate.requested();
+        self.delegate.clipboard.cancel();
         if back {
             self.view.go_back(1);
         } else {
@@ -279,6 +303,7 @@ impl Page {
     pub fn reload(&mut self) {
         self.ready = false;
         self.delegate.requested();
+        self.delegate.clipboard.cancel();
         self.view.reload();
     }
     pub fn surface(&self) -> Surface {
@@ -290,7 +315,7 @@ impl Page {
             id: self.delegate.id,
             visible: self.visible.into(),
             floating: self.pip.is_some().into(),
-            hidden: self.pip_hidden.into(),
+            hidden: (self.pip_hidden || clipboard::cover(self.delegate.clipboard.asking())).into(),
             width: size.width,
             height: size.height,
             area: self.area,

@@ -1,0 +1,77 @@
+namespace walden
+
+test "an unknown requester is denied even when a tab URL is supplied" {
+    let tab = std.bytes.of_str("https://exemplo.test")
+    let hidden = ClipboardAsk { action: CLIP_READ, origin_known: 0, stored: CLIP_SAVED_ALLOW }
+    let decided = clipboard_decide(hidden, tab)
+    assert decided.verdict == CLIP_DENY && decided.show == 0 && decided.remember == 0 && decided.persist == 0
+    let write = ClipboardAsk { action: CLIP_WRITE, origin_known: 0 }
+    assert clipboard_decide(write, tab).verdict == CLIP_DENY
+    assert clipboard_remember(CLIP_ALLOW, 0) == 0
+}
+
+test "opaque origins and unknown actions fail closed" {
+    let known = ClipboardAsk { action: CLIP_READ, origin_known: 1 }
+    assert clipboard_decide(known, std.bytes.of_str("about:blank")).verdict == CLIP_DENY
+    assert clipboard_decide(known, std.bytes.of_str("https://user@exemplo.test")).verdict == CLIP_DENY
+    assert clipboard_decide(known, std.bytes.of_str("https://exemplo.test/path")).verdict == CLIP_DENY
+    let odd = ClipboardAsk { action: 9, origin_known: 1 }
+    assert clipboard_decide(odd, std.bytes.of_str("https://exemplo.test")).verdict == CLIP_DENY
+}
+
+test "a first clipboard request asks only for the named origin" {
+    let origin = std.bytes.of_str("https://clipboard.test")
+    let read = clipboard_decide(ClipboardAsk { action: CLIP_READ, origin_known: 1 }, origin)
+    assert read.verdict == CLIP_ASK
+    assert read.show == 1
+    assert read.remember == 0
+    let other = clipboard_decide(ClipboardAsk { action: CLIP_WRITE, origin_known: 1 }, std.bytes.of_str("https://outro.test"))
+    assert other.verdict == CLIP_ASK
+    assert other.show == 1
+}
+
+test "read and write stay separate and a stored deny is final" {
+    let origin = std.bytes.of_str("https://clipboard.test")
+    let allowed_read = ClipboardAsk { action: CLIP_READ, origin_known: 1, stored: CLIP_SAVED_ALLOW }
+    assert clipboard_decide(allowed_read, origin).verdict == CLIP_ALLOW
+    let write = ClipboardAsk { action: CLIP_WRITE, origin_known: 1 }
+    assert clipboard_decide(write, origin).verdict == CLIP_ASK
+    let denied = ClipboardAsk { action: CLIP_READ, origin_known: 1, stored: CLIP_SAVED_DENY }
+    assert clipboard_decide(denied, origin).verdict == CLIP_DENY
+    assert clipboard_decide(denied, origin).show == 0
+}
+
+test "plain http cannot read the clipboard even after a click" {
+    let origin = std.bytes.of_str("http://exemplo.test")
+    let read = ClipboardAsk { action: CLIP_READ, origin_known: 1 }
+    assert clipboard_decide(read, origin).verdict == CLIP_DENY
+    let click = ClipboardAsk { action: CLIP_READ, origin_known: 1, answer: 1 }
+    assert clipboard_decide(click, origin).verdict == CLIP_DENY
+    let local = clipboard_decide(read, std.bytes.of_str("http://localhost:3000"))
+    assert local.verdict == CLIP_ASK
+    let write = ClipboardAsk { action: CLIP_WRITE, origin_known: 1 }
+    assert clipboard_decide(write, origin).verdict == CLIP_ASK
+}
+
+test "an answer is remembered only with a real origin" {
+    let origin = std.bytes.of_str("https://clipboard.test")
+    let allow = clipboard_decide(ClipboardAsk { action: CLIP_WRITE, origin_known: 1, answer: 1 }, origin)
+    assert allow.verdict == CLIP_ALLOW && allow.remember == 1 && allow.persist == 0 && allow.show == 0
+    let deny = clipboard_decide(ClipboardAsk { action: CLIP_CLEAR, origin_known: 1, answer: 2 }, origin)
+    assert deny.verdict == CLIP_DENY && deny.remember == 1
+    assert clipboard_remember(CLIP_ASK, 1) == 0
+    assert clipboard_remember(CLIP_ALLOW, 1) == 1
+    assert clipboard_cover(1) == 1 && clipboard_cover(0) == 0
+}
+
+test "a stored choice matches only the named origin and action" {
+    let origin = std.bytes.of_str("https://clipboard.test")
+    let other = std.bytes.of_str("https://outro.test")
+    assert clipboard_match(1, origin, CLIP_READ, origin, CLIP_READ, 1) == CLIP_SAVED_ALLOW
+    assert clipboard_match(1, origin, CLIP_READ, origin, CLIP_READ, 0) == CLIP_SAVED_DENY
+    assert clipboard_match(1, origin, CLIP_WRITE, origin, CLIP_READ, 1) == CLIP_NONE
+    assert clipboard_match(1, origin, CLIP_READ, other, CLIP_READ, 1) == CLIP_NONE
+    assert clipboard_match(0, origin, CLIP_READ, origin, CLIP_READ, 1) == CLIP_NONE
+    let tab = std.bytes.of_str("https://exemplo.test/aba")
+    assert clipboard_match(1, tab, CLIP_READ, tab, CLIP_READ, 1) == CLIP_NONE
+}

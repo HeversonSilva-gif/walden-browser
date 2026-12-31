@@ -30,7 +30,7 @@ pub struct VisualNode {
     // retain their full range, even on a compact rail.
     kind: u8 = 0
     role: u8 = 0
-    // Literal, tab title, address, space name, initial, or status message.
+    // Literal, tab title, address, space name, initial, status message, or clipboard origin.
     source: u8 = 0
     enabled: u8 = 1
     bounds: VisualRect = VisualRect {}
@@ -400,6 +400,13 @@ priv fn visual_rail_scene(mut pen: VisualPen, state: Session, rail: VisualRail, 
     pen.nodes.push(VisualNode { kind: 14, bounds: rail.grip, active: rail.wide, key: grip, ink: c.faded, radius: 1 })
 }
 
+priv fn clipboard_heading(action: u32) -> str {
+    if action == 1 { return "Este site pede para ler a área de transferência" }
+    if action == 2 { return "Este site pede para escrever na área de transferência" }
+    if action == 3 { return "Este site pede para limpar a área de transferência" }
+    "Este site pede a área de transferência"
+}
+
 priv fn VisualPen.primary(mut pen: VisualPen, r: VisualRect, title: str, action: VisualRoute) {
     let label = pen.span(title)
     let code = action.code
@@ -432,6 +439,15 @@ priv fn visual_content_scene(mut pen: VisualPen, state: Session, input: VisualIn
         let label = pen.span("Não foi possível abrir a página")
         pen.nodes.push(VisualNode { kind: 5, bounds: center, label, size: 19.0, ink: c.foreground })
         pen.primary(frame.primary, "Tentar novamente", VisualRoute { code: LEAVE_RELOAD })
+    } else if frame.surface == 4 {
+        pen.nodes.push(VisualNode { kind: 8, bounds: r, radius: 14 })
+        let title = visual_point(r.x + r.w / 2.0, r.y + r.h / 2.0 - 36.0)
+        let heading = pen.span(clipboard_heading(input.clipboard_action))
+        pen.nodes.push(VisualNode { kind: 5, bounds: title, label: heading, size: 19.0, ink: c.foreground })
+        let origin = visual_rect(r.x + 24.0, title.y + 28.0, r.w - 48.0, 22.0)
+        pen.nodes.push(VisualNode { kind: 5, bounds: origin, source: 6, size: 14.0, ink: c.dim })
+        pen.primary(frame.primary, "Permitir", VisualRoute { code: 172 })
+        pen.primary(frame.card, "Negar", VisualRoute { code: 173 })
     } else {
         pen.plate(r, 14, c.white, 0)
     }

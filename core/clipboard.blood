@@ -1,0 +1,161 @@
+namespace walden
+
+// Clipboard decisions stay in Blood. The host reports whether the engine
+// named the requesting document, applies allow, deny or ask, and never
+// substitutes the top-level tab URL for a missing requester.
+priv const CLIP_DENY: u32 = 0
+priv const CLIP_ALLOW: u32 = 1
+priv const CLIP_ASK: u32 = 2
+
+priv const CLIP_READ: u32 = 1
+priv const CLIP_WRITE: u32 = 2
+priv const CLIP_CLEAR: u32 = 3
+
+priv const CLIP_NONE: u32 = 0
+priv const CLIP_SAVED_ALLOW: u32 = 1
+priv const CLIP_SAVED_DENY: u32 = 2
+
+@repr(C) @derive(Copy)
+pub struct ClipboardAsk {
+    action: u32 = 0
+    origin_known: u32 = 0
+    stored: u32 = 0
+    answer: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct ClipboardDecision {
+    verdict: u32 = 0
+    show: u32 = 0
+    remember: u32 = 0
+    persist: u32 = 0
+}
+
+priv fn clip_flag(value: bool) -> u32 {
+    if value { 1 } else { 0 }
+}
+
+priv fn clip_deny() -> ClipboardDecision {
+    ClipboardDecision { verdict: CLIP_DENY }
+}
+
+priv fn clip_prefix(origin: [u8], prefix: str) -> bool {
+    if origin.len() < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if origin[i] != prefix.byte(i) { return false }
+    }
+    true
+}
+
+priv fn clip_https(origin: [u8]) -> bool {
+    clip_prefix(origin, "https://")
+}
+
+priv fn clip_http(origin: [u8]) -> bool {
+    clip_prefix(origin, "http://")
+}
+
+priv fn clip_host(origin: [u8]) -> [u8] {
+    let start: u64 = if clip_https(origin) { 8 } else if clip_http(origin) { 7 } else { 0 }
+    if start == 0 || start >= origin.len() { return origin[0..0] }
+    origin[start..origin.len()]
+}
+
+priv fn clip_local(origin: [u8]) -> bool {
+    let host = clip_host(origin)
+    if host.len() == 0 { return false }
+    let name_end = host.len()
+    if host[0] == 91 {
+        for i in 1..host.len() {
+            if host[i] == 93 { name_end = i + 1 }
+        }
+        let literal = std.bytes.to_str(host[1..if name_end > 1 { name_end - 1 } else { 0 }]) ?? ""
+        return literal == "::1"
+    }
+    for i in 0..host.len() {
+        if host[i] == 58 { name_end = i }
+    }
+    let name = std.bytes.to_str(host[0..name_end]) ?? ""
+    name == "localhost" || name == "127.0.0.1"
+}
+
+priv fn clip_origin_ok(origin: [u8]) -> bool {
+    if origin.len() < 8 || origin.len() > 512 { return false }
+    if (std.bytes.to_str(origin) ?? "").len() != origin.len() { return false }
+    if !clip_http(origin) && !clip_https(origin) { return false }
+    let host = clip_host(origin)
+    if host.len() == 0 { return false }
+    for c in origin {
+        if c < 33 || c == 64 || c == 32 || c == 35 || c == 63 { return false }
+    }
+    let start: u64 = if clip_https(origin) { 8 } else { 7 }
+    for i in start..origin.len() {
+        if origin[i] == 47 { return false }
+    }
+    true
+}
+
+priv fn clip_action_ok(action: u32) -> bool {
+    action == CLIP_READ || action == CLIP_WRITE || action == CLIP_CLEAR
+}
+
+priv fn clip_secure(origin: [u8]) -> bool {
+    clip_https(origin) || clip_local(origin)
+}
+
+// Unknown requester, a tab URL offered in its place, or an opaque origin
+// never becomes a grant and never opens a prompt.
+@export("walden_clipboard_v1")
+pub fn clipboard_decide(ask: ClipboardAsk, origin: [u8]) -> ClipboardDecision {
+    if ask.origin_known == 0 { return clip_deny() }
+    if !clip_origin_ok(origin) || !clip_action_ok(ask.action) { return clip_deny() }
+    if ask.action == CLIP_READ && !clip_secure(origin) { return clip_deny() }
+    // Answer 0 means unanswered. Verdict deny is also 0, so the two
+    // encodings must not share a sentinel.
+    if ask.answer == 1 {
+        return ClipboardDecision { verdict: CLIP_ALLOW, remember: 1 }
+    }
+    if ask.answer == 2 {
+        return ClipboardDecision { verdict: CLIP_DENY, remember: 1 }
+    }
+    if ask.answer != 0 { return clip_deny() }
+    if ask.stored == CLIP_SAVED_ALLOW {
+        return ClipboardDecision { verdict: CLIP_ALLOW }
+    }
+    if ask.stored == CLIP_SAVED_DENY { return clip_deny() }
+    if ask.stored != CLIP_NONE { return clip_deny() }
+    ClipboardDecision { verdict: CLIP_ASK, show: 1 }
+}
+
+// A finished allow or deny may be remembered for this origin and action.
+// An unanswered prompt is not a grant. Disk persistence stays off.
+@export("walden_clipboard_remember_v1")
+pub fn clipboard_remember(verdict: u32, origin_known: u32) -> u32 {
+    clip_flag(origin_known != 0 && (verdict == CLIP_ALLOW || verdict == CLIP_DENY))
+}
+
+@export("walden_clipboard_cover_v1")
+pub fn clipboard_cover(asking: u32) -> u32 {
+    clip_flag(asking != 0)
+}
+
+priv fn clip_same(left: [u8], right: [u8]) -> bool {
+    if left.len() != right.len() { return false }
+    for i in 0..left.len() {
+        if left[i] != right[i] { return false }
+    }
+    true
+}
+
+// A stored choice matches only the origin the engine named and the same
+// action. A missing requester never reuses another origin's answer.
+@export("walden_clipboard_match_v1")
+pub fn clipboard_match(origin_known: u32, origin: [u8], action: u32, saved: [u8], saved_action: u32, saved_allow: u32) -> u32 {
+    if origin_known == 0 { return CLIP_NONE }
+    if !clip_origin_ok(origin) || !clip_origin_ok(saved) { return CLIP_NONE }
+    if !clip_action_ok(action) || action != saved_action { return CLIP_NONE }
+    if !clip_same(origin, saved) { return CLIP_NONE }
+    if saved_allow == 1 { return CLIP_SAVED_ALLOW }
+    if saved_allow == 0 { return CLIP_SAVED_DENY }
+    CLIP_NONE
+}

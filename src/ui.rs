@@ -22,6 +22,9 @@ pub struct Info {
     pub seconds: Option<f64>,
     pub video: Option<u32>,
     pub blocked: u32,
+    pub clipboard_ask: bool,
+    pub clipboard_action: u32,
+    pub clipboard_origin: String,
     pub(crate) background: Option<Instant>,
 }
 
@@ -361,6 +364,8 @@ impl Interface {
             favorite: (chrome && self.favorite()).into(),
             has_blocks: (page.blocked > 0).into(),
             local_video: page.local_video().into(),
+            clipboard_ask: page.clipboard_ask.into(),
+            clipboard_action: page.clipboard_action,
             editor: self.editor,
             first: self.rail_start as u64,
             wheel,

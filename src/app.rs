@@ -1,5 +1,6 @@
 use crate::{
     Wake, Waker, agent,
+    clipboard::Hub,
     desktop::{self, Area, Result},
     input, media,
     model::{self, Action, Id, Panel, domain, op, suspension, timing},
@@ -77,6 +78,7 @@ pub struct Browser {
     tile_history: [Option<tiles::Last>; 3],
     surfaces: Vec<model::Surface>,
     pending_frames: Vec<model::PendingFrame>,
+    clipboard: Rc<Hub>,
 }
 
 impl Browser {
@@ -133,6 +135,9 @@ impl Browser {
             tile_history: Default::default(),
             surfaces: Vec::new(),
             pending_frames: Vec::new(),
+            clipboard: Rc::new(Hub {
+                grants: Default::default(),
+            }),
         };
         if app.test.is_none() {
             app.shell.window.set_visible(true);
@@ -229,6 +234,18 @@ impl Browser {
 
     fn sync(&mut self) {
         self.surfaces.clear();
+        for (id, page) in &self.views {
+            if let Some(info) = self.ui.pages.get_mut(id) {
+                info.clipboard_ask = page.clipboard_asking();
+                if let Some((action, origin)) = page.clipboard_pending() {
+                    info.clipboard_action = action;
+                    info.clipboard_origin = origin;
+                } else {
+                    info.clipboard_action = 0;
+                    info.clipboard_origin.clear();
+                }
+            }
+        }
         self.surfaces.extend(self.views.values().map(Page::surface));
         let corner = self
             .ui
@@ -343,6 +360,9 @@ impl Browser {
         let Some((link, url)) = request else {
             return;
         };
+        if let Some(page) = self.views.get(&id) {
+            page.cancel_clipboard();
+        }
         self.revoke(id, false);
         self.ui.editor = Default::default();
         self.ui.home_query.clear();
@@ -391,6 +411,7 @@ impl Browser {
                 self.shield.clone(),
                 self.testing,
                 shared,
+                self.clipboard.clone(),
             ) {
                 Ok(mut page) => {
                     page.resume = resume;
@@ -428,6 +449,14 @@ impl Browser {
         }
         self.ui.model.journal_dirty |= plan.journal != 0;
         if signal.revoke != 0 {
+            if let Some(page) = self.views.get(&id) {
+                page.cancel_clipboard();
+            }
+            if let Some(info) = self.ui.pages.get_mut(&id) {
+                info.clipboard_ask = false;
+                info.clipboard_origin.clear();
+                info.clipboard_action = 0;
+            }
             self.revoke(id, signal.failed != 0);
         }
         if signal.failed != 0 {
@@ -532,6 +561,44 @@ impl Browser {
         self.pending.spin = true;
     }
 
+    fn show_clipboard(&mut self, id: Id, instance: u64) {
+        let Some(page) = self.views.get(&id) else {
+            return;
+        };
+        if page.instance() != instance {
+            page.cancel_clipboard();
+            return;
+        }
+        let Some((action, origin)) = page.clipboard_pending() else {
+            return;
+        };
+        if origin.is_empty() {
+            page.cancel_clipboard();
+            return;
+        }
+        if let Some(info) = self.ui.pages.get_mut(&id) {
+            info.clipboard_ask = page.clipboard_asking();
+            info.clipboard_action = action;
+            info.clipboard_origin = origin;
+        }
+        self.pending.layout = true;
+        self.pending.redraw = true;
+    }
+
+    fn answer_clipboard(&mut self, allow: bool) {
+        let id = self.ui.model.active();
+        if let Some(page) = self.views.get(&id) {
+            page.answer_clipboard(allow);
+        }
+        if let Some(info) = self.ui.pages.get_mut(&id) {
+            info.clipboard_ask = false;
+            info.clipboard_action = 0;
+            info.clipboard_origin.clear();
+        }
+        self.pending.layout = true;
+        self.pending.redraw = true;
+    }
+
     fn revoke(&mut self, id: Id, crashed: bool) {
         let effects = self.ui.model.dispatch(
             Action(op::REVOKE, id),
@@ -568,6 +635,7 @@ impl Browser {
                 }
                 rec.signal(timing::CANCEL, id, 0);
             }
+            p.cancel_clipboard();
             if p.pip.is_some() {
                 let _ = p.return_pip(&self.shell.window);
             }
@@ -716,6 +784,8 @@ impl Browser {
             }
             Command::Control(kind @ 111..=117, _) => self.find_action(kind),
             Command::Control(verb @ 93..=95, _) => self.before_leaving(events, verb, id, None),
+            Command::Control(172, _) => self.answer_clipboard(true),
+            Command::Control(173, _) => self.answer_clipboard(false),
             Command::Control(op::ZOOM, direction) => {
                 if let Some(p) = self.views.get(&id) {
                     p.view

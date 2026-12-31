@@ -93,8 +93,8 @@ impl Browser {
                 .join("Nevoa"),
             )
         };
-        let storage = Storage::open(folder);
-        let shield = Shield::new(storage.profile.exceptions.clone());
+        let storage = Storage::open(folder.clone());
+        let shield = Shield::open(storage.profile.exceptions.clone(), folder);
         let mut shell = Shell::new(events, proxy.clone(), test.is_some())?;
         let mut ui = Interface::new(&shell.gui, storage);
         if test.as_ref().is_some_and(|t| !t.install) {
@@ -476,6 +476,9 @@ impl Browser {
             info.loading = !page.ready;
             if info.loading && info.background.is_some() {
                 info.background = Some(Instant::now());
+            }
+            if page.ready {
+                page.conceal(&self.shield);
             }
         }
         if plan.forget_resume != 0 {

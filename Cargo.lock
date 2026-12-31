@@ -8993,6 +8993,7 @@ dependencies = [
  "image",
  "ipc-channel",
  "resvg",
+ "ring",
  "rusqlite",
  "rustls",
  "serde",

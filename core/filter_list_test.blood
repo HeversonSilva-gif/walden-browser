@@ -1,0 +1,88 @@
+namespace walden
+
+test "a signed newer list replaces the active list" {
+    let input = FilterListInput {
+        current_generation: 1, candidate_generation: 2, present: 1,
+        signature_ok: 1, parse_ok: 1, size_ok: 1
+    }
+    let decision = filter_list_decide(input)
+    assert decision.replace == 1 && decision.keep == 0 && decision.generation == 2
+}
+
+test "an unsigned or broken candidate keeps the previous list" {
+    let unsigned = FilterListInput {
+        current_generation: 3, candidate_generation: 4, present: 1,
+        signature_ok: 0, parse_ok: 1, size_ok: 1
+    }
+    assert filter_list_decide(unsigned).replace == 0
+    assert filter_list_decide(unsigned).keep == 1
+    assert filter_list_decide(unsigned).generation == 3
+    let broken = FilterListInput {
+        current_generation: 3, candidate_generation: 4, present: 1,
+        signature_ok: 1, parse_ok: 0, size_ok: 1
+    }
+    assert filter_list_decide(broken).replace == 0 && filter_list_decide(broken).generation == 3
+    let huge = FilterListInput {
+        current_generation: 3, candidate_generation: 4, present: 1,
+        signature_ok: 1, parse_ok: 1, size_ok: 0
+    }
+    assert filter_list_decide(huge).replace == 0 && filter_list_decide(huge).generation == 3
+}
+
+test "an older list or unknown facts keep the previous list" {
+    let older = FilterListInput {
+        current_generation: 5, candidate_generation: 5, present: 1,
+        signature_ok: 1, parse_ok: 1, size_ok: 1
+    }
+    assert filter_list_decide(older).replace == 0 && filter_list_decide(older).generation == 5
+    let unknown = FilterListInput {
+        current_generation: 2, candidate_generation: 9, present: 2,
+        signature_ok: 1, parse_ok: 1, size_ok: 1
+    }
+    assert filter_list_decide(unknown).replace == 0 && filter_list_decide(unknown).generation == 2
+    let absent = FilterListInput { current_generation: 2 }
+    assert filter_list_decide(absent).replace == 0 && filter_list_decide(absent).keep == 1
+}
+
+test "cosmetic hiding follows the shield and the active list" {
+    assert cosmetic_apply(1, 1) == 1
+    assert cosmetic_apply(0, 1) == 0
+    assert cosmetic_apply(1, 0) == 0
+    assert cosmetic_apply(2, 1) == 0
+}
+
+test "a scanned list reports generation rules and generic selectors" {
+    let bytes = std.bytes.of_str("! walden-generation: 2\n||ads.example^\n##.walden-ad-fixture\n")
+    let out = Vec.filled<u8>(128, 0)
+    let scan = filter_scan(bytes, mut out)
+    assert scan.parse_ok == 1 && scan.size_ok == 1 && scan.generation == 2 && scan.rules == 2
+    assert scan.selectors == 1
+    assert std.bytes.to_str(out[0..scan.bytes.to_u64()])? == ".walden-ad-fixture"
+}
+
+test "broken list bytes fail the scan and keep no generation" {
+    let empty = Vec.new<u8>()
+    let out = Vec.filled<u8>(32, 0)
+    assert filter_scan(empty, mut out).parse_ok == 0
+    let comments = std.bytes.of_str("! walden-generation: 4\n! only comments\n")
+    assert filter_scan(comments, mut out).parse_ok == 0
+    let no_generation = std.bytes.of_str("||ads.example^\n##.ad\n")
+    assert filter_scan(no_generation, mut out).parse_ok == 0
+    let scriptlet = std.bytes.of_str("! walden-generation: 8\n||ads.example^\n##+js(abort)\n")
+    assert filter_scan(scriptlet, mut out).parse_ok == 0
+}
+
+test "an offer with a valid scan still needs a newer signed generation" {
+    let bytes = std.bytes.of_str("! walden-generation: 4\n||ads.example^\n##.walden-ad-fixture\n")
+    let out = Vec.filled<u8>(64, 0)
+    let scan = filter_scan(bytes, mut out)
+    assert filter_offer(2, scan, 1, 1).replace == 1
+    assert filter_offer(2, scan, 1, 0).replace == 0
+    assert filter_offer(4, scan, 1, 1).generation == 4
+    let accepted = filter_offer(2, scan, 1, 1)
+    assert filter_persist(accepted) == 1
+    assert filter_swap(accepted, accepted) == 1
+    let refused = filter_offer(2, scan, 1, 0)
+    assert filter_persist(refused) == 0
+    assert filter_swap(refused, refused) == 0
+}

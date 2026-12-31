@@ -1,4 +1,5 @@
-! Walden · lista inicial de rede
+! Walden · lista inicial de rede e de ocultação
+! walden-generation: 2
 ! Domínios de publicidade e medição. Sem injeção de scripts.
 ! Origem reservada para a prova local de bloqueio.
 ||ads.walden.invalid^
@@ -44,3 +45,13 @@
 ||pixel.wp.com^
 ||analytics.twitter.com^
 ||tracking.tradetracker.net^
+||moatads.com^
+||ads.yahoo.net^
+||securepubads.g.doubleclick.net^
+! Ocultação cosmética. A regra da prova local esconde o elemento da fixture.
+##.walden-ad-fixture
+##.adsbox
+##.ad-banner
+##.advertisement
+##[id^="google_ads_"]
+##[id^="div-gpt-ad"]

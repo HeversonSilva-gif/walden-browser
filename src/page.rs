@@ -260,6 +260,14 @@ impl Page {
     pub fn blocked(&self) -> u32 {
         self.delegate.blocked.get()
     }
+    pub fn conceal(&self, shield: &Shield) {
+        let Some(url) = self.view.url().filter(web_url) else {
+            return;
+        };
+        if let Some(script) = shield.cosmetic_script(&url) {
+            self.script(script);
+        }
+    }
     pub fn load(&mut self, url: Url, resume: Option<Link>) {
         self.ready = false;
         self.resume = resume;

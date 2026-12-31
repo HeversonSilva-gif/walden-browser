@@ -1,8 +1,11 @@
 use adblock::{Engine, request::Request};
 use http::{StatusCode, header};
+use ring::signature::{ED25519, UnparsedPublicKey};
 use servo::{WebResourceLoad, WebResourceResponse};
 use std::{
     cell::{Cell, RefCell},
+    env, fs,
+    path::{Path, PathBuf},
     rc::Rc,
 };
 use url::Url;
@@ -13,6 +16,8 @@ pub const SATURN: &str = "https://midia.walden.invalid/saturno";
 pub const PROBE: &str = "https://midia.walden.invalid/teste-de-rede";
 const AD: &str = "ads.walden.invalid";
 pub const FILTERS: &str = include_str!("../assets/filtros.txt");
+const MAX_LIST: u64 = 512 * 1024;
+const PUBLIC_KEY_HEX: &str = include_str!("../updater/chave-publica.hex");
 
 // Defense in depth for local services, especially the optional model server.
 // Check literal destinations before consulting site exceptions. This does
@@ -39,21 +44,119 @@ fn local_service(url: &Url) -> bool {
     }
 }
 
+struct ActiveList {
+    text: String,
+    generation: u32,
+    signature: Option<Vec<u8>>,
+    selectors: Vec<String>,
+}
+
 pub struct Shield {
-    engine: Engine,
+    engine: RefCell<Engine>,
+    list: RefCell<ActiveList>,
+    folder: Option<PathBuf>,
     pub exceptions: RefCell<Vec<String>>,
 }
 
 impl Shield {
     pub fn new(exceptions: Vec<String>) -> Rc<Self> {
-        Rc::new(Self {
-            engine: Engine::new_with_list_text(FILTERS),
+        Self::open(exceptions, None)
+    }
+
+    pub fn open(exceptions: Vec<String>, folder: Option<PathBuf>) -> Rc<Self> {
+        let bundled = parse_list(FILTERS.as_bytes()).unwrap_or(ActiveList {
+            text: FILTERS.to_owned(),
+            generation: 2,
+            signature: None,
+            selectors: Vec::new(),
+        });
+        let shield = Rc::new(Self {
+            engine: RefCell::new(Engine::new_with_list_text(&bundled.text)),
+            list: RefCell::new(bundled),
+            folder: folder.clone(),
             exceptions: RefCell::new(exceptions),
-        })
+        });
+        if let Some(dir) = folder.as_ref() {
+            shield.consider_path(
+                &dir.join("filtros-ativos.txt"),
+                &dir.join("filtros-ativos.sig"),
+            );
+        }
+        for dir in sidecar_dirs() {
+            shield.consider_path(&dir.join("filtros.txt"), &dir.join("filtros.sig"));
+        }
+        shield
     }
 
     pub fn enabled(&self, host: &str) -> bool {
         !self.exceptions.borrow().iter().any(|s| s == host)
+    }
+
+    fn consider_path(&self, list: &Path, signature: &Path) {
+        let Ok(bytes) = read_limited(list) else {
+            return;
+        };
+        let Ok(sig) = read_signature(signature) else {
+            return;
+        };
+        self.consider_bytes(&bytes, &sig);
+    }
+
+    fn consider_bytes(&self, bytes: &[u8], signature: &[u8]) -> bool {
+        let current = self.list.borrow().generation;
+        let parsed = parse_list(bytes);
+        let (scan, _) = crate::model::filter_list::scan(bytes);
+        let signature_ok = verify_list(bytes, signature);
+        let decision = crate::model::filter_list::offer(current, scan, true, signature_ok);
+        let same = crate::model::filter_list::decide(crate::model::filter_list::Input {
+            current_generation: current,
+            candidate_generation: scan.generation,
+            present: 1,
+            signature_ok: u32::from(signature_ok),
+            parse_ok: scan.parse_ok,
+            size_ok: scan.size_ok,
+        });
+        if !crate::model::filter_list::swap(decision, same) {
+            return false;
+        }
+        let Some(mut next) = parsed else {
+            return false;
+        };
+        next.signature = Some(signature.to_vec());
+        *self.engine.borrow_mut() = Engine::new_with_list_text(&next.text);
+        if crate::model::filter_list::persist(decision) {
+            if let (Some(dir), Some(sig)) = (self.folder.as_ref(), next.signature.as_ref()) {
+                let _ = persist_list(dir, &next.text, sig);
+            }
+        }
+        *self.list.borrow_mut() = next;
+        true
+    }
+
+    pub fn cosmetic_script(&self, url: &Url) -> Option<String> {
+        let host = url.host_str().unwrap_or_default();
+        if !crate::model::filter_list::cosmetic(self.enabled(host), true) {
+            return None;
+        }
+        let resources = self.engine.borrow().url_cosmetic_resources(url.as_str());
+        let mut selectors: Vec<String> = resources.hide_selectors.into_iter().collect();
+        let (scan, listed) = crate::model::filter_list::scan(self.list.borrow().text.as_bytes());
+        if !resources.generichide && crate::model::filter_list::cosmetic_ready(scan) {
+            selectors.extend(listed);
+        }
+        selectors.retain(|selector| {
+            usable_selector(selector) && !resources.exceptions.contains(selector)
+        });
+        selectors.sort();
+        selectors.dedup();
+        if selectors.is_empty() {
+            return None;
+        }
+        let css = format!("{}{{display:none!important}}", selectors.join(","));
+        let encoded = serde_json::to_string(&css).ok()?;
+        Some(format!(
+            "(()=>{{const c={encoded};let s=document.getElementById('walden-cosmetic');if(!s){{s=document.createElement('style');s.id='walden-cosmetic';(document.documentElement||document.head).appendChild(s);}}s.textContent=c;}})()"
+        ))
     }
 
     fn blocked(&self, url: &Url, origin: &Url, kind: &str, method: &str) -> bool {
@@ -69,7 +172,10 @@ impl Shield {
         let Ok(request) = Request::new(url.as_str(), origin.as_str(), kind, method) else {
             return false;
         };
-        self.engine.check_network_request(&request).should_block()
+        self.engine
+            .borrow()
+            .check_network_request(&request)
+            .should_block()
     }
 
     pub fn respond(&self, top: Option<Url>, load: WebResourceLoad, count: &Cell<u32>) {
@@ -153,6 +259,100 @@ impl Shield {
     }
 }
 
+fn sidecar_dirs() -> Vec<PathBuf> {
+    let Ok(exe) = env::current_exe() else {
+        return Vec::new();
+    };
+    let Some(dir) = exe.parent() else {
+        return Vec::new();
+    };
+    let mut dirs = vec![dir.join("listas")];
+    if dir
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == "versoes")
+    {
+        if let Some(root) = dir.parent().and_then(Path::parent) {
+            dirs.push(root.join("listas"));
+        }
+    }
+    dirs
+}
+
+fn read_limited(path: &Path) -> std::io::Result<Vec<u8>> {
+    let meta = fs::metadata(path)?;
+    if meta.len() > MAX_LIST {
+        return Err(std::io::Error::other("lista grande demais"));
+    }
+    fs::read(path)
+}
+
+fn read_signature(path: &Path) -> std::io::Result<Vec<u8>> {
+    let raw = fs::read(path)?;
+    if raw.len() == 64 {
+        return Ok(raw);
+    }
+    let text = std::str::from_utf8(&raw).unwrap_or("").trim();
+    decode_hex(text).ok_or_else(|| std::io::Error::other("assinatura inválida"))
+}
+
+fn persist_list(dir: &Path, text: &str, signature: &[u8]) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
+    write_replace(&dir.join("filtros-ativos.txt"), text.as_bytes())?;
+    write_replace(&dir.join("filtros-ativos.sig"), signature)
+}
+
+fn write_replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    fs::write(&tmp, bytes)?;
+    fs::rename(&tmp, path)
+}
+
+fn parse_list(bytes: &[u8]) -> Option<ActiveList> {
+    let (scan, selectors) = crate::model::filter_list::scan(bytes);
+    if scan.parse_ok == 0 {
+        return None;
+    }
+    Some(ActiveList {
+        text: std::str::from_utf8(bytes).ok()?.to_owned(),
+        generation: scan.generation,
+        signature: None,
+        selectors,
+    })
+}
+
+fn usable_selector(selector: &str) -> bool {
+    let selector = selector.trim();
+    !selector.is_empty()
+        && !selector.starts_with("+js")
+        && !selector.contains(['{', '}', '<', '\n', '\r'])
+}
+
+fn public_key() -> Option<[u8; 32]> {
+    let bytes = decode_hex(PUBLIC_KEY_HEX.trim())?;
+    bytes.try_into().ok()
+}
+
+fn verify_list(bytes: &[u8], signature: &[u8]) -> bool {
+    let Some(key) = public_key() else {
+        return false;
+    };
+    signature.len() == 64
+        && UnparsedPublicKey::new(&ED25519, key)
+            .verify(bytes, signature)
+            .is_ok()
+}
+
+fn decode_hex(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
+        .collect()
+}
+
 fn byte_range(s: &str, len: usize) -> Option<(usize, usize)> {
     let range = crate::model::clip_range(s, len);
     let first = usize::try_from(range.first).ok()?;
@@ -173,6 +373,7 @@ fn example(path: &str) -> (&'static str, &'static [u8]) {
     }
     match path {
         "/teste-de-rede" => ("text/html; charset=utf-8",br#"<!doctype html><meta charset="utf-8"><title>protegido</title><script src="https://ads.walden.invalid/prova.js"></script>"#),
+        "/teste-cosmetico" => ("text/html; charset=utf-8",br#"<!doctype html><meta charset="utf-8"><title>cosmetico</title><div class="walden-ad-fixture">anuncio</div><p id="conteudo">texto visivel</p>"#),
         "/v/orbita.webm" => ("video/webm",include_bytes!("../assets/orbita.webm")),
         "/v/saturno.webm" => ("video/webm",include_bytes!("../assets/saturno.webm")),
         "/orbita" => ("text/html; charset=utf-8",movie!("Órbita baixa","orbita")),
@@ -231,5 +432,31 @@ mod tests {
         assert_eq!(byte_range("bytes=1-400", 7), Some((1, 6)));
         assert_eq!(byte_range("bytes=11-12", 7), None);
         assert_eq!(byte_range("bytes=5-1", 7), None);
+    }
+    #[test]
+    fn known_cosmetic_rule_hides_the_fixture_selector() {
+        let shield = Shield::new(Vec::new());
+        let page = Url::parse("https://midia.walden.invalid/teste-cosmetico").unwrap();
+        let script = shield.cosmetic_script(&page).expect("regra cosmética");
+        assert!(script.contains(".walden-ad-fixture"));
+        assert!(script.contains("display:none!important"));
+    }
+    #[test]
+    fn broken_update_keeps_the_previous_list() {
+        let shield = Shield::new(Vec::new());
+        let before = shield.list.borrow().text.clone();
+        let generation = shield.list.borrow().generation;
+        assert!(!shield.consider_bytes(b"! walden-generation: 9\n||ads.example^\n", &[0; 64]));
+        assert!(!shield.consider_bytes(b"", &[0; 64]));
+        assert!(!shield.consider_bytes(&[0xff, 0xfe], &[0; 64]));
+        assert_eq!(shield.list.borrow().text, before);
+        assert_eq!(shield.list.borrow().generation, generation);
+        let page = Url::parse("https://noticias.example/").unwrap();
+        assert!(
+            shield
+                .cosmetic_script(&page)
+                .unwrap()
+                .contains(".walden-ad-fixture")
+        );
     }
 }

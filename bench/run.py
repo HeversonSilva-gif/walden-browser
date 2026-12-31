@@ -15,6 +15,10 @@ from winjob import Desktop, Job, commit_headroom_mib, free_mib, session_display,
 CLOCK=time.perf_counter
 NCPU=os.cpu_count() or 1
 SCENARIOS=("single","five","video")
+# Cenários de carga extra, aceitos apenas quando pedidos em --scenarios. O
+# padrão da bateria permanece 1 aba, 5 abas e vídeo. Cinquenta abas segue a
+# mesma mecânica e fica opcional: a máquina decide pelos limiares de memória.
+EXTRA_SCENARIOS=("twenty","fifty")
 
 
 def startup_sample(job, origin):
@@ -60,7 +64,7 @@ def fetch_metrics(lab, job, kind, timeout, origin=None):
         if len(seen)==target:
             if origin and not at_load:
                 at_load=startup_sample(job,origin)
-            if kind=="five" or (kind=="single" and task) or (
+            if kind not in ("single","video") or (kind=="single" and task) or (
                 kind=="video" and clips and clips[-1][1]["seconds"]>.1):
                 break
         if not job.ids():
@@ -128,12 +132,14 @@ def fetch_metrics(lab, job, kind, timeout, origin=None):
     return result
 
 
-def run(lab,desktop,folder,browser,kind,trial,timeout,startup=False):
+def run(lab,desktop,folder,browser,kind,trial,timeout,startup=False,cold=False):
     row={"browser":browser,"scenario":kind,"round":trial,"date":dt.datetime.now().astimezone().isoformat(timespec="seconds")}
     if startup:
         row["startup"]=True
+    if cold:
+        row["cold"]=True
     urls=lab.prepare(kind)
-    argv,env=settings(browser,folder,urls)
+    argv,env=settings(browser,folder,urls,cold=cold)
     if free_mib() < 1250 or commit_headroom_mib() < 1500:
         # Staging a new profile may take a while. Never launch a fresh process
         # tree under memory pressure just because the earlier check passed.
@@ -191,8 +197,10 @@ def main():
     p.add_argument("--session",required=True)
     p.add_argument("--out",required=True,type=Path)
     p.add_argument("--browsers",nargs="+",choices=BROWSERS,default=list(BROWSERS))
-    p.add_argument("--scenarios",nargs="+",choices=SCENARIOS)
+    p.add_argument("--scenarios",nargs="+",choices=SCENARIOS+EXTRA_SCENARIOS)
     p.add_argument("--startup",action="store_true",help="Confirmação de velocidade com controle de CPU na abertura.")
+    p.add_argument("--cold",action="store_true",
+                   help="Recria o perfil antes de cada tentativa (partida a frio); série separada da aquecida.")
     p.add_argument("--rounds",type=int,default=1)
     p.add_argument("--start",type=int,default=1)
     p.add_argument("--timeout",type=int,default=32)
@@ -202,7 +210,7 @@ def main():
     args=p.parse_args()
     if not args.scenarios:
         args.scenarios=list(SCENARIOS[:2] if args.startup else SCENARIOS)
-    if args.startup and "video" in args.scenarios:
+    if args.startup and set(args.scenarios)-{"single","five"}:
         p.error("A confirmação de abertura aceita apenas single e five.")
     accepted=set()
     for log in args.resume:
@@ -210,6 +218,8 @@ def main():
             row=json.loads(line)
             if bool(row.get("startup"))!=args.startup:
                 p.error("O arquivo informado em --resume pertence a outro tipo de ensaio.")
+            if bool(row.get("cold"))!=args.cold:
+                p.error("O arquivo informado em --resume pertence a outra série (fria ou aquecida).")
             if check_visibility(row)["accepted"]:
                 accepted.add((row["round"],row["scenario"],row["browser"]))
     folder=workdir(args.session)
@@ -225,7 +235,7 @@ def main():
                 if display is not None:
                     before = display.interruptions
                 print(f"{i}.{attempt} {kind} {browser}",end=" ",flush=True)
-                row=run(lab,desktop,folder,browser,kind,i,args.timeout,args.startup)
+                row=run(lab,desktop,folder,browser,kind,i,args.timeout,args.startup,args.cold)
                 if display is not None:
                     row["display_interrupted"] = before != display.interruptions or not display.on.is_set()
                 row.update(attempt=attempt,baseline_cpu=idle)

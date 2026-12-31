@@ -2,7 +2,7 @@
 from http.client import HTTPConnection
 from contextlib import redirect_stdout
 from io import StringIO
-from itertools import product
+from itertools import count, product
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, main
@@ -10,13 +10,14 @@ from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
 from check_background import activity, growth, handle_growth
-from config import BROWSERS, check_visibility, one_visible_page
+from config import BROWSERS, PAGES_PER_SCENARIO, check_visibility, one_visible_page, reset_profile
 from check_native import enough_memory, player_result, sample_playback, steady_window
 from fixtures import Lab
 from gpu import grouped
-from diagnostics import prepare, resources, video_logs
-from report import aggregate, export, first_completed, read_sources, validate
-from run import SCENARIOS, baseline, schedule, startup_sample
+from diagnostics import (confirm_resume, prepare, resources, resume_state, resume_summary,
+                         tab_point, video_logs)
+from report import RESTING_CPU_LIMIT, aggregate, export, first_completed, labels_for, percentile, p95_of, read_sources, resting_cpu_verdict, validate
+from run import EXTRA_SCENARIOS, SCENARIOS, baseline, schedule, startup_sample
 from uso import summarize
 from winjob import Job, SessionDisplay, reserves_mib, session_display
 
@@ -210,13 +211,97 @@ class ProtocolTests(TestCase):
             self.assertIn(b"visibilitychange", lab.work["pages"]["page1"])
             prepare(lab,"script")
             self.assertIn(b"getComputedStyle", lab.work["pages"]["page1"])
+            self.assertEqual(len(prepare(lab,"resume")),5)
+            self.assertIn(b"visibilityState", lab.work["pages"]["page1"])
             lab.prepare("single")
             self.assertNotIn(b"getComputedStyle", lab.work["pages"]["page1"])
+
+    def resume_events(self):
+        events = []
+        clock = iter(float(t) for t in count(1))
+        def load(index, layout=5664, visible=False):
+            events.append((next(clock), "load", index,
+                           dict(layout=layout, visible="visible" if visible else "hidden")))
+        for index in range(1, 6):
+            load(index, visible=index == 5)
+        return events
+
+    def test_tab_points_follow_the_collapsed_rail_geometry(self):
+        # Coluna única do trilho estreito, passada de 36 px a partir de (22, 67).
+        self.assertEqual(tab_point(0),(22,67))
+        self.assertEqual(tab_point(3),(22,67+3*36))
+
+    def test_resume_state_counts_loads_and_finds_the_second(self):
+        events = self.resume_events()
+        counts, resumed = resume_state(events)
+        self.assertEqual(counts, {i: 1 for i in range(1, 6)})
+        self.assertIsNone(resumed)
+        events.append((30.0, "load", 1, dict(layout=5664, visible="visible")))
+        counts, resumed = resume_state(events)
+        self.assertEqual(counts[1], 2)
+        self.assertEqual(resumed, 30.0)
+
+    def test_resume_case_confirms_the_native_suspension_invariants(self):
+        events = self.resume_events()
+        events.append((17.5, "load", 1, dict(layout=5664, visible="visible")))
+        self.assertEqual(confirm_resume(events, 5), 17.5)
+
+    def test_resume_confirmations_reject_suspension_misfires(self):
+        events = self.resume_events()
+        events.append((20.0, "load", 1, dict(layout=5664, visible="visible")))
+        def without_resume(rows=None):
+            return [e for e in (rows or events) if not (e[1] == "load" and e[2] == 1 and e[0] == 20.0)]
+        # Uma suspensão que recarregou quem não devia (resto em espera quebrado).
+        mistaken = events + [(21.0, "load", 3, dict(layout=5664, visible="hidden"))]
+        with self.assertRaises(RuntimeError):
+            confirm_resume(mistaken, 5)
+        # Menu que fechou a aba alvo: o segundo load nunca chega.
+        with self.assertRaises(RuntimeError):
+            confirm_resume(without_resume(), 5)
+        # A página reportou erro.
+        with self.assertRaises(RuntimeError):
+            confirm_resume(events + [(22.0, "error", 1, dict(cause="script"))], 5)
+        # Conteúdo restaurado com layout diferente.
+        events[-1] = (20.0, "load", 1, dict(layout=9999, visible="visible"))
+        with self.assertRaises(RuntimeError):
+            confirm_resume(events, 5)
+        # A retomada voltou oculta em vez de visível.
+        events[-1] = (20.0, "load", 1, dict(layout=5664, visible="hidden"))
+        with self.assertRaises(RuntimeError):
+            confirm_resume(events, 5)
+        # A aba ativa na abertura não é a última aberta.
+        swapped = [(e[0], e[1], e[2], dict(e[3], visible="visible" if e[2] == 1 else "hidden"))
+                   if e[1] == "load" and e[0] < 10 else e for e in events]
+        with self.assertRaises(RuntimeError):
+            confirm_resume(swapped, 5)
+
+    def test_resume_summary_reports_median_and_marks_short_p95(self):
+        with self.assertRaises(ValueError):
+            resume_summary([])
+        self.assertEqual(resume_summary([3.0, 1.0, 2.0]),
+                         dict(median_ms=2.0, p95_ms="amostras insuficientes"))
+        ten = [float(i) for i in range(1, 11)]
+        summary = resume_summary(ten)
+        self.assertEqual(summary["median_ms"], 5.5)
+        self.assertEqual(summary["p95_ms"], round(percentile(ten, .95), 3))
 
     def test_balanced_and_no_duplicate_trials(self):
         jobs = list(schedule(BROWSERS, SCENARIOS, 5, 1))
         self.assertCountEqual(jobs, product(range(1,6), SCENARIOS, BROWSERS))
         for kind in SCENARIOS:
+            order = [b for i,k,b in jobs if k==kind]
+            for pos in range(5):
+                self.assertCountEqual(order[pos::5], BROWSERS)
+
+    def test_extra_scenarios_rotate_like_the_standard_battery(self):
+        # O padrão da bateria permanece 1 aba, 5 abas e vídeo; 20 e 50 abas só
+        # entram quando pedidos, com o mesmo revezamento.
+        self.assertEqual(SCENARIOS,("single","five","video"))
+        self.assertEqual(EXTRA_SCENARIOS,("twenty","fifty"))
+        choices = SCENARIOS+EXTRA_SCENARIOS
+        jobs = list(schedule(BROWSERS, choices, 5, 1))
+        self.assertCountEqual(jobs, product(range(1,6), choices, BROWSERS))
+        for kind in choices:
             order = [b for i,k,b in jobs if k==kind]
             for pos in range(5):
                 self.assertCountEqual(order[pos::5], BROWSERS)
@@ -239,11 +324,32 @@ class ProtocolTests(TestCase):
             self.assertEqual(read(clip,{"Range":"bytes=9-2"})[0],416)
             client.close()
 
+    def test_twenty_tab_fixture_serves_and_collects_every_page(self):
+        with Lab() as lab:
+            urls = lab.prepare("twenty")
+            self.assertEqual(len(set(urls)),PAGES_PER_SCENARIO["twenty"])
+            self.assertEqual(len(lab.work["pages"]),20)
+            client = HTTPConnection("127.0.0.1", lab.server_port, timeout=4)
+            path = urlsplit(urls[-1]).path
+            client.request("GET",path)
+            self.assertEqual(client.getresponse().status,200)
+            def post(index):
+                client.request("POST",urlsplit(urls[0]).path.rsplit("/",1)[0]+f"/data/load/{index}",
+                               body=b"{}",headers={"Content-Type":"application/json"})
+                return client.getresponse().status
+            self.assertEqual(post(20),200)
+            self.assertEqual(post(21),404)
+            self.assertEqual(lab.work["events"][0][2],20)
+            client.close()
+
     @staticmethod
     def examples():
-        # Synthetic placeholders exclusively for unit testing validation.
+        # Synthetic placeholders exclusively for unit testing validation. The
+        # metadata (round, attempt, date) matches what every run() row carries,
+        # including rejected ones, because export() reads it.
         return [
-            dict(browser=name,scenario=kind,round=i,ok=True,accepted=True,
+            dict(browser=name,scenario=kind,round=i,attempt=1,
+                 date="2026-01-01T10:00:00-03:00",ok=True,accepted=True,
                  baseline_cpu=1,other_cpu=1,min_free=1800,private_ws=1,
                  private_commit=2,cpu=1,processes=1,sample_s=5,windows=[[1240,800]],
                  samples_mib=[1]*11,load_ms=i,first_ms=i,
@@ -295,7 +401,9 @@ class ProtocolTests(TestCase):
 
     def test_retries_do_not_bias_result(self):
         rows=self.examples()
-        records=validate([dict(accepted=False)]+rows)
+        # A rejected attempt from run() keeps the same metadata as an accepted
+        # one; only the verdict differs.
+        records=validate([dict(browser="Walden",scenario="single",round=1,accepted=False)]+rows)
         self.assertEqual(len(records),75)
         self.assertEqual(aggregate(records)["Walden"]["single"]["load_ms"],[1,2,3,4,5])
         with self.assertRaises(ValueError):
@@ -355,6 +463,152 @@ class ProtocolTests(TestCase):
         self.assertEqual(first_completed(samples)["Walden"]["single"]["load_ms"],[7,2,3,4,5])
         self.assertEqual(len(validate(samples,startup=True)),50)
         self.assertEqual(original["load_ms"],1)
+
+    def resumo_lines(self,path,name="resumo.csv"):
+        lines=(path/name).read_text(encoding="utf-8-sig").splitlines()
+        return lines[0].split(";"),[line.split(";") for line in lines[1:]]
+
+    def test_p95_matches_reference_with_ten_or_more_samples(self):
+        # Cálculo de referência: na série ordenada, a posição é (n-1)*0,95 e o
+        # valor é interpolado entre os dois vizinhos (mesmo método do report).
+        def reference(values):
+            ordered=sorted(values)
+            position=(len(ordered)-1)*0.95
+            lower=int(position)
+            return ordered[lower]+(ordered[lower+1]-ordered[lower])*(position-lower)
+        samples=[5,1,4,2,3,10,6,9,7,8,3,2]
+        self.assertEqual(round(percentile(samples,.95),3),round(reference(samples),3))
+        rounds=self.examples()
+        rows=rounds+[dict(r,round=r["round"]+5,load_ms=r["round"]+5) for r in rounds]
+        speed=self.speed_examples()
+        opening=speed+[dict(r,round=r["round"]+5,load_ms=r["round"]+5) for r in speed]
+        self.assertEqual(len(validate(rows)),150)
+        for r in rows+opening:
+            r.update(attempt=1,date="2026-01-01T10:00:00-03:00")
+        with TemporaryDirectory() as tmp,redirect_stdout(StringIO()):
+            path=Path(tmp)
+            export(rows,path,opening)
+            header,summary=self.resumo_lines(path)
+            header_abertura,abertura=self.resumo_lines(path,"resumo-abertura.csv")
+        column=header.index("p95 até carregar (ms)")
+        # Rodadas 1..10 por combinação: valores de 1 a 10, p95 de referência 9,55.
+        expected=f"{reference(range(1,11)):.2f}".replace(".",",")
+        self.assertEqual(expected,"9,55")
+        self.assertEqual({row[column] for row in summary},{expected})
+        column_abertura=header_abertura.index("p95 até carregar (ms)")
+        self.assertEqual({row[column_abertura] for row in abertura},{expected})
+
+    def test_p95_is_marked_insufficient_with_five_samples(self):
+        self.assertEqual(p95_of(list(range(9))),"amostras insuficientes")
+        with TemporaryDirectory() as tmp,redirect_stdout(StringIO()):
+            path=Path(tmp)
+            export(self.examples(),path,self.speed_examples())
+            header,summary=self.resumo_lines(path)
+            header_abertura,abertura=self.resumo_lines(path,"resumo-abertura.csv")
+        column=header.index("p95 até carregar (ms)")
+        self.assertEqual({row[column] for row in summary},{"amostras insuficientes"})
+        column_abertura=header_abertura.index("p95 até carregar (ms)")
+        self.assertEqual({row[column_abertura] for row in abertura},{"amostras insuficientes"})
+
+    def test_resting_cpu_column_marks_only_static_scenarios(self):
+        self.assertEqual(resting_cpu_verdict("single",1.0),"reprovado")
+        self.assertEqual(resting_cpu_verdict("single",RESTING_CPU_LIMIT),"aprovado")
+        self.assertEqual(resting_cpu_verdict("video",0.0),"")
+        # Todo cenário estático é julgado, presente ou futuro; o tipo de página
+        # vem de config, não de um conjunto fixo de cenários.
+        for kind in ("twenty","fifty"):
+            self.assertEqual(resting_cpu_verdict(kind,0.0),"aprovado")
+            self.assertEqual(resting_cpu_verdict(kind,1.0),"reprovado")
+        with TemporaryDirectory() as tmp,redirect_stdout(StringIO()):
+            path=Path(tmp)
+            export(self.examples(),path)
+            header,failing=self.resumo_lines(path)
+            column=header.index("CPU em repouso (critério: até 0,5%)")
+            verdicts={row[1]:row[column] for row in failing}
+            export([dict(r,cpu=0.2) for r in self.examples()],path)
+            _,passing=self.resumo_lines(path)
+            quiet={row[1]:row[column] for row in passing}
+        self.assertEqual(verdicts,{"1 aba":"reprovado","5 abas":"reprovado","Vídeo":""})
+        self.assertEqual(quiet,{"1 aba":"aprovado","5 abas":"aprovado","Vídeo":""})
+
+    def twenty_examples(self):
+        # Mesmo gabarito dos exemplos sintéticos, com vinte documentos por
+        # tentativa e sem tarefa de JS nem vídeo (cenário estático).
+        return [
+            dict(browser=name,scenario="twenty",round=i,ok=True,accepted=True,
+                 baseline_cpu=1,other_cpu=1,min_free=1800,private_ws=1,
+                 private_commit=2,cpu=1,processes=1,sample_s=5,windows=[[1240,800]],
+                 samples_mib=[1]*11,load_ms=i,first_ms=i,
+                 docs=[dict(layout=5664,scale=1,visible="visible" if j==0 else "hidden")
+                       for j in range(PAGES_PER_SCENARIO["twenty"])])
+            for i,name in product(range(1,6),BROWSERS)
+        ]
+
+    def test_rejecting_every_trial_fails_loudly_with_no_accepted_measurements(self):
+        # Caso degenerado (revisão A2): sem aceitas, a validação recusa em vez
+        # de passar em silêncio e produzir relatório vazio.
+        rejected=[dict(r,accepted=False) for r in self.examples()]
+        self.assertEqual(len(validate(self.examples())),75)
+        with self.assertRaises(ValueError):
+            validate(rejected)
+
+    def test_validation_derives_the_document_count_from_the_scenario(self):
+        rows=self.twenty_examples()
+        self.assertEqual(len(validate(rows)),25)
+        rows[0]["docs"]=rows[0]["docs"][:19]
+        with self.assertRaises(ValueError):
+            validate(rows)
+        rows=self.twenty_examples()
+        rows[0]["scenario"]="tweny"
+        with self.assertRaises(ValueError):
+            validate(rows)
+
+    def test_visibility_expects_one_visible_among_twenty_hidden(self):
+        row=dict(scenario="twenty",docs=[dict(visible="hidden") for _ in range(20)])
+        row["docs"][3]["visible"]="visible"
+        self.assertTrue(one_visible_page(row))
+        row["docs"][7]["visible"]="visible"
+        self.assertFalse(one_visible_page(row))
+        row["docs"][7]["visible"]="prerender"
+        self.assertFalse(one_visible_page(row))
+        # Cenário estático: o critério de CPU em repouso se aplica (A3).
+        self.assertEqual(resting_cpu_verdict("twenty",0.0),"aprovado")
+
+    def test_cold_rows_are_flagged_and_never_mix_with_the_warm_series(self):
+        rows=[dict(r,cold=True) for r in self.examples()]
+        self.assertEqual(len(validate(rows)),75)
+        with self.assertRaises(ValueError):
+            validate(self.examples()+rows[:1])
+        speed=[dict(r,cold=True) for r in self.speed_examples()]
+        self.assertEqual(len(validate(speed,startup=True)),50)
+        with self.assertRaises(ValueError):
+            validate(speed[:1]+self.speed_examples(),startup=True)
+        self.assertEqual(labels_for(True)["single"],"1 aba (fria)")
+        self.assertEqual(labels_for(False)["single"],"1 aba")
+        with TemporaryDirectory() as tmp,redirect_stdout(StringIO()):
+            path=Path(tmp)
+            export(rows,path)
+            header,summary=self.resumo_lines(path)
+            _,medicoes=self.resumo_lines(path,"medicoes.csv")
+            html=(path/"Comparativo.html").read_text(encoding="utf-8")
+        self.assertIn("(fria)",summary[0][1])
+        self.assertIn("(fria)",medicoes[0][1])
+        self.assertIn("partida fria",html)
+
+    def test_cold_profile_is_recreated_and_spares_the_warm_profile(self):
+        with TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            warm=reset_profile(folder,"Walden",False)
+            (warm/"marca.txt").write_text("aquecido",encoding="utf-8")
+            cold=reset_profile(folder,"Walden",True)
+            self.assertEqual(warm.parent,cold.parent)
+            self.assertEqual(list(cold.iterdir()),[])
+            (cold/"perfil.json").write_text("{}",encoding="utf-8")
+            again=reset_profile(folder,"Walden",True)
+            self.assertEqual(again,cold)
+            self.assertEqual(list(again.iterdir()),[])
+            self.assertEqual((warm/"marca.txt").read_text(encoding="utf-8"),"aquecido")
+            self.assertEqual(reset_profile(folder,"Walden",False),warm)
 
     def test_rebuild_both_series_from_exported_data(self):
         general,opening=self.examples(),self.speed_examples()

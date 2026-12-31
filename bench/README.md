@@ -60,12 +60,69 @@ python -B bench\report.py resultados\medicoes.jsonl --startup-files resultados\a
 
 Depois de encerrar o ensaio, a pasta temporária dessa sessão pode ser removida. Ela contém somente os perfis e as cópias criadas para as medições.
 
+## Como medir o baseline atual
+
+O comparativo armazenado no topo de `resultados/` é da era 0.1.0, quando a navegação usava um único processo (`resumo.csv` registra `Processos = 1` para o Walden). Ele **não descreve o Walden atual**, que é multiprocesso, com suspensão de abas e escudo de rede. Nenhum número publicado até hoje mede o Walden multiprocesso: antes de avaliar qualquer otimização, registre um baseline da versão atual.
+
+Requisitos: os mesmos de [Antes de executar](#antes-de-executar) — Windows x64, Python 3.13 de 64 bits, escala de tela de 100%, os quatro navegadores de comparação nos caminhos esperados e o aplicativo compilado em `dist\Walden`. Feche programas pesados e use uma sessão nova, para não reutilizar perfis antigos.
+
+```powershell
+$sessao = 'WaldenBenchmark-' + [guid]::NewGuid().ToString('N').Substring(0,10)
+python -B bench\run.py --wait-display --session $sessao --out .tools\aquecimento.jsonl --scenarios single
+python -B bench\run.py --wait-display --session $sessao --out .tools\ensaio.jsonl --rounds 5 --timeout 45
+python -B bench\run.py --wait-display --session $sessao --startup --out .tools\velocidade.jsonl --rounds 5 --timeout 45
+python -B bench\report.py .tools\ensaio.jsonl --startup-files .tools\velocidade.jsonl --out resultados-baseline
+.\bench\grafico.ps1 -Pasta resultados-baseline -Versao baseline
+```
+
+O relatório junta as duas baterias no `resultados-baseline` e o `grafico.ps1` cria o `resumo.png`. Se alguma tentativa precisar repetir, use `--resume` com a mesma sessão, como descrito em [Comandos](#comandos).
+
+Duas colunas do `resumo.csv` merecem atenção neste registro:
+
+- **p95 até carregar (ms).** Com as 5 rodadas padrão, a coluna sai como `amostras insuficientes` — isso é o esperado, e não um defeito. Um p95 com significância exige mais rodadas por combinação (na ordem de quatro vezes o tempo de ensaio atual). O relatório calcula o número quando a combinação tem ao menos dez amostras válidas, e o método de cálculo é fixo e documentado em `report.py`.
+- **CPU em repouso (critério: até 0,5%).** Passa ou falha por cenário estático (1 aba e 5 abas) após a estabilização. O limite deriva das medições já registradas (0,0 % em página estática; 0,174 % com janela minimizada) e não de uma meta anterior formal.
+
+Registre o resultado na seção de baseline do [VALIDACAO.md](../VALIDACAO.md), usando o modelo que está lá. O baseline da `main` é provisório: mudanças de isolamento e de inicialização ainda não mescladas alteram os números, então repita a medição após cada lote de mesclas.
+
+## Séries de muitas abas e de partida fria
+
+O padrão da bateria permanece 1 aba, 5 abas e vídeo. Duas séries extras existem e só entram quando pedidas em `--scenarios`:
+
+- **`twenty` (20 abas)** abre vinte páginas locais idênticas às de cinco abas. A verificação de visibilidade continua exigindo exatamente uma página visível; a contagem esperada vem do próprio cenário. A abertura passa a esperar as vinte cargas — aumente `--timeout` se o conjunto não completar no prazo usado.
+- **`fifty` (50 abas)** segue a mesma mecânica e fica **opcional**: a máquina decide pelos limiares de memória. O ensaio recusa o início com menos de 1.500 MiB de RAM disponível ou 2.000 MiB de margem de compromisso, e interrompe a tentativa abaixo de 450 MiB de RAM livre ou 600 MiB de margem durante a coleta. Uma série de 50 abas que falha por memória não é defeito do protocolo — registre o resultado como limitação da máquina.
+
+```powershell
+python -B bench\run.py --wait-display --session $sessao --out .tools\abas20.jsonl --scenarios twenty --rounds 5 --timeout 60
+python -B bench\report.py .tools\abas20.jsonl --out resultados-abas20
+```
+
+O relatório exige o retângulo completo (navegadores × rodadas) apenas dos cenários presentes nos arquivos informados, então uma série de 20 abas vale sozinha. O `resumo.csv` traz as linhas "20 abas" (e "50 abas", quando medida) com as mesmas colunas. O critério formal de CPU em repouso (até 0,5%) permanece calibrado para os cenários de 1 e 5 abas medidos no baseline; nas linhas de 20 e 50 abas a coluna sai vazia.
+
+### Partida fria e cache aquecido
+
+A opção `--cold` recria o perfil do navegador antes de cada tentativa, em uma pasta própria (`-fria`), sem tocar os perfis aquecidos (`-clean`) da série padrão. As duas séries respondem perguntas diferentes:
+
+| Série | Perfil | O que o número afirma |
+| --- | --- | --- |
+| Aquecida (padrão) | Dedicado, criado uma vez e reaproveitado após o aquecimento | Uso repetido: caches do navegador já formados, perfis já escritos |
+| Fria (`--cold`) | Recriado a cada tentativa | Primeiro uso do perfil: criação de pastas, primeiras escritas, leitura sem caches do navegador |
+
+Nem a série fria limpa os caches do sistema operacional — o desenho do ensaio nunca força essa limpeza. "Fria" significa perfil novo, não máquina fria.
+
+```powershell
+python -B bench\run.py --wait-display --session $sessao --out .tools\fria.jsonl --cold --rounds 5 --timeout 45
+python -B bench\run.py --wait-display --session $sessao --startup --cold --out .tools\fria-abertura.jsonl --rounds 5 --timeout 45
+python -B bench\report.py .tools\fria.jsonl --startup-files .tools\fria-abertura.jsonl --out resultados-frio
+```
+
+Cada tentativa fria grava `cold: true` na medição e o relatório recusa misturar as séries no mesmo arquivo. As saídas marcam a série fria: os rótulos de cenário ganham o sufixo "(fria)" nos CSVs e o título do `Comparativo.html` indica "partida fria". Ao retomar com `--resume`, o arquivo informado precisa pertencer à mesma série (fria ou aquecida). Combinar `--cold` com `--scenarios twenty` é permitido; a confirmação de abertura continua aceitando apenas `single` e `five`.
+
 ## Desenho do ensaio
 
 - **Tela.** A opção `--wait-display` usa as [notificações de energia da sessão](https://learn.microsoft.com/en-us/windows/win32/api/powersetting/nf-powersetting-powersettingregisternotification) para aguardar a tela ligada antes de cada tentativa. Se a tela apagar ou escurecer durante o ensaio, a tentativa recebe `display_interrupted` e fica fora do resultado. A espera pode ser interrompida com `Ctrl+C`. O ensaio não altera o plano de energia nem simula atividade.
 - **Visibilidade.** No carregamento deve haver exatamente uma página com `document.visibilityState === "visible"`. Todas as demais devem informar `hidden`. O teste aceita qualquer posição da aba visível. Com a tela desligada, alguns navegadores podem ocultar todas as páginas ou suspender o vídeo. O coletor guarda as medições que perderam a visibilidade com `visibility_rejected` e exclui essas tentativas das medianas e da análise da primeira execução. O mesmo critério é aplicado ao retomar e ao reconstruir o relatório. Uma leitura no carregamento não comprova o estado da página durante o intervalo inteiro.
 - Cada processo inicia pela interface gráfica normal em uma área de trabalho separada, sem alternar a tela do usuário. A janela principal é ajustada para 1.240 × 800 antes da coleta de recursos. O conteúdo tem largura fixa de 920 pixels. A altura do layout e a escala precisam coincidir. A área útil de cada navegador pode variar.
-- Os cinco programas rodam um de cada vez. A ordem dos cenários e dos navegadores gira nas cinco rodadas. Cada navegador ocupa cada posição uma vez por cenário. Os perfis são dedicados e reaproveitados após o aquecimento. Não se força a limpeza dos caches do sistema operacional.
+- Os cinco programas rodam um de cada vez. A ordem dos cenários e dos navegadores gira nas cinco rodadas. Cada navegador ocupa cada posição uma vez por cenário. Os perfis são dedicados e reaproveitados após o aquecimento; na série fria (`--cold`) o perfil é recriado a cada tentativa, como descrito em [Partida fria e cache aquecido](#partida-fria-e-cache-aquecido). Não se força a limpeza dos caches do sistema operacional.
 - Para o Zen, os endereços são definidos como páginas de início apenas no perfil de teste. A passagem dos cinco endereços como links externos abria várias janelas. Os outros navegadores recebem os endereços como argumentos normais. Nos perfis de teste são suprimidos o primeiro uso e o pedido para tornar o programa padrão quando possível. Chrome e Brave recebem `--disable-background-mode` para encerrar processos em segundo plano com a janela.
 - O processo entra em um [Job Object do Windows](https://learn.microsoft.com/windows/win32/procthread/job-objects) antes de criar subprocessos. Ao final é pedido o fechamento das janelas do ensaio. Se restarem processos, o Windows encerra apenas os membros desse grupo. O indicador `graceful` informa se todos terminaram voluntariamente dentro do prazo.
 - Antes de iniciar, o medidor espera dois segundos consecutivos de CPU total em até 25%, pelo menos 1.500 MiB de RAM disponível e 2.000 MiB de margem de memória comprometida no Windows. Essa margem é o limite restante para novas alocações. Durante a coleta de recursos, uma queda abaixo de 450 MiB de RAM livre ou 600 MiB de margem interrompe a tentativa. Uma rodada com mais de 35% da CPU usada por outros processos durante a amostragem, menos de 1.000 MiB disponíveis ou cenário incompleto não entra nas medianas. O relatório exige cinco amostras válidas para cada combinação, sem duplicatas. As tentativas rejeitadas ficam disponíveis para inspeção.
@@ -107,10 +164,12 @@ python -B bench\check_updates.py dist\Walden
 python -B bench\diagnostics.py dist\Walden\Walden.exe .tools\tarefas.jsonl --cases script --rounds 5
 python -B bench\diagnostics.py dist\Walden\Walden.exe .tools\abas.jsonl --cases active --seconds 60
 python -B bench\diagnostics.py dist\Walden\Walden.exe .tools\video.jsonl --cases video --rounds 3
+python -B bench\diagnostics.py dist\Walden\Walden.exe .tools\retomada.jsonl --cases resume --rounds 5
 ```
 
 - **Integração.** O teste nativo lê as políticas de mitigação efetivas do Windows e a memória do grupo. Ele também detecta mensagens de pânico nos registros dos processos filhos, mesmo se o iniciador terminar com sucesso. No teste de carga, compara uma leitura do painel com a do grupo próximo ao mesmo instante. O resultado não é uma prova de sandbox completa.
 - **Suspender e retomar.** Sem `--stress`, o teste de integração abre cinco endereços locais identificados por número. Aguarda o título esperado nas cinco páginas, suspende as quatro abas em segundo plano e seleciona a primeira. Confere a ordem dos endereços, a continuidade da aba ativa, a recarga da escolhida e a permanência das outras três em espera. Cada linha `suspension` de `check.log` registra a RAM privada e a quantidade de processos do painel três segundos depois de cada mudança. Os nomes `loaded`, `sleeping` e `restored` correspondem a cinco, uma e duas páginas carregadas. As leituras não incluem o iniciador. Repita o comando em cinco pastas novas para calcular a mediana. Use dados fictícios. A suspensão normal descarta o estado de formulários não salvos.
+- **Retomada cronometrada.** [diagnostics.py](diagnostics.py) com `--cases resume` abre cinco páginas locais, suspende as quatro abas de fundo pelo menu nativo de cada uma (clique secundário na aba e a opção “Suspender e recarregar ao voltar”) e seleciona a primeira suspensa, medindo com relógio monotônico o intervalo entre a postagem do clique e o `load` da recarga — o relógio começa no instante do clique, então o número não inclui as esperas que simulam o clique. Cada rodada passa pelas mesmas confirmações do teste de suspensão nativo: título e layout esperados nas cinco páginas, aba ativa contínua (a última aberta, nunca suspensa nem recarregada) e as demais em espera. Cada linha `resume` do JSONL traz o tempo de retomada e as leituras de processos e RAM privada antes das suspensões, depois delas e após a retomada; com `--rounds`, a última linha do arquivo resume a mediana e o p95 do caso — abaixo de dez rodadas, o p95 sai marcado como “amostras insuficientes”, no mesmo critério do relatório. Só funciona com o Walden: a suspensão é disparada pelo menu da interface dele. O caso não muda a regra de descartar o conteúdo da aba suspensa — mede o custo real da retomada, que hoje é uma recarga completa. Não mede a primeira pintura visível, quadros nem qualidade perceptual após o `load`, e exige a mesma tela com escala de 100% do ensaio principal.
 - **Vídeos simultâneos.** Comece com quatro janelas. `--stress N` aceita de 1 a 25, e sem número pede 25. `--hold` mantém todas abertas por 6 a 180 segundos. As janelas alternam dois clipes locais de 12 segundos em repetição. O teste exige entre 1 e 3 segundos de avanço por vídeo nos dois segundos finais, levando em conta a volta ao início do clipe. Também confere o número de janelas e o menor número de redesenhos durante a observação. As janelas ficam ocultas na área de teste. Um redesenho não prova que o monitor apresentou um quadro novo.
 - **Memória durante a carga.** O arquivo `check.json` separa o pico de todo o teste da mediana de RAM durante a reprodução. A amostra `steady` começa após a marca dos três segundos e exclui o segundo final. A CPU usa a variação do tempo do grupo, dividida pela duração e pelo número de processadores lógicos. As séries locais em `memory.jsonl` incluem margens do computador. Evite publicá-las. Abaixo de 1.050 MiB de RAM disponível ou 1.550 MiB de margem de comprometimento, o coletor encerra o grupo de teste sem esperar a saída normal. Não repita uma carga interrompida até ter memória suficiente.
 - **Recursos das janelas de vídeo.** Durante o mesmo intervalo de reprodução, o coletor consulta a GPU a cada meio segundo, filtrando os processos do teste. A seção `gpu` traz o número de amostras, a mediana e o pico por tipo de motor. Se um contador faltar, o campo correspondente fica ausente. Quando há pelo menos dois segundos de leituras e a quantidade de processos é estável, `handle_delta` e `shared_sum_delta_mib` comparam as medianas do primeiro e do último segundo. Esses indicadores ajudam a investigar recursos que continuam se acumulando. Uma região compartilhada pode aparecer em mais de um processo. Nunca some essa métrica à RAM privada.

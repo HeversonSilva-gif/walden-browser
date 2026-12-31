@@ -3,10 +3,12 @@
 python -B scripts/contar_producao.py [--root PASTA] [--json | --resumo]
 
 A meta se aplica ao escopo produto (navegador + atualizador + motor).
-A maioria é estrita e considera todas as linguagens, sem arredondar. Cada linha
-com código vale uma vez, inclusive atributos e delimitadores. Linhas mistas com
-JS/HTML/CSS identificado são atribuídas a web. Os números de linha começam em 1.
-O hash usa UTF-8 sem BOM e fim de linha LF.
+A maioria é estrita e considera todas as linguagens, sem arredondar. A meta de
+60% também usa inteiros: o escopo produto satisfaz 5 * blood >= 3 * total.
+Sessenta por cento exato passa. O percentual arredondado não decide a meta.
+Cada linha com código vale uma vez, inclusive atributos e delimitadores. Linhas
+mistas com JS/HTML/CSS identificado são atribuídas a web. Os números de linha
+começam em 1. O hash usa UTF-8 sem BOM e fim de linha LF.
 
 A varredura inclui os módulos escritos à mão, mesmo os de FFI, e não comprova
 que foram ligados ao executável. Exclui testes, smoke, publicador, manifestos,
@@ -40,6 +42,9 @@ def summary(files):
         "percentuais": {k: round(100 * n / total, 4) if total else None for k, n in counts.items()},
         "maioria_blood": 2 * counts["blood"] > total,
         "saldo_blood": 2 * counts["blood"] - total,
+        "cinco_blood": 5 * counts["blood"],
+        "tres_total": 3 * total,
+        "meta_60": 5 * counts["blood"] >= 3 * total,
     }
 
 
@@ -510,6 +515,13 @@ def main(argv=None):
         print(f"Medição incompleta. {error}", file=sys.stderr)
         return 2
     print(json.dumps(report["escopos"] if args.resumo else report, indent=2, sort_keys=True))
+    produto = report["escopos"]["produto"]
+    print(
+        f"produto 5 * blood >= 3 * total: {str(produto['meta_60']).lower()} "
+        f"(5 * {produto['blood']} = {produto['cinco_blood']}; "
+        f"3 * {produto['total']} = {produto['tres_total']})",
+        file=sys.stderr,
+    )
     return 0
 
 

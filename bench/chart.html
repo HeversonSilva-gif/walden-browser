@@ -97,6 +97,12 @@ function format(x,unit){
   const decimals=unit==='%'?2:unit==='MiB'||(unit==='ms'&&x<100)?1:0;
   return x.toLocaleString('pt-BR',{minimumFractionDigits:decimals,maximumFractionDigits:decimals})+(unit==='%'?'':' ')+unit;
 }
+// Mediana pelo tamanho da série: a posição fixa (índice 2) só valia para
+// cinco amostras, e o erro era sempre para menos com mais rodadas.
+function middle(values){
+  const s=[...values].sort((a,b)=>a-b),n=s.length;
+  return n%2?s[(n-1)/2]:(s[n/2-1]+s[n/2])/2;
+}
 function render(mode){
   panels.replaceChildren();detail.textContent=explain;
   document.getElementById('comparison').hidden=mode!=='startup';
@@ -110,7 +116,6 @@ function render(mode){
     'Primeira tentativa concluída de cada rodada, incluindo as que excederam 25% de uso externo de CPU.':
     (hasStartup&&info[mode])||info.all;
   if(mode==='startup'){
-    const middle=values=>[...values].sort((a,b)=>a-b)[2];
     const changes=Object.entries(data).map(([name,stats])=>{
       const filtered=middle(stats.startup_five.load_ms), initial=middle(stats.initial_five.load_ms);
       return {name,filtered,initial,delta:Math.abs(filtered-initial)};
@@ -129,7 +134,7 @@ function render(mode){
     box.innerHTML='<h2>'+title+'</h2><p>'+sub+'</p>';
     const rows=Object.entries(data).map(([name,d])=>{
       const samples=d[kind][key],sorted=[...samples].sort((a,b)=>a-b);
-      return {name,samples,mid:sorted[2]};
+      return {name,samples,mid:middle(sorted)};
     }).sort((a,b)=>a.mid-b.mid);
     const mx=rows.at(-1).mid||1;
     for(const r of rows){

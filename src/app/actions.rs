@@ -545,6 +545,13 @@ impl Browser {
         }
         self.permissions
             .replace(self.ui.storage.profile.permissions.clone());
+        if code == 191 {
+            // O motor guarda a resposta no documento aberto e não pergunta
+            // de novo: a revogação alcança as páginas da origem quando a
+            // aba recarrega — o painel não recarrega nada por conta própria.
+            self.ui
+                .toast("A revogação vale depois de recarregar as abas da origem.");
+        }
     }
 
     pub(super) fn panel_action(&mut self, events: &ActiveEventLoop, cmd: Command) {

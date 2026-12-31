@@ -457,13 +457,13 @@ impl Browser {
                 ..Default::default()
             };
         } else if plan.url != 0
-            && let Some(url) = location
+            && let Some(url) = location.as_ref()
         {
             if plan.reset_position != 0 {
                 info.title.clear();
                 (info.position, info.seconds, info.video) = (0, None, None);
             }
-            info.url = url.into();
+            info.url = url.as_str().to_owned();
         }
         if plan.title != 0
             && let Some(title) = page.view.page_title()
@@ -480,6 +480,16 @@ impl Browser {
             info.loading = !page.ready;
             if info.loading && info.background.is_some() {
                 info.background = Some(Instant::now());
+            }
+            // A visit is a completed load. The delegate's
+            // notify_url_changed/notify_load_status_changed notices arrived
+            // as document news; this is where the history consults the
+            // model with flags and counts only — never the address itself.
+            if page.ready
+                && let Some(url) = location.as_ref().filter(|url| web_url(url))
+            {
+                let space = self.ui.model.tab(id).map_or(0, |tab| tab.space);
+                self.ui.record_visit(space, &info.title, url);
             }
         }
         if plan.forget_resume != 0 {

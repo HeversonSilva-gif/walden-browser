@@ -3,6 +3,7 @@ use url::Url;
 pub(crate) mod board;
 pub(crate) mod document;
 pub(crate) mod domain;
+pub(crate) mod historico;
 pub(crate) mod journal;
 pub(crate) mod leaving;
 pub(crate) mod library;
@@ -94,6 +95,8 @@ pub enum Panel {
     Resources,
     Search,
     Updates,
+    // 11 and 12 are the next free ids. 12 is the leave panel; 13 is in-page.
+    Historico = 11,
     InPage = 13,
 }
 

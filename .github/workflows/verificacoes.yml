@@ -8,6 +8,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# O workflow só lê o repositório: nenhuma permissão de escrita é necessária.
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -60,4 +64,5 @@ jobs:
         shell: pwsh
         run: |
           cargo fmt --package walden --check
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           cargo fmt --manifest-path updater\Cargo.toml --check

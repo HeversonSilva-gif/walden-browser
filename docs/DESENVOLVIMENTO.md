@@ -55,7 +55,7 @@ O executor guarda `.tools` no cache do Actions, com a chave derivada das versõe
 | `bench/check_native.py` | Precisa do `walden.exe` compilado e de uma área de trabalho privada com GPU — fora do alcance do executor. |
 | `git diff --cached --check` | Sem análogo no Actions (não há área de staging); a varredura de conteúdo é coberta por `revisar.py --indice`. |
 
-Existe uma opção manual pesada: disparar o workflow por `workflow_dispatch` para rodar `compilar.ps1 -Release -Testes` no executor, com timeout de 6 h. O risco declarado é o disco: o build do Servo pode não caber nos 14 GB do executor mesmo com limpeza prévia. Não há job assim no workflow atual; avaliar só se houver demanda.
+Não há job de compilação no workflow atual. A opção manual, documentada para eventual demanda, é um job `workflow_dispatch` pesado rodando `compilar.ps1 -Release -Testes` com timeout de 6 h — o risco declarado é o disco: o build do Servo pode não caber nos 14 GB do executor mesmo com limpeza prévia.
 
 ### O que a CI não substitui
 

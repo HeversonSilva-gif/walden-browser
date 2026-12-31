@@ -829,6 +829,22 @@ mod tests {
         assert_eq!(model.tabs.len(), 1);
     }
 
+    // A marca da aba privada precede a criação: o host prevê o id que o
+    // núcleo vai emitir (o próximo da sequência, last_id + 1) e o marca
+    // antes do NEW, então qualquer efeito colateral da criação já a vê
+    // como privada. Este teste prende a invariante da previsão — se o
+    // núcleo mudar a atribuição de ids, a marca antecipada quebra aqui.
+    #[test]
+    fn a_tab_marked_before_creation_is_private_from_the_first_effect() {
+        let mut model = Model::new(false);
+        let marked = model.session.last_id + 1;
+        model.privado.mark(marked);
+        assert!(model.privado.is(marked));
+        assert!(model.apply(Action(op::NEW, 0)));
+        assert_eq!(model.active(), marked);
+        assert!(model.privado.is(model.active()));
+    }
+
     #[test]
     fn closing_and_restoring_neighbours_in_every_order_preserves_the_rail() {
         let orders = [

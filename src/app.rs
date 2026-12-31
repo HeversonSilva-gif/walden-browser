@@ -270,13 +270,20 @@ impl Browser {
             return;
         }
         let previous = self.ui.model.active();
+        // A marca precede o NEW: o id da aba nova é o próximo da sequência
+        // do núcleo (ids consecutivos a partir de last_id), então qualquer
+        // efeito colateral da criação já a encontra como privada. Se a
+        // criação falha, a marca sai junto — o id previsto não fica preso
+        // esperando uma aba que não nasceu.
+        let id = self.ui.model.session.last_id.wrapping_add(1);
+        self.ui.model.privado.mark(id);
         self.act(events, Action(op::NEW, 0));
         if self.ui.model.active() == previous {
+            self.ui.model.privado.discard(id);
             self.ui.toast("Não foi possível criar uma nova aba privada.");
             self.pending.redraw = true;
             return;
         }
-        self.ui.model.privado.mark(self.ui.model.active());
     }
 
     // O descarte é por troca, não partição: até a primeira troca, os

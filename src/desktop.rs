@@ -121,6 +121,42 @@ impl Area {
     }
 }
 
+/// Diálogo nativo "Salvar como" para a exportação da página como imagem
+/// (PNG). Superfície nova do host — o precedente `snapshot` grava PNG sem
+/// diálogo, com caminho fixo. Cancelar (ou erro do diálogo) devolve nenhum
+/// caminho, e nada é gravado.
+pub fn save_image(window: &Window, suggested: &str) -> Option<std::path::PathBuf> {
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetSaveFileNameW, OFN_HIDEREADONLY, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
+        OPENFILENAMEW,
+    };
+    // Filtro terminado em vazio duplo e extensão padrão vivem além da chamada.
+    let filter: Vec<u16> = "Imagem PNG\0*.png\0\0".encode_utf16().collect();
+    let ext: Vec<u16> = "png\0".encode_utf16().collect();
+    let mut file = [0u16; 260];
+    for (i, c) in suggested.encode_utf16().take(file.len() - 1).enumerate() {
+        file[i] = c;
+    }
+    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = hwnd(window);
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.lpstrFile = file.as_mut_ptr();
+    ofn.nMaxFile = file.len() as u32;
+    ofn.lpstrDefExt = ext.as_ptr();
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+    // SAFETY: the dialog is modal; every buffer outlives the call and no
+    // page-supplied text reaches it — the suggested name comes from the
+    // sanitized page title.
+    if unsafe { GetSaveFileNameW(&mut ofn) } == 0 {
+        return None;
+    }
+    let end = file.iter().position(|c| *c == 0).unwrap_or(0);
+    Some(std::path::PathBuf::from(String::from_utf16_lossy(
+        &file[..end],
+    )))
+}
+
 pub fn menu(window: &Window, at: PhysicalPosition<f64>, items: &[(u32, String)]) -> Option<u32> {
     if items.is_empty() {
         return None;

@@ -47,6 +47,22 @@ priv fn reserve_candidates(mut rows: [Candidate], players: [PendingPlayer], revi
     }
 }
 
+// Page report, starting at 16 so a missing or classic answer cannot look clean.
+// Low bits: 0 unchanged form, 1 changed form, any other form state is unknown.
+// Bit 2 is playback. Bit 3 is embedded content the page could not open.
+priv const PAGE_REPORT: u32 = 16
+
+priv fn page_risk(report: u32) -> u32 {
+    if report < PAGE_REPORT || report > PAGE_REPORT + 15 { return UNVERIFIED }
+    let packed = report - PAGE_REPORT
+    let form = packed % 4
+    let media = (packed / 4) % 2
+    let frames = packed / 8
+    // A form the page could not compare is unsaved work, not a clean tab.
+    let edits = if form == 0 { 0 } else { 1 }
+    edits + 2 * media + 4 * frames
+}
+
 // Native callers report a single inspection result. They cannot choose
 // whether a result is a close confirmation, a single or a bulk suspension.
 priv fn classify_reply(mut ask: InspectEvent, pending: Leave, batch: Sweep, players: [PendingPlayer]) -> bool {
@@ -70,6 +86,11 @@ pub fn inspect(mut state: Session, tabs: [Tab], players: [PendingPlayer], mut re
     if ask.kind == SCAN_REPORT || ask.kind == LEAVE_REPLY { return InspectStep {} }
     if ask.kind == SLEEP_REPORT && !classify_reply(mut ask, pending, batch, players) {
         return InspectStep {}
+    }
+    // The host forwards the page report. Only this step turns that report
+    // into the risk used by leaving, suspension and the bulk review.
+    if ask.kind == SLEEP_REPORT || ask.kind == SCAN_REPORT || ask.kind == LEAVE_REPLY {
+        ask.risk = page_risk(ask.risk)
     }
     if ask.kind >= LEAVE_CANCEL && ask.kind <= LEAVE_TICK {
         let step = leave(mut state, mut pending, original, current, ask)

@@ -32,7 +32,7 @@ priv fn leave_board(mut doc: Document, pending: Leave) {
             else { paragraph(mut doc, "Há $n rascunhos de notas não salvos. Se continuar, eles serão perdidos.") }
         }
         if pending.edits != 0 {
-            paragraph(mut doc, "Há campos de edição. Confira se salvou seu trabalho antes de continuar.")
+            paragraph(mut doc, "Há um formulário alterado. Confira se salvou seu trabalho antes de continuar.")
         }
         if pending.media != 0 {
             paragraph(mut doc, "Uma reprodução ou chamada pode ser interrompida.")

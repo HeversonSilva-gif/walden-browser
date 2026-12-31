@@ -4,7 +4,7 @@ namespace walden
 // get a toggle, and the final action explicitly says how many tabs it affects.
 priv fn sweep_title(risk: u32) -> str {
     match risk {
-        1 | 3 | 5 | 7 => "Em edição",
+        1 | 3 | 5 | 7 => "Formulário alterado",
         2 | 6 => "Em reprodução",
         4 => "Incorporada",
         _ => "Sem confirmação",

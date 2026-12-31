@@ -28,7 +28,7 @@ O limite é de **25 janelas PiP** entre todos os espaços. O desempenho depende 
 | Deixar mais espaço para a página | <kbd>Ctrl</kbd> + <kbd>B</kbd> alterna entre ícones e títulos. Você também pode arrastar a borda da barra lateral. |
 | Separar pesquisas | Organize abas, notas e favoritos em Pessoal, Trabalho e Estudos. |
 | Parar e continuar mais tarde | Salve uma sessão. Você pode restaurar tudo ou revisar as páginas e usar **Restaurar seleção**. A aba ativa abre primeiro. As demais ficam em espera até o primeiro acesso. |
-| Reduzir o trabalho em segundo plano | Abra **⋯ → Recursos e abas** e suspenda uma página inativa. A aba será recarregada ao voltar. Salve formulários antes de suspender. |
+| Reduzir o trabalho em segundo plano | Abra **⋯ → Recursos e abas** e suspenda uma página inativa. A aba será recarregada ao voltar. Se um formulário foi alterado, o Walden pede confirmação antes de suspender, fechar ou sair da página. |
 | Buscar uma referência | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>K</kbd> procura nas abas, notas e favoritos do espaço atual. |
 | Localizar texto na página | <kbd>Ctrl</kbd> + <kbd>F</kbd> abre a busca local. Com o painel aberto, use <kbd>F3</kbd> para avançar e <kbd>Shift</kbd> + <kbd>F3</kbd> para voltar. |
 | Apresentar a tela | O modo apresentação oculta títulos, endereços já abertos e painéis pessoais. A página, os vídeos e o que você digitar continuam visíveis. |

@@ -468,7 +468,7 @@ impl Page {
                     (*t >= 0. && (0.0..=u32::MAX as f64).contains(index) && index.fract() == 0.)
                         .then_some(*index as u32);
                 if let (Capture::Inspect(_, risk), [JSValue::Number(flags)]) = (&mut kind, extra)
-                    && (0.0..=7.0).contains(flags)
+                    && (16.0..=31.0).contains(flags)
                     && flags.fract() == 0.0
                 {
                     *risk = *flags as u32;

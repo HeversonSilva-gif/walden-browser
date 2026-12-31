@@ -764,7 +764,7 @@ impl Browser {
             Command::Act(Action(op::CLOSE, tab)) => self.before_leaving(events, 92, tab, None),
             Command::Act(action) => self.act(events, action),
             Command::Go(text) | Command::Open(text) => {
-                let url = match model::destination(&text) {
+                let url = match model::destination(&text, self.ui.storage.profile.search_engine) {
                     Ok(url) => url,
                     Err(reason) => {
                         self.ui.toast(reason);

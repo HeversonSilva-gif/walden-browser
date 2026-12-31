@@ -1,6 +1,7 @@
 //! Sole FFI boundary. Commands, selection, workspace state and PiP budget live in Blood.
 use url::Url;
 pub(crate) mod board;
+pub(crate) mod busca;
 pub(crate) mod cookies;
 pub(crate) mod document;
 pub(crate) mod domain;
@@ -198,6 +199,9 @@ pub mod op {
     pub const REMOVE_SESSION: u32 = 107;
     pub const AUTOMATIC: u32 = 108;
     pub const REMOVE_FAVORITE: u32 = 220;
+    // 230..239 is the search engine's range. 230 carries the configured
+    // engine id from the Options choices; the decision is walden_busca_v1.
+    pub const BUSCA: u32 = 230;
 }
 
 impl Action {
@@ -618,7 +622,7 @@ pub fn web_url(url: &Url) -> bool {
         && url.password().is_none()
 }
 
-pub fn destination(input: &str) -> Result<Url, String> {
+pub fn destination(input: &str, engine: u32) -> Result<Url, String> {
     let value = input.trim();
     // The 8192-byte input limit is declared by the output buffer below.
     if !gate(
@@ -648,7 +652,10 @@ pub fn destination(input: &str) -> Result<Url, String> {
         .ok_or("Não foi possível validar o endereço.")?;
     let parsed = match plan.kind {
         1 | 2 | 4 => Url::parse(target),
-        3 => Url::parse_with_params("https://html.duckduckgo.com/html/", &[("q", value)]),
+        3 => Url::parse_with_params(
+            busca::template(busca::decide(engine).engine),
+            &[("q", value)],
+        ),
         _ => return Err(reason.into()),
     };
     parsed.ok().filter(web_url).ok_or_else(|| reason.to_owned())
@@ -660,16 +667,16 @@ mod tests {
     #[test]
     fn address_input_is_classified_by_blood_then_parsed() {
         assert_eq!(
-            destination("example.org/Café").unwrap().as_str(),
+            destination("example.org/Café", 0).unwrap().as_str(),
             "https://example.org/Caf%C3%A9"
         );
         assert_eq!(
-            destination("HTTP://LOCALHOST:9000/").unwrap().scheme(),
+            destination("HTTP://LOCALHOST:9000/", 0).unwrap().scheme(),
             "http"
         );
-        assert_eq!(destination("localhost:7934").unwrap().port(), Some(7934));
+        assert_eq!(destination("localhost:7934", 0).unwrap().port(), Some(7934));
         assert_eq!(
-            destination("nuvens & montanhas")
+            destination("nuvens & montanhas", 0)
                 .unwrap()
                 .query_pairs()
                 .next()
@@ -685,7 +692,43 @@ mod tests {
             "data:text/html,hi",
             "https://name:password@example.org",
         ] {
-            assert!(destination(s).is_err(), "{s}");
+            assert!(destination(s, 0).is_err(), "{s}");
+        }
+    }
+
+    #[test]
+    fn the_configured_engine_changes_only_search_destinations() {
+        // Migração: o id 0 é o padrão dos perfis escritos antes do campo.
+        // O mecanismo escolhido muda o destino da busca (kind 3) e não
+        // afeta endereços (kinds 1/2/4); um id desconhecido mantém o
+        // padrão com omissão audível (falha fechada de walden_busca_v1).
+        assert_eq!(
+            destination("nuvens & montanhas", 0).unwrap().host_str(),
+            Some("html.duckduckgo.com")
+        );
+        assert_eq!(
+            destination("nuvens & montanhas", 1).unwrap().host_str(),
+            Some("html.duckduckgo.com")
+        );
+        assert_eq!(
+            destination("nuvens & montanhas", 2).unwrap().host_str(),
+            Some("lite.duckduckgo.com")
+        );
+        assert_eq!(
+            destination("nuvens & montanhas", 9).unwrap().host_str(),
+            Some("html.duckduckgo.com")
+        );
+        for engine in [0, 1, 2, 9] {
+            assert_eq!(
+                destination("example.org/Café", engine).unwrap().as_str(),
+                "https://example.org/Caf%C3%A9",
+                "{engine}"
+            );
+            assert_eq!(
+                destination("localhost:7934", engine).unwrap().port(),
+                Some(7934),
+                "{engine}"
+            );
         }
     }
 
@@ -711,21 +754,31 @@ mod tests {
                 "https://host/a%C3%A7%C3%A3o%20com%20espa%C3%A7o",
             ),
         ] {
-            assert_eq!(destination(entry).unwrap().as_str(), expected, "{entry}");
+            assert_eq!(destination(entry, 0).unwrap().as_str(), expected, "{entry}");
         }
     }
 
     #[test]
     fn address_search_keeps_a_single_query_parameter() {
         let text = "pão + café & ação=1? #fim 25%";
-        let url = destination(text).unwrap();
-        assert_eq!(url.host_str(), Some("html.duckduckgo.com"));
-        assert_eq!(url.fragment(), None);
-        let mut pairs = url.query_pairs();
-        let (key, value) = pairs.next().unwrap();
-        assert_eq!(key, "q");
-        assert_eq!(value, text);
-        assert!(pairs.next().is_none());
+        for engine in [0, 1, 2, 9] {
+            let url = destination(text, engine).unwrap();
+            assert_eq!(
+                url.host_str(),
+                Some(if engine == 2 {
+                    "lite.duckduckgo.com"
+                } else {
+                    "html.duckduckgo.com"
+                }),
+                "{engine}"
+            );
+            assert_eq!(url.fragment(), None);
+            let mut pairs = url.query_pairs();
+            let (key, value) = pairs.next().unwrap();
+            assert_eq!(key, "q");
+            assert_eq!(value, text);
+            assert!(pairs.next().is_none(), "{engine}");
+        }
     }
 
     #[test]
@@ -740,10 +793,10 @@ mod tests {
             ("[1:2:3]", "IPv6"),
             ("https://invalido%00.test", "site"),
         ] {
-            let reason = destination(entry).unwrap_err();
+            let reason = destination(entry, 0).unwrap_err();
             assert!(reason.contains(hint) && !reason.contains(entry), "{entry}");
         }
-        assert!(destination(&"á".repeat(4097)).unwrap_err().contains("8192"));
+        assert!(destination(&"á".repeat(4097), 0).unwrap_err().contains("8192"));
     }
 
     #[test]

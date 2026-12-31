@@ -76,6 +76,11 @@ pub struct Profile {
     pub agent_model: String,
     pub manual_updates: bool,
     pub last_update_check: u64,
+    // Id do mecanismo de busca decidido por walden_busca_v1: 0 é o padrão
+    // atual (DuckDuckGo HTML), 1 mantém o HTML e 2 escolhe o Lite. O
+    // #[serde(default)] do contêiner cobre perfis escritos antes do campo.
+    #[serde(default)]
+    pub search_engine: u32,
 }
 
 pub struct Storage {
@@ -307,6 +312,18 @@ mod tests {
             feature: 1,
             state: 1
         }));
+    }
+
+    #[test]
+    fn profiles_without_a_search_engine_open_with_the_default() {
+        // Perfil escrito antes do campo: abre com o mecanismo padrão
+        // (0 = DuckDuckGo HTML) e mantém as preferências existentes; um
+        // perfil que já escolheu relê a escolha sem migração manual.
+        let old: Profile =
+            serde_json::from_str(r#"{"expanded":true,"agent_model":"local"}"#).unwrap();
+        assert_eq!(old.search_engine, 0);
+        let with: Profile = serde_json::from_str(r#"{"search_engine":2}"#).unwrap();
+        assert_eq!(with.search_engine, 2);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     model::library::{self, Facts},
+    model::pagina_imagem,
     store::{Edit, MAX_PERMISSIONS, PermissionRule, Profile},
 };
 
@@ -824,6 +825,10 @@ impl Browser {
             desktop::menu(&page.window, at, &items)
         };
         let Some(chosen) = chosen else { return };
+        if chosen == op::SAVE_PAGE_IMAGE {
+            self.save_page_image(id);
+            return;
+        }
         let hit = index.map(|_| hit);
         let ticket = model::document::token();
         let pedido_ns = self.ui.model.clock();
@@ -889,6 +894,34 @@ impl Browser {
         {
             self.shell.gui.copy_text(link.url)
         }
+    }
+
+    // A captura é permitida pela regra (core/pagina_imagem.blood) antes do
+    // diálogo: aba privada nega — nada toca o disco — e estado fora do
+    // contrato nega em falha fechada. O PNG vai para a pasta escolhida no
+    // diálogo, fora do perfil.
+    pub(super) fn save_page_image(&mut self, id: Id) {
+        let private = self.ui.model.privado.is(id);
+        let live = self.views.contains_key(&id);
+        let decision = pagina_imagem::decide(private, live);
+        if decision.allow == 0 {
+            if decision.reason == pagina_imagem::MOTIVO_PRIVADA {
+                self.ui.toast("O modo privado não salva páginas como imagem.");
+            }
+            return;
+        }
+        let Some(page) = self.views.get(&id) else {
+            return;
+        };
+        let suggested = pagina_imagem::file_name(page.view.page_title().as_deref());
+        let Some(path) = desktop::save_image(&page.window, &suggested) else {
+            return; // Cancelamento: nada acontece.
+        };
+        // Fonte: docs.rs/crate/servo/0.9.0/source/webview.rs — take_screenshot
+        // espera a prontidão do documento (load, imagens, fontes) e devolve um
+        // RgbaImage; sem rect, a captura é do viewport.
+        page.view
+            .take_screenshot(None, move |result| pagina_imagem::Export(path).save(result));
     }
 }
 

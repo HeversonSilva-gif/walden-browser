@@ -3,6 +3,7 @@ use url::Url;
 pub(crate) mod board;
 pub(crate) mod busca;
 pub(crate) mod cookies;
+pub(crate) mod destino_local;
 pub(crate) mod document;
 pub(crate) mod download;
 pub(crate) mod domain;

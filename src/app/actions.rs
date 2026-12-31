@@ -520,11 +520,19 @@ impl Browser {
             return;
         };
         let edit = match code {
-            190 => Edit::Replace {
-                index,
-                record: PermissionRule {
-                    state: if rule.state == 1 { 2 } else { 1 },
-                    ..rule
+            190 => match rule.state {
+                // Estado fora do contrato (ex.: registro corrompido com
+                // state=7) não pode virar permitido com um toque: trata
+                // como revogação — a origem volta à negação padrão.
+                1 | 2 => Edit::Replace {
+                    index,
+                    record: PermissionRule {
+                        state: if rule.state == 1 { 2 } else { 1 },
+                        ..rule
+                    },
+                },
+                _ => Edit::Remove {
+                    indices: vec![index],
                 },
             },
             191 => Edit::Remove {

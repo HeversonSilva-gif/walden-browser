@@ -45,6 +45,14 @@ pub struct PermissionRule {
 // criam registros sozinhos, e o perfil tem teto próprio de 16 MiB.
 pub(crate) const MAX_PERMISSIONS: usize = 500;
 
+// O contrato de walden_permissao_v1 vale também no disco: feature 1..=4,
+// state 1..=2 (1 permitido, 2 negado) e origem não vazia. Registro fora
+// do contrato é descartado na leitura do perfil — o painel nunca pode
+// transformar um registro corrompido em permissão com um toque.
+pub(crate) fn valid_permission_rule(rule: &PermissionRule) -> bool {
+    (1..=4).contains(&rule.feature) && (1..=2).contains(&rule.state) && !rule.origin.is_empty()
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct Research {
     pub label: String,
@@ -197,7 +205,20 @@ fn write_protected(path: &std::path::Path, value: &impl Serialize) -> io::Result
 }
 
 fn read_profile(path: &std::path::Path) -> io::Result<Profile> {
-    Ok(read_protected(path)?.unwrap_or_default())
+    let mut profile: Profile = read_protected(path)?.unwrap_or_default();
+    // Descarte audível dos registros fora do contrato — a leitura continua
+    // válida; só a decisão inválida some, como nos demais arquivos.
+    let before = profile.permissions.len();
+    profile
+        .permissions
+        .retain(|rule| valid_permission_rule(rule));
+    if profile.permissions.len() != before {
+        eprintln!(
+            "walden: {} decisão(ões) de permissão fora do contrato descartada(s) do perfil",
+            before - profile.permissions.len()
+        );
+    }
+    Ok(profile)
 }
 
 fn read_protected<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> io::Result<Option<T>> {
@@ -257,6 +278,35 @@ mod tests {
         assert_eq!(page.title, "🦉");
         assert!(profile.notes[0].page.is_none());
         assert_eq!(profile.exceptions, ["local.invalid"]);
+    }
+
+    #[test]
+    fn out_of_contract_permission_rules_are_dropped_from_the_profile() {
+        let origin = "https://exemplo.invalid";
+        assert!(valid_permission_rule(&PermissionRule {
+            origin: origin.into(),
+            feature: 1,
+            state: 2
+        }));
+        assert!(valid_permission_rule(&PermissionRule {
+            origin: origin.into(),
+            feature: 4,
+            state: 1
+        }));
+        // Feature fora de 1..=4, state fora de 1..=2 e origem vazia: fora
+        // do contrato, descartados na leitura do perfil.
+        for (feature, state) in [(0, 1), (5, 1), (255, 1), (1, 0), (1, 3), (2, 7)] {
+            assert!(!valid_permission_rule(&PermissionRule {
+                origin: origin.into(),
+                feature,
+                state
+            }));
+        }
+        assert!(!valid_permission_rule(&PermissionRule {
+            origin: String::new(),
+            feature: 1,
+            state: 1
+        }));
     }
 
     #[test]

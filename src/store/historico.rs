@@ -101,6 +101,18 @@ impl Storage {
     }
 }
 
+// Uma linha por página na lista visível: dos registros que dividem o
+// mesmo espaço e endereço, sobra só o mais recente — a lista é "newest
+// first" e o retain preserva a primeira ocorrência. O mesmo endereço em
+// outro espaço é outra linha, porque a lista visível filtra por espaço.
+// Devolve quantos registros antigos saíram.
+pub(crate) fn dedupe(entries: &mut Vec<Entry>) -> usize {
+    let before = entries.len();
+    let mut seen = std::collections::HashSet::new();
+    entries.retain(|e| seen.insert((e.space, e.url.as_str())));
+    before - entries.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,6 +218,39 @@ mod tests {
             assert!(broken.validate().is_err());
             assert!(store.write_historico(&broken).is_err());
         }
+    }
+
+    #[test]
+    fn a_revisit_leaves_a_single_row_for_the_page() {
+        // Visita recorrente a uma URL elegível (sem consulta nem
+        // fragmento): o registro antigo sai e o mais recente fica.
+        let mut entries = vec![
+            entry("Exemplo", "https://exemplo.invalid/", 1, 300),
+            entry("Outro", "https://outro.invalid/", 1, 200),
+            entry("Exemplo", "https://exemplo.invalid/", 1, 100),
+        ];
+        let retired = dedupe(&mut entries);
+        assert_eq!(retired, 1);
+        assert_eq!(
+            entries
+                .iter()
+                .map(|e| (e.url.as_str(), e.at))
+                .collect::<Vec<_>>(),
+            [
+                ("https://exemplo.invalid/", 300),
+                ("https://outro.invalid/", 200)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_same_address_in_another_space_is_not_a_duplicate() {
+        let mut entries = vec![
+            entry("Exemplo", "https://exemplo.invalid/", 1, 300),
+            entry("Exemplo", "https://exemplo.invalid/", 2, 200),
+        ];
+        assert_eq!(dedupe(&mut entries), 0);
+        assert_eq!(entries.len(), 2);
     }
 
     #[test]

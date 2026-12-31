@@ -258,6 +258,13 @@ impl Interface {
             step.effect == crate::model::historico::HIST_RECORD
                 || step.effect == crate::model::historico::HIST_PURGE
         );
+        // A revisita não empilha linhas: os registros mais antigos da
+        // mesma página saem, e a visita nova é a única que fica na lista
+        // visível. O retire corre só depois que o núcleo aceita a visita —
+        // uma recusa não muda nada; a decisão de expurgo já correu sobre a
+        // contagem que o núcleo viu, e os retirados só abrem espaço para o
+        // registro novo.
+        let retired = crate::store::historico::dedupe(&mut self.historico.entries);
         self.historico.entries.insert(
             0,
             crate::store::historico::Entry {
@@ -276,7 +283,10 @@ impl Interface {
                 .entries
                 .truncate(total - step.dropped as usize);
         }
-        debug_assert_eq!(self.historico.entries.len() as u32, step.kept);
+        debug_assert_eq!(
+            self.historico.entries.len() as u32 + retired as u32,
+            step.kept
+        );
         self.save_historico();
     }
 

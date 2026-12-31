@@ -202,6 +202,7 @@ impl Interface {
             pending: self.model.leaving,
             journal: self.model.journal,
             find: self.model.find.state,
+            history_days: self.historico.days,
             ..Default::default()
         };
         if self.model.show(Panel::Notes) {
@@ -357,6 +358,7 @@ impl Interface {
                         &self.storage.profile,
                         &self.search,
                         tabs,
+                        &self.historico.entries,
                     ) {
                         self.document(ui, &items, host);
                     }
@@ -828,6 +830,14 @@ impl Interface {
             (18, 0 | 1) => &self.note(item.action)?.text,
             (18, 4) => &profile.favorites.get(i).filter(|p| p.space == space)?.title,
             (18, 5) => &saved()?.label,
+            (18, 12) => {
+                let visit = self.historico.entries.get(i).filter(|e| e.space == space)?;
+                return Some(if visit.title.is_empty() {
+                    Cow::Borrowed(visit.url.as_str())
+                } else {
+                    Cow::Borrowed(visit.title.as_str())
+                });
+            }
             _ => return None,
         };
         Some(text.into())
@@ -859,10 +869,24 @@ impl Interface {
                 .filter(|p| p.space == state.space)
                 .cloned()
                 .map(Command::Follow),
+            104 => self
+                .historico
+                .entries
+                .get(index)
+                .filter(|e| e.space == state.space)
+                .map(|e| Command::Follow(crate::store::Link {
+                    title: e.title.clone(),
+                    url: e.url.clone(),
+                    space: e.space,
+                    scroll: 0,
+                    seconds: None,
+                    video: None,
+                })),
             103 => Some(Command::Restore(index, None)),
             op::RECOVER | op::FORGET => Some(Command::Act(Action(route.code, id))),
             106 | 107 if slot == 2 => Some(Command::Control(route.code, id)),
             108 | 130..=132 | 140..=143 | 160..=166 => Some(Command::Control(route.code, id)),
+            180..=182 => Some(Command::Control(route.code, id)),
             109 | 110 => self
                 .model
                 .review(id)

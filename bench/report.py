@@ -107,9 +107,11 @@ def validate(rows, *, startup=False, legacy_visibility=False):
         accepted[key]=r
     if not rows:
         raise ValueError("Nenhuma observação para validar.")
-    # Os cenários exigidos vêm das observações aceitas: assim a bateria padrão
-    # continua válida sem 20/50 abas, e uma série de muitas abas vale sozinha.
-    kinds = ("single","five") if startup else tuple(dict.fromkeys(k for _,k,_ in accepted))
+    # Os cenários exigidos vêm das observações informadas, aceitas ou não: um
+    # cenário inteiro recusado não pode sumir do relatório sem aviso. Assim a
+    # bateria padrão continua válida sem 20/50 abas, e uma série de muitas
+    # abas vale sozinha.
+    kinds = ("single","five") if startup else tuple(dict.fromkeys(r["scenario"] for r in rows))
     # O mínimo de rodadas é o do protocolo (ROUNDS), não o que os dados trazem;
     # rodadas extras (decisão de quem executa) formam o retângulo completo de 1
     # até a maior rodada presente.

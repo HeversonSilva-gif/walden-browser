@@ -28,6 +28,12 @@ Em aba privada, o texto selecionado na página não é enviado ao agente local: 
 
 A aba nasce marcada como privada **antes** de qualquer efeito da criação: o histórico, a cópia de recuperação e os demais canais consultam a marca já no instante em que a aba aparece, não depois. E a restauração de uma sessão salva não corre com aba privada ativa — a decisão é da regra Blood `walden_privado_v1` (`core/privado.blood`, tipo `KIND_RESTORE`), com o aviso **“O modo privado não restaura sessões.”** Em aba comum nada muda. A decisão de revisar e mesclar continua do mantenedor.
 
+### Histórico sem linhas repetidas e teto de permissões avisado
+
+Visitar de novo uma página não empilha linhas no painel **⋯ → Histórico**: dos registros que dividem o mesmo espaço e endereço, fica só o mais recente — a visita nova toma o lugar da antiga. O mesmo endereço em espaços diferentes continua com uma linha em cada, porque a lista é por espaço. Nada muda no formato de `historico-v1.dat` nem na política de retenção, que segue decisão da regra Blood `walden_historico_v1` (`core/historico.blood`).
+
+Quando o painel de permissões atinge o teto de 500 decisões registradas — a proteção do perfil contra origens que pedem permissão em excesso —, as negações novas deixam de ser registradas e o aviso aparece **uma única vez**, não a cada descarte. Revogar uma decisão no painel **⋯ → Opções → Permissões** libera espaço e o registro volta; se o teto for atingido de novo depois disso, o aviso reaparece. Nenhum formato de arquivo muda — `perfil-v1.dat` continua lendo o que as versões em uso gravaram. A decisão de revisar e mesclar continua do mantenedor.
+
 ### Histórico com retenção
 
 O painel **⋯ → Histórico** passa a registrar os endereços visitados por espaço, sem consultas nem fragmentos, em `historico-v1.dat` — a mesma pasta, a mesma proteção DPAPI e o mesmo bloqueio de instância do perfil. A política de retenção (90 dias e 5.000 registros por padrão, com opt-out no painel) é regra em Blood; a interface só aplica. A decisão de revisar e mesclar continua do mantenedor.

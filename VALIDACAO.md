@@ -252,6 +252,7 @@ Navegações da própria aba que parecem download são recusadas com o aviso **�
 4. Clique num link de download real na internet (por exemplo, o instalador de outra ferramenta): registre o que o motor faz após a recusa e se o aviso aparece uma única vez.
 5. Use sites reais que servem páginas por URLs com extensão (relatórios `.zip`-like, rotas de aplicação) e registre os falsos positivos da heurística: se forem intoleráveis, o recurso se reduz ao aviso sem heurística — ou à limitação declarada —, decisão registrada do mantenedor.
 6. Repita com a barra compacta e expandida, janela estreita e escala de tela alterada; confira teclado, foco visível, contraste e acentos no aviso.
-7. Registre o resultado nesta seção, com data e versão do binário.
+7. Com um endereço de download muito longo, o aviso continua legível; com o **modo apresentação** ativo, repita o clique no link `.zip` e registre o observado — nem a regra de download nem a recusa do host consultam `presentation`.
+8. Registre o resultado nesta seção, com data e versão do binário.
 
 Até essa execução, o resultado do consentimento de navegação suspeita segue **não confirmado**.

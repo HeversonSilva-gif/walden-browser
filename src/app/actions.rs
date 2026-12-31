@@ -556,13 +556,16 @@ impl Browser {
             let proxy = self.waker.0.clone();
             let cancel = Arc::new(AtomicBool::new(false));
             self.ui.local_job = Some(cancel.clone());
+            // A resposta leva a hora do pedido (o evento que a abriu), não
+            // a da chegada: a janela do gate mede a demora real.
+            let pedido_ns = event.now_ns;
             let started = std::thread::Builder::new()
                 .name("walden-local".into())
                 .spawn(move || {
                     let answer = agent::ask(&model, &query, &excerpt, &cancel);
                     if !cancel.load(Ordering::Acquire) {
                         drop(cancel);
-                        let _ = proxy.send_event(Wake::Answer(id, ticket, answer));
+                        let _ = proxy.send_event(Wake::Answer(id, ticket, pedido_ns, answer));
                     }
                 });
             if started.is_err() {

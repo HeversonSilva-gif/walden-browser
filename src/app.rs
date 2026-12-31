@@ -486,7 +486,7 @@ impl Browser {
             // as document news; this is where the history consults the
             // model with flags and counts only — never the address itself.
             if page.ready
-                && let Some(url) = location.as_ref().filter(|url| web_url(url))
+                && let Some(url) = location.as_ref().filter(|url| model::web_url(url))
             {
                 let space = self.ui.model.tab(id).map_or(0, |tab| tab.space);
                 self.ui.record_visit(space, &info.title, url);

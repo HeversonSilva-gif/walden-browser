@@ -1,0 +1,53 @@
+namespace walden
+
+// Motivos espelham os priv consts de privado.blood: 1 tipo de operação fora
+// do contrato, 2 marca de privacidade fora do contrato, 3 persistência ou
+// exposição recusada em aba privada. Tipos de operação: 1 cópia de
+// recuperação, 2 recuperação, 3 histórico, 4 sessão salva, 5 vídeo
+// flutuante, 6 seletor de arquivos (downloads), 7 descarte ao fechar,
+// 8 abrir, 9 trecho da página para o agente local.
+
+test "a private tab persists nothing" {
+    for kind in 1..7 {
+        let decision = privado_decide(kind, 1)
+        assert decision.allow == 0 && decision.reason == REASON_REFUSED
+    }
+}
+
+test "closing a private tab discards everything and opening one is the only grant" {
+    assert privado_decide(7, 1).allow == 1 && privado_decide(7, 1).reason == 0
+    assert privado_decide(8, 1).allow == 1 && privado_decide(8, 1).reason == 0
+}
+
+test "checkpoint and recovery attempts of a private tab are refused" {
+    let checkpoint = privado_decide(1, 1)
+    assert checkpoint.allow == 0 && checkpoint.reason == REASON_REFUSED
+    let restore = privado_decide(2, 1)
+    assert restore.allow == 0 && restore.reason == REASON_REFUSED
+}
+
+test "a public tab keeps every existing behavior" {
+    for kind in 1..10 {
+        let decision = privado_decide(kind, 0)
+        assert decision.allow == 1 && decision.reason == 0
+    }
+}
+
+test "the page excerpt never leaves a private tab for the agent" {
+    let agent = privado_decide(9, 1)
+    assert agent.allow == 0 && agent.reason == REASON_REFUSED
+    let agent_public = privado_decide(9, 0)
+    assert agent_public.allow == 1 && agent_public.reason == 0
+}
+
+test "an unknown kind or privacy flag fails closed" {
+    assert privado_decide(0, 1).reason == REASON_KIND
+    assert privado_decide(10, 1).reason == REASON_KIND
+    assert privado_decide(4294967295, 1).reason == REASON_KIND
+    assert privado_decide(1, 2).reason == REASON_PRIVATE
+    assert privado_decide(7, 4294967295).reason == REASON_PRIVATE
+    // Refused operations never impersonate a grant, and a refusal is the
+    // whole answer: no motive-less middle state exists.
+    assert privado_decide(5, 1).allow == 0
+    assert privado_decide(6, 1).allow == 0
+}

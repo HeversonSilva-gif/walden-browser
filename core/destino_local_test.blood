@@ -1,0 +1,73 @@
+namespace walden
+
+// Fatos espelham os priv consts de destino_local.blood: motivo 1 =
+// destino local, motivo 2 = estado fora do contrato. Classes do host de
+// destino: 0 público, 1 loopback, 2 privada RFC1918, 3 link-local,
+// 4 nome .localhost/.local, 5 não especificado, 6 única local IPv6.
+
+test "the model port on loopback is refused with a named reason" {
+    assert destino_local(1, 11434, 0).allow == 0
+    assert destino_local(1, 11434, 0).reason == MOTIVO_DESTINO_LOCAL
+}
+
+test "loopback is refused on any port" {
+    assert destino_local(1, 80, 0).allow == 0
+    assert destino_local(1, 80, 0).reason == MOTIVO_DESTINO_LOCAL
+    assert destino_local(1, 65535, 0).allow == 0
+    assert destino_local(1, 65535, 0).reason == MOTIVO_DESTINO_LOCAL
+}
+
+test "a private-range destination is refused" {
+    assert destino_local(2, 80, 0).allow == 0
+    assert destino_local(2, 80, 0).reason == MOTIVO_DESTINO_LOCAL
+}
+
+test "a link-local destination is refused" {
+    assert destino_local(3, 8080, 0).allow == 0
+    assert destino_local(3, 8080, 0).reason == MOTIVO_DESTINO_LOCAL
+}
+
+test "a .localhost name is refused" {
+    assert destino_local(4, 80, 0).allow == 0
+    assert destino_local(4, 80, 0).reason == MOTIVO_DESTINO_LOCAL
+}
+
+test "a .local name is refused" {
+    assert destino_local(4, 443, 0).allow == 0
+    assert destino_local(4, 443, 0).reason == MOTIVO_DESTINO_LOCAL
+}
+
+test "unspecified and unique-local destinations are refused" {
+    assert destino_local(5, 80, 0).allow == 0
+    assert destino_local(5, 80, 0).reason == MOTIVO_DESTINO_LOCAL
+    assert destino_local(6, 80, 0).allow == 0
+    assert destino_local(6, 80, 0).reason == MOTIVO_DESTINO_LOCAL
+}
+
+test "a public destination is allowed" {
+    assert destino_local(0, 443, 0).allow == 1
+    assert destino_local(0, 443, 0).reason == 0
+}
+
+test "a public destination stays allowed from a local origin" {
+    assert destino_local(0, 80, 1).allow == 1
+    assert destino_local(0, 80, 1).reason == 0
+}
+
+test "a local destination is refused even from a local origin" {
+    assert destino_local(1, 11434, 1).allow == 0
+    assert destino_local(1, 11434, 1).reason == MOTIVO_DESTINO_LOCAL
+    assert destino_local(2, 80, 1).allow == 0
+    assert destino_local(2, 80, 1).reason == MOTIVO_DESTINO_LOCAL
+}
+
+test "an unknown state fails closed with a named reason" {
+    assert destino_local(7, 80, 0).allow == 0
+    assert destino_local(7, 80, 0).reason == MOTIVO_FORA_DO_CONTRATO
+    assert destino_local(0, 65536, 0).allow == 0
+    assert destino_local(0, 65536, 0).reason == MOTIVO_FORA_DO_CONTRATO
+    assert destino_local(0, 80, 2).allow == 0
+    assert destino_local(0, 80, 2).reason == MOTIVO_FORA_DO_CONTRATO
+    assert destino_local(4294967295, 4294967295, 4294967295).allow == 0
+    assert destino_local(4294967295, 4294967295, 4294967295).reason == MOTIVO_FORA_DO_CONTRATO
+}

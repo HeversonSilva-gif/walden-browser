@@ -52,6 +52,11 @@ enum Wake {
     // download: the delegate already cancelled the load; the host shows
     // why nothing happened, in the user's language.
     Refused(Id, u64),
+    // The engine denied a top-level navigation the rule flagged as a
+    // local destination (walden_destino_local_v1): the delegate already
+    // denied the request; the host shows why nothing happened, in the
+    // user's language — same channel as Refused, own message.
+    Denied(Id, u64),
     Context(Id, u64, u64, PhysicalPosition<f64>, Option<u32>),
     Float(Id, u64, u64, bool),
     Selection(Id, u64, u64, String),

@@ -145,12 +145,35 @@ impl WebViewDelegate for Delegate {
             permissions::Plan::Deny | permissions::Plan::DenyUnexposed => request.deny(),
         }
     }
-    fn request_navigation(&self, _: WebView, request: NavigationRequest) {
-        if web_url(&request.url) || request.url.as_str() == "about:blank" {
-            request.allow()
-        } else {
-            request.deny()
+    fn request_navigation(&self, view: WebView, request: NavigationRequest) {
+        if request.url.as_str() == "about:blank" {
+            request.allow();
+            return;
         }
+        if !web_url(&request.url) {
+            request.deny();
+            return;
+        }
+        // A recusa de destino local no quadro principal é decisão da
+        // regra Blood (walden_destino_local_v1): o host mede só classes
+        // numéricas — do destino, da porta e da origem da página — e
+        // aplica o veredito com o motivo nomeado. O sub-quadro segue com
+        // o escudo (respond()); esta regra é dona do quadro principal.
+        let decision = model::destino_local::plan(&request.url, view.url().as_ref());
+        if decision.allow == 0 {
+            if decision.reason == model::destino_local::MOTIVO_DESTINO_LOCAL {
+                let _ = self
+                    .events
+                    .send_event(Wake::Denied(self.id, self.instance));
+            }
+            eprintln!(
+                "walden: navegação de topo recusada pela regra destino_local motivo={}",
+                decision.reason
+            );
+            request.deny();
+            return;
+        }
+        request.allow();
     }
     fn show_embedder_control(&self, _: WebView, control: EmbedderControl) {
         // O seletor de arquivos é o único controle do motor que expõe o

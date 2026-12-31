@@ -289,6 +289,11 @@ impl Browser {
                     self.ui.toast("Downloads indisponíveis nesta versão.");
                 }
             }
+            Wake::Denied(id, instance) => {
+                if self.views.get(&id).is_some_and(|page| page.instance() == instance) {
+                    self.ui.toast("Por segurança, o Walden não abre endereços locais.");
+                }
+            }
             Wake::Context(id, generation, ticket, p, ix) => {
                 let Some(elapsed_ns) = self
                     .views

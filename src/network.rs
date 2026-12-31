@@ -77,6 +77,9 @@ impl Shield {
         let url = req.url.as_url();
         let denied = !req.is_for_main_frame
             && top.as_ref().is_some_and(|origin| {
+                // O quadro principal tem decisão própria: a regra Blood
+                // (walden_destino_local_v1) via request_navigation. Aqui
+                // o escudo segue dono só do caminho de sub-quadro.
                 if url.host_str() == Some(EXAMPLE) {
                     return false;
                 }

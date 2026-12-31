@@ -42,6 +42,7 @@ impl Page {
             return [text,partial];
         }})()"#
         );
+        let now_ns = model::clock_ns();
         self.query(script, move |id, generation, value| {
             let mut result = 0;
             let mut text = String::new();
@@ -61,7 +62,10 @@ impl Page {
                     generation,
                     ticket,
                     result,
-                    now_ns: model::clock_ns(),
+                    // A hora é a do pedido, capturada antes do envio: uma
+                    // resposta atrasada da página é recusada no gate, não
+                    // revalidada com carimbo novo.
+                    now_ns,
                     ..Default::default()
                 },
                 text,
@@ -116,6 +120,7 @@ impl Page {
             return 1;
         }})()"#
         );
+        let now_ns = model::clock_ns();
         self.query(script, move |id, generation, value| {
             let result = match value {
                 JSValue::Number(1.) => 1,
@@ -129,7 +134,8 @@ impl Page {
                     generation,
                     ticket,
                     result,
-                    now_ns: model::clock_ns(),
+                    // Mesma regra da sonda acima: a hora é a do pedido.
+                    now_ns,
                     ..Default::default()
                 },
                 String::new(),

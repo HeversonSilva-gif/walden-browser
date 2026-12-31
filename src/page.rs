@@ -479,6 +479,11 @@ impl Page {
         });
     }
     pub fn selection(&self, rev: u64) {
+        // A hora é a do pedido, não da resposta: o carimbo viaja junto do
+        // ticket e a janela de validação mede a demora real no gate — uma
+        // resposta atrasada da página é recusada, não revalidada com
+        // carimbo novo.
+        let now_ns = model::clock_ns();
         self.query(
             "String(window.getSelection() || '').trim().slice(0, 6000)",
             move |id, generation, v| {
@@ -487,7 +492,7 @@ impl Page {
                 } else {
                     String::new()
                 };
-                Wake::Selection(id, generation, rev, s)
+                Wake::Selection(id, generation, rev, now_ns, s)
             },
         )
     }

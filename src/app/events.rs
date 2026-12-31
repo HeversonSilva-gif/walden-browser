@@ -310,24 +310,27 @@ impl Browser {
             Wake::Float(id, g, ticket, ok) => self.float(events, id, g, ticket, ok),
             Wake::Located(event, text) => self.locate_event(event, text),
             Wake::Captured(id, g, kind, link) => self.captured(events, id, g, kind, link),
-            Wake::Selection(id, generation, ticket, text) => self.exchange(
+            Wake::Selection(id, generation, ticket, pedido_ns, text) => self.exchange(
                 model::LocalEvent {
                     id,
                     generation,
                     ticket,
                     kind: op::CONSUME,
                     empty: text.trim().is_empty().into(),
-                    now_ns: self.ui.model.clock(),
+                    // A hora veio do pedido (carimbada na emissão, junto do
+                    // ticket): a janela do gate mede a demora real.
+                    now_ns: pedido_ns,
                     ..Default::default()
                 },
                 Some(text),
             ),
-            Wake::Answer(id, ticket, text) => self.exchange(
+            Wake::Answer(id, ticket, pedido_ns, text) => self.exchange(
                 model::LocalEvent {
                     id,
                     ticket,
                     kind: 2,
-                    now_ns: self.ui.model.clock(),
+                    // Mesma regra: a hora do pedido, não a da chegada.
+                    now_ns: pedido_ns,
                     ..Default::default()
                 },
                 Some(text),

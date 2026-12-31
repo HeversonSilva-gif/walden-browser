@@ -260,6 +260,48 @@ API_PATCH["Cargo.toml"] = [("1", "2")]
         self.assertEqual(current["produto"]["rust"], 5)
         self.assertFalse(current["produto"]["maioria_blood"])
 
+    def test_product_scope_sixty_percent_uses_integers_and_exact_sixty_passes(self):
+        # 599/1000 é 59,9% e arredonda para 60 como percentual inteiro, mas
+        # 5 * 599 = 2995 e 3 * 1000 = 3000, então a regra inteira reprova.
+        self.put("core/policy.blood", "\n".join(f"fn b{i}() {{}}" for i in range(599)) + "\n")
+        self.put("src/main.rs", "\n".join(f"fn r{i}() {{}}" for i in range(399)) + "\n")
+        below = medir(self.root)["escopos"]["produto"]
+        self.assertEqual((below["blood"], below["total"]), (599, 1000))
+        self.assertEqual(below["cinco_blood"], 2995)
+        self.assertEqual(below["tres_total"], 3000)
+        self.assertEqual(below["percentuais"]["blood"], 59.9)
+        self.assertFalse(below["meta_60"])
+        self.assertTrue(below["maioria_blood"])
+        self.put("core/policy.blood", "\n".join(f"fn b{i}() {{}}" for i in range(600)) + "\n")
+        self.put("src/main.rs", "\n".join(f"fn r{i}() {{}}" for i in range(398)) + "\n")
+        exact = medir(self.root)["escopos"]["produto"]
+        self.assertEqual((exact["blood"], exact["total"]), (600, 1000))
+        self.assertEqual(exact["cinco_blood"], 3000)
+        self.assertEqual(exact["tres_total"], 3000)
+        self.assertTrue(exact["meta_60"])
+        for name in ("core/schedule_test.blood", "src/interaction_tests.rs", "src/smoke.rs",
+                     "bench/plot.html", "scripts/not_a_bridge.py"):
+            self.put(name, "\n".join("excluded" for _ in range(50)) + "\n")
+        still = medir(self.root)["escopos"]["produto"]
+        self.assertEqual((still["blood"], still["total"], still["meta_60"]), (600, 1000, True))
+        output, verdict = StringIO(), StringIO()
+        with redirect_stdout(output), redirect_stderr(verdict):
+            self.assertEqual(main(["--raiz", str(self.root), "--resumo"]), 0)
+        printed = json.loads(output.getvalue())["produto"]
+        self.assertTrue(printed["meta_60"])
+        self.assertEqual(printed["cinco_blood"], 5 * printed["blood"])
+        self.assertEqual(printed["tres_total"], 3 * printed["total"])
+        self.assertIn("produto 5 * blood >= 3 * total: true", verdict.getvalue())
+        self.assertIn("5 * 600 = 3000", verdict.getvalue())
+        self.assertIn("3 * 1000 = 3000", verdict.getvalue())
+        self.put("core/policy.blood", "\n".join(f"fn b{i}() {{}}" for i in range(599)) + "\n")
+        self.put("src/main.rs", "\n".join(f"fn r{i}() {{}}" for i in range(399)) + "\n")
+        output, verdict = StringIO(), StringIO()
+        with redirect_stdout(output), redirect_stderr(verdict):
+            self.assertEqual(main(["--raiz", str(self.root), "--resumo"]), 0)
+        self.assertFalse(json.loads(output.getvalue())["produto"]["meta_60"])
+        self.assertIn("produto 5 * blood >= 3 * total: false", verdict.getvalue())
+
     def test_comment_only_lines_in_other_languages_and_web_literals(self):
         self.put("src/site.html", "<!-- header\nfooter -->\n<p>ok</p>\n")
         self.put("src/bridge.py", "# bridge\nprefix = '#'\n")

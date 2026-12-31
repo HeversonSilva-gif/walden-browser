@@ -563,7 +563,7 @@ impl Interface {
             60..=63 => Command::Inspect(route.code, id, self.model.batch.series),
             80..=88 => return self.review_action(route.code, id),
             90 | 91 => Command::Inspect(route.code, 0, self.model.leaving.series),
-            19 | 20 | 29 | 31 | 35 | 37..=42 | 44..=48 | 93..=95 | 200 => {
+            19 | 20 | 29 | 31 | 35 | 37..=42 | 44..=48 | 93..=95 | 200 | op::BUSCA => {
                 Command::Control(route.code, id)
             }
             111..=116 if self.model.show(Panel::InPage) => Command::Control(route.code, 0),

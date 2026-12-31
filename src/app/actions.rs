@@ -618,6 +618,13 @@ impl Browser {
                 self.ui.save();
                 self.pending.redraw = true;
             }
+            Command::Control(op::BUSCA, value @ 1..=2) => {
+                // A rota do painel só emite 1 (DuckDuckGo HTML) ou 2 (Lite);
+                // a validação do id configurado é de walden_busca_v1, que
+                // mantém o padrão com omissão audível em id desconhecido.
+                self.ui.storage.profile.search_engine = value;
+                self.ui.save();
+            }
             Command::Control(code @ 180..=182, arg) => {
                 self.ui.history_action(code, arg);
             }

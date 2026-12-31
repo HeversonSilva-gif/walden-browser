@@ -243,6 +243,7 @@ impl Interface {
             state.remote = self.updates.github.into();
             state.has_channel = report.is_some_and(|s| !s.source.is_empty()).into();
             state.has_report = report.is_some().into();
+            state.search_engine = self.storage.profile.search_engine;
         }
         if panel == Panel::Resources as u32 {
             #[cfg(not(test))]

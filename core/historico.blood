@@ -1,0 +1,80 @@
+namespace walden
+
+// The host keeps the real list and the real addresses. Only counts, flags
+// and byte estimates cross this boundary — the journal frontier, applied to
+// the browsing history. A visit survives only when recording is on, the
+// policy is valid and the address carries no credentials, query or
+// fragment: the same eligibility the recovery archive applies natively.
+// The host measures how many stored records are already outside the window
+// (stale, using the policy it stores); this rule owns the decision to
+// purge, how many records that purge retires and the byte audit of it.
+//
+// Opcodes 180..189 belong to the history. 180..182 are panel commands the
+// host applies; 184 and 185 name this rule's effects (record, purge).
+// 183 and 186..189 stay reserved. Reason numbers are part of the host log
+// contract and are named in the test file header.
+priv const HIST_CLEAR: u32 = 180
+priv const HIST_TOGGLE: u32 = 181
+priv const HIST_WINDOW: u32 = 182
+priv const HIST_RECORD: u32 = 184
+priv const HIST_PURGE: u32 = 185
+
+priv const REASON_DISABLED: u32 = 1
+priv const REASON_QUERY: u32 = 2
+priv const REASON_FRAGMENT: u32 = 3
+priv const REASON_CREDENTIALS: u32 = 4
+priv const REASON_CONFIG: u32 = 5
+
+// A century of retention is enough, and the cap keeps the DPAPI file far
+// below the 16 MiB ceiling the history shares with the recovery archive.
+priv const MAX_DAYS: u32 = 36500
+priv const MAX_CAP: u32 = 100000
+// The host's per-record byte estimate is only an audit weight. Anything
+// above it says the host measurement is broken, so the audit reports zero.
+priv const MAX_UNIT: u32 = 65536
+
+@repr(C) @derive(Copy)
+pub struct HistoricoState {
+    kept: u32 = 0
+    days: u32 = 90
+    cap: u32 = 5000
+}
+
+// JournalStep style: the disk effect, its audit numbers and the next state.
+// reason == 0 means the visit survived; effect names what the host does.
+@repr(C) @derive(Copy)
+pub struct HistoricoStep {
+    effect: u32 = 0
+    reason: u32 = 0
+    dropped: u32 = 0
+    bytes: u32 = 0
+    next: HistoricoState = HistoricoState {}
+}
+
+priv fn policy_valid(days: u32, cap: u32) -> bool {
+    days <= MAX_DAYS && cap >= 1 && cap <= MAX_CAP
+}
+
+@export("walden_historico_v1")
+pub fn historico_passo(kept: u32, days: u32, cap: u32, query: u32, fragment: u32,
+                       credentials: u32, stale: u32, unit_bytes: u32) -> HistoricoStep {
+    let next = HistoricoState { kept: kept, days: days, cap: cap }
+    if !policy_valid(days, cap) { return HistoricoStep { reason: REASON_CONFIG, next: next } }
+    if days == 0 { return HistoricoStep { reason: REASON_DISABLED, next: next } }
+    if credentials != 0 { return HistoricoStep { reason: REASON_CREDENTIALS, next: next } }
+    if query != 0 { return HistoricoStep { reason: REASON_QUERY, next: next } }
+    if fragment != 0 { return HistoricoStep { reason: REASON_FRAGMENT, next: next } }
+    // A host fact inconsistent with its own list fails closed: the visit is
+    // refused and nothing is purged until the measurement agrees again.
+    if stale > kept || kept == 4294967295 { return HistoricoStep { reason: REASON_CONFIG, next: next } }
+    let after = kept + 1
+    // Stale records leave first; the cap applies to what remains.
+    let fresh = after - stale
+    let keep = if fresh > cap { cap } else { fresh }
+    let dropped = after - keep
+    let total = dropped.to_u64() * unit_bytes.to_u64()
+    let bytes = if unit_bytes > MAX_UNIT { 0 } else { std.num.min(total, 4294967295).to_u32() }
+    let effect = if dropped > 0 { HIST_PURGE } else { HIST_RECORD }
+    HistoricoStep { effect: effect, reason: 0, dropped: dropped, bytes: bytes,
+                    next: HistoricoState { kept: keep, days: days, cap: cap } }
+}

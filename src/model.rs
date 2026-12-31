@@ -7,6 +7,7 @@ pub(crate) mod journal;
 pub(crate) mod leaving;
 pub(crate) mod library;
 pub(crate) mod locate;
+pub(crate) mod resolved_local;
 pub(crate) mod review;
 pub(crate) mod suspension;
 pub(crate) mod tiles;

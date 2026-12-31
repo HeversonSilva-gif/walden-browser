@@ -24,6 +24,10 @@ Digitar ou seguir um link para um endereço local — `127.0.0.1`, `localhost`, 
 
 Em aba privada, o texto selecionado na página não é enviado ao agente local: a decisão é da regra Blood `walden_privado_v1` (`core/privado.blood`), que ganhou o tipo `KIND_AGENT` para o canal do agente. O aviso **“Trecho não enviado em aba privada.”** nomeia o que aconteceu, o painel do agente continua aberto e a pergunta sem trecho funciona normalmente. Nenhuma das proteções existentes do modo privado mudou. A decisão de revisar e mesclar continua do mantenedor.
 
+### Aba privada marcada antes da criação, restauração recusada nela
+
+A aba nasce marcada como privada **antes** de qualquer efeito da criação: o histórico, a cópia de recuperação e os demais canais consultam a marca já no instante em que a aba aparece, não depois. E a restauração de uma sessão salva não corre com aba privada ativa — a decisão é da regra Blood `walden_privado_v1` (`core/privado.blood`, tipo `KIND_RESTORE`), com o aviso **“O modo privado não restaura sessões.”** Em aba comum nada muda. A decisão de revisar e mesclar continua do mantenedor.
+
 ### Histórico com retenção
 
 O painel **⋯ → Histórico** passa a registrar os endereços visitados por espaço, sem consultas nem fragmentos, em `historico-v1.dat` — a mesma pasta, a mesma proteção DPAPI e o mesmo bloqueio de instância do perfil. A política de retenção (90 dias e 5.000 registros por padrão, com opt-out no painel) é regra em Blood; a interface só aplica. A decisão de revisar e mesclar continua do mantenedor.

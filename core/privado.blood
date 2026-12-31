@@ -18,11 +18,10 @@ priv const PRV_OPEN: u32 = 200
 
 priv const KIND_CHECKPOINT: u32 = 1
 
-// KIND_RESTORE (tipo 2) é reserva defensiva: a regra recusa a restauração
-// de aba privada, e nenhum caminho do host a consulta hoje — uma aba
-// privada nunca entra na sessão salva nem na lista de reabrir. Qualquer
-// caminho futuro de restauração deve consultar esta regra antes de tocar
-// o disco.
+// KIND_RESTORE (tipo 2) governa a restauração de uma sessão salva: com
+// aba privada ativa, a regra recusa e o host torna a recusa audível —
+// nenhuma aba do passeio restaurado nasce no modo privado. A cópia de
+// recuperação (tipo CHECKPOINT) já recusa as abas privadas na gravação.
 priv const KIND_RESTORE: u32 = 2
 priv const KIND_HISTORY: u32 = 3
 priv const KIND_SESSION: u32 = 4

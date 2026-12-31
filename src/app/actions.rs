@@ -12,6 +12,13 @@ fn excerpt_included(include_excerpt: u32, decision: privado::Decision) -> bool {
     include_excerpt != 0 && decision.allow != 0
 }
 
+// A restauração de uma sessão salva só corre fora do modo privado: a
+// decisão é da regra (tipo RESTORE), o host aplica e torna a recusa
+// audível no aviso da interface.
+fn restore_refused(private: bool) -> bool {
+    privado::decide(privado::KIND_RESTORE, private).allow == 0
+}
+
 impl Browser {
     pub(super) fn capture_note(&mut self, id: Id, hit: Option<u64>) {
         self.ui.note_source = self.link(id);
@@ -430,6 +437,13 @@ impl Browser {
                 }
             }
             Command::Restore(index, ticket) => {
+                // A recuperação de uma sessão salva não corre com aba
+                // privada ativa: a decisão é da regra (tipo RESTORE) e a
+                // recusa fica audível — nenhuma aba do passeio restaurado
+                // nasce no modo privado.
+                if restore_refused(model.privado.is(id)) {
+                    return Err("O modo privado não restaura sessões.".into());
+                }
                 self.ui.install_session(index, ticket)?;
                 self.display(events, timing::RESUME, None);
             }
@@ -944,5 +958,14 @@ mod tests {
         assert!(!excerpt_included(1, privado::decide(privado::KIND_AGENT, true)));
         assert!(excerpt_included(1, privado::decide(privado::KIND_AGENT, false)));
         assert!(!excerpt_included(0, privado::decide(privado::KIND_AGENT, false)));
+    }
+
+    // O caminho de restauração consulta a regra do modo privado antes de
+    // instalar a sessão: com aba privada ativa a recusa é da regra
+    // (tipo RESTORE); em aba comum a restauração segue como sempre.
+    #[test]
+    fn the_private_tab_rule_gates_the_session_restore() {
+        assert!(restore_refused(true));
+        assert!(!restore_refused(false));
     }
 }

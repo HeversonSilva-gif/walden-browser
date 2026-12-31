@@ -36,28 +36,31 @@ if ($bloco -match 'name = "servo"[\s\S]{0,40}?version = "([0-9.]+)"') {
 }
 
 Write-Host '=== SID do container ==='
+# O SID do container (S-1-15-2-…) vem de DeriveAppContainerSidFromAppContainerName,
+# não de DeriveCapabilitySidsFromName — a segunda gera SIDs de capability
+# (S-1-15-3-…) e não serve para o perfil (confirmado em Windows 11: com ela,
+# o CreateProcessW falha com o erro 4250). Esta API devolve HRESULT: sucesso é 0.
 $fonte = @'
 using System;
 using System.Runtime.InteropServices;
 public static class Sids {
-    [DllImport("api-ms-win-security-base-l1-2-2.dll", CharSet = CharSet.Unicode)]
-    private static extern int DeriveCapabilitySidsFromName(
-        string name, out IntPtr groupSids, out uint groupCount,
-        out IntPtr sids, out uint sidCount);
+    [DllImport("KernelBase.dll", CharSet = CharSet.Unicode)]
+    private static extern int DeriveAppContainerSidFromAppContainerName(
+        string name, out IntPtr sid);
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
     private static extern int ConvertSidToStringSidW(IntPtr sid, out IntPtr text);
     [DllImport("kernel32.dll")]
     private static extern IntPtr LocalFree(IntPtr h);
     public static string Sid(string name) {
-        IntPtr g, s; uint gc, sc;
-        int hr = DeriveCapabilitySidsFromName(name, out g, out gc, out s, out sc);
+        IntPtr sid;
+        int hr = DeriveAppContainerSidFromAppContainerName(name, out sid);
         if (hr != 0) throw new Exception("hr=0x" + hr.ToString("X8"));
-        IntPtr sid = Marshal.ReadIntPtr(s);
         IntPtr texto;
         if (ConvertSidToStringSidW(sid, out texto) == 0)
             throw new System.ComponentModel.Win32Exception();
         string resultado = Marshal.PtrToStringUni(texto);
         LocalFree(texto);
+        LocalFree(sid);
         return resultado;
     }
 }

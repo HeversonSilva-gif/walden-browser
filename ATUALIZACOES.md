@@ -14,7 +14,7 @@ A versão 0.1.0 não tinha iniciador. Para migrar dela, feche o programa e extra
 
 ### Isolamento do conteúdo
 
-Os processos que renderizam páginas nasceram, desde esta versão, dentro de um AppContainer do Windows: não leem o perfil (protegido pela DPAPI), não gravam na pasta de instalação e não iniciam programas; o que a interface serve em nome deles é decisão do núcleo Blood. A validação completa em Windows x64 está registrada em [VALIDACAO.md](VALIDACAO.md).
+O desenho desta versão é que os processos que renderizam páginas nasçam dentro de um AppContainer do Windows: não ler o perfil (protegido pela DPAPI), não gravar na pasta de instalação e não iniciar programas; o que a interface serve em nome deles é decisão do núcleo Blood. A execução em Windows x64 ainda não confirmou o comportamento: o resultado segue **não confirmado**, e os passos de reprodução estão em [VALIDACAO.md](VALIDACAO.md).
 
 ### De onde vêm os pacotes
 

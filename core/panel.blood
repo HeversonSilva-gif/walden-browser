@@ -101,6 +101,10 @@ priv const REMOVE_SESSION: u32 = 107
 priv const AUTO_UPDATES: u32 = 108
 priv const KEEP_AWAKE: u32 = 109
 priv const ACCEPT_SLEEP: u32 = 110
+// The bookmarks panel (4) joins the removal family with its own route:
+// favorites are per space (Link.space), so the decision stays in
+// walden_library_v12, which requires the same space.
+priv const REMOVE_FAVORITE: u32 = 220
 
 priv fn result_route(panel: u32, row: BoardRow) -> VisualRoute {
     if panel == 4 && row.style != 4 { return VisualRoute {} }
@@ -168,7 +172,7 @@ priv fn panel_control(panel: u32, row: BoardRow) -> VisualRoute {
 @export("walden_panel_route_v4")
 pub fn panel_input(state: Session, row: BoardRow, slot: u32, mut target: VisualTarget) -> VisualRoute {
     let route = panel_route(state.panel, row, slot)
-    if route.code != REMOVE_NOTE && route.code != REMOVE_SESSION { return route }
+    if route.code != REMOVE_NOTE && route.code != REMOVE_SESSION && route.code != REMOVE_FAVORITE { return route }
     // Consume the pending target even if native storage later rejects the edit.
     // Neither a stale control nor a repeated close can reuse a confirmation.
     let action = visual_remove(state, target, route.arg.to_u64(), visual_flag(slot == 2))
@@ -197,6 +201,7 @@ priv fn panel_route(panel: u32, row: BoardRow, slot: u32) -> VisualRoute {
         return match row.widget {
             16 if panel == 1 => VisualRoute { code: REMOVE_NOTE, arg },
             18 if panel == 14 => VisualRoute { code: PERM_REVOKE, arg },
+            18 if panel == 4 => VisualRoute { code: REMOVE_FAVORITE, arg },
             17 if panel == 5 => VisualRoute { code: REMOVE_SESSION, arg },
             19 if panel == 5 && slot == 1 => VisualRoute { code: FORGET_TAB, arg },
             20 if panel == 1 && slot == 1 && row.icon.size != 0 => VisualRoute { code: FOLLOW_NOTE, arg },

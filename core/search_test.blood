@@ -39,7 +39,10 @@ test "bookmarks rank exact and prefix first and keep newest ties without leaking
         assert rows[i].action == expected[i] && rows[i].style == 4 && rows[i].widget == 18
         assert rows[i].height == 36.0 && read_label(bytes, rows[i].icon) == "star"
     }
-    assert rows[0].other.size == 0 && result_route(4, rows[0]).arg == 40
+    // Panel 4 rows carry the removal tool; the follow route stays on slot 0.
+    assert read_label(bytes, rows[0].other) == "Excluir favorito"
+    assert panel_route(4, rows[0], 1).code == REMOVE_FAVORITE
+    assert panel_route(4, rows[0], 0).arg == 40 && result_route(4, rows[0]).arg == 40
     state.space = 2
     assert board_search(state, query, items, fields, source, mut rows, mut bytes).rows == 1
     assert rows[0].action == 80

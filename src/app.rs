@@ -2,9 +2,10 @@ use crate::{
     Wake, Waker, agent,
     desktop::{self, Area, Result},
     input, media,
-    model::{self, Action, Id, Panel, domain, op, suspension, timing},
+    model::{self, Action, Id, Panel, cookies, domain, op, privado, suspension, timing},
     network::Shield,
     page::{Capture, Page},
+    permissions::Permissions,
     smoke::Smoke,
     store::{Link, Research, Storage},
     ui::{Command, Info, Interface},
@@ -62,6 +63,7 @@ pub struct Browser {
     pub ui: Interface,
     pub shell: Shell,
     shield: Rc<Shield>,
+    permissions: Rc<Permissions>,
     waker: Waker,
     area: Area,
     modifiers: ModifiersState,
@@ -95,6 +97,7 @@ impl Browser {
         };
         let storage = Storage::open(folder);
         let shield = Shield::new(storage.profile.exceptions.clone());
+        let permissions = Permissions::new(storage.profile.permissions.clone());
         let mut shell = Shell::new(events, proxy.clone(), test.is_some())?;
         let mut ui = Interface::new(&shell.gui, storage);
         if test.as_ref().is_some_and(|t| !t.install) {
@@ -118,6 +121,7 @@ impl Browser {
             shell,
             ui,
             shield,
+            permissions,
             waker: Waker(proxy, Arc::new(AtomicBool::new(false))),
             area,
             modifiers: Default::default(),
@@ -258,6 +262,38 @@ impl Browser {
         self.link_in_space(id, self.ui.model.tab(id)?.space)
     }
 
+    // Abrir uma aba privada: a decisão é da regra (tipo OPEN) e a aplicação
+    // é do host — uma aba nova no espaço atual, marcada como privada antes
+    // do primeiro carregamento.
+    fn open_private_tab(&mut self, events: &ActiveEventLoop) {
+        if privado::decide(privado::KIND_OPEN, true).allow == 0 {
+            return;
+        }
+        let previous = self.ui.model.active();
+        self.act(events, Action(op::NEW, 0));
+        if self.ui.model.active() == previous {
+            self.ui.toast("Não foi possível criar uma nova aba privada.");
+            self.pending.redraw = true;
+            return;
+        }
+        self.ui.model.privado.mark(self.ui.model.active());
+    }
+
+    // O descarte é por troca, não partição: até a primeira troca, os
+    // espaços compartilham os cookies da sessão. O motor não expõe
+    // contagens — o registro auditável é o evento 210, não um total.
+    fn discard_cookies(&mut self, from: u32, to: u32) {
+        if cookies::decide(cookies::EVENT_SWITCH, from, to).allow == 0 {
+            return;
+        }
+        if let Some(servo) = &self.servo {
+            servo.site_data_manager().clear_cookies(None);
+        }
+        eprintln!("walden: evento 210 descartou os jars de cookie em memória (troca de espaço)");
+        self.ui.toast("Cookies descartados na troca de espaço.");
+        self.pending.redraw = true;
+    }
+
     fn link_in_space(&self, id: Id, space: u32) -> Option<Link> {
         let page = self.ui.pages.get(&id)?;
         if page.url.is_empty() || page.url == "about:blank" {
@@ -380,6 +416,7 @@ impl Browser {
                     .build()
             });
             let shared = (load.share_graphics != 0).then_some(&self.shell.gfx);
+            let private = self.ui.model.privado.is(id);
             match Page::new(
                 events,
                 &self.shell.window,
@@ -389,6 +426,8 @@ impl Browser {
                 url,
                 self.area,
                 self.shield.clone(),
+                self.permissions.clone(),
+                private,
                 self.testing,
                 shared,
             ) {
@@ -418,8 +457,12 @@ impl Browser {
         let (Some(page), Some(previous)) = (self.views.get(&id), self.ui.pages.get(&id)) else {
             return;
         };
-        let Some((plan, location)) = page.updates(instance, &previous.url, previous.icon.is_some())
-        else {
+        let Some((plan, location)) = page.updates(
+            instance,
+            &previous.url,
+            previous.icon.is_some(),
+            self.ui.model.tab(id).is_some(),
+        ) else {
             return;
         };
         let signal = plan.signal;
@@ -453,13 +496,13 @@ impl Browser {
                 ..Default::default()
             };
         } else if plan.url != 0
-            && let Some(url) = location
+            && let Some(url) = location.as_ref()
         {
             if plan.reset_position != 0 {
                 info.title.clear();
                 (info.position, info.seconds, info.video) = (0, None, None);
             }
-            info.url = url.into();
+            info.url = url.as_str().to_owned();
         }
         if plan.title != 0
             && let Some(title) = page.view.page_title()
@@ -476,6 +519,16 @@ impl Browser {
             info.loading = !page.ready;
             if info.loading && info.background.is_some() {
                 info.background = Some(Instant::now());
+            }
+            // A visit is a completed load. The delegate's
+            // notify_url_changed/notify_load_status_changed notices arrived
+            // as document news; this is where the history consults the
+            // model with flags and counts only — never the address itself.
+            if page.ready
+                && let Some(url) = location.as_ref().filter(|url| web_url(url))
+            {
+                let space = self.ui.model.tab(id).map_or(0, |tab| tab.space);
+                self.ui.record_visit(id, space, &info.title, url);
             }
         }
         if plan.forget_resume != 0 {
@@ -552,6 +605,14 @@ impl Browser {
         if id == 0 {
             return;
         }
+        // Fechar uma aba privada é descarte total: a decisão é da regra
+        // (tipo DISCARD) e a aplicação é do host — a marca sai do modelo e
+        // o webview cai com o drop_view acima.
+        if self.ui.model.privado.is(id)
+            && privado::decide(privado::KIND_DISCARD, true).allow != 0
+        {
+            self.ui.model.privado.discard(id);
+        }
         if effects.clear_find != 0 {
             self.clear_find();
         }
@@ -596,6 +657,7 @@ impl Browser {
         } else {
             None
         };
+        let space = self.ui.model.session.space;
         let effects = self.ui.act(action, self.testing, previous.is_some());
         if effects.accepted == 0 {
             if effects.warn_panel != 0 {
@@ -604,6 +666,12 @@ impl Browser {
                 self.pending.redraw = true;
             }
             return;
+        }
+        // A troca de espaço é o gatilho do descarte decidido pela regra
+        // walden_cookies_v1 (core/cookies.blood): os jars público e privado
+        // do motor são limpos em memória e nada de cookie persiste.
+        if self.ui.model.session.space != space {
+            self.discard_cookies(space, self.ui.model.session.space);
         }
 
         let id = self.ui.model.active();
@@ -617,6 +685,9 @@ impl Browser {
         }
         if effects.remember != 0
             && let Some(link) = previous
+            // Uma aba privada nunca entra na lista de reabrir: fechar é
+            // descarte total, decidido pela regra e aplicado abaixo.
+            && !self.ui.model.privado.is(effects.remember)
         {
             self.ui.closed.insert(effects.remember, link);
         }
@@ -686,13 +757,14 @@ impl Browser {
                 self.ui.journal_action(code, answer);
                 self.pending.redraw = true;
             }
+            Command::Control(privado::PRV_OPEN, _) => self.open_private_tab(events),
             Command::Control(code @ 140..=143, space) => return self.arrange_players(code, space),
             Command::Inspect(kind, id, ticket) => self.gesture(events, kind, id, ticket),
             Command::Act(Action(op::SLEEP, id)) => self.gesture(events, 1, id, 0),
             Command::Act(Action(op::CLOSE, tab)) => self.before_leaving(events, 92, tab, None),
             Command::Act(action) => self.act(events, action),
             Command::Go(text) | Command::Open(text) => {
-                let url = match model::destination(&text) {
+                let url = match model::destination(&text, self.ui.storage.profile.search_engine) {
                     Ok(url) => url,
                     Err(reason) => {
                         self.ui.toast(reason);

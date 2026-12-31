@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    model::library::{self, Facts},
-    store::{Edit, Profile},
+    model::{library::{self, Facts}, pagina_imagem},
+    store::{Edit, PermissionRule, Profile, MAX_PERMISSIONS},
 };
 
 const LIBRARY_ERROR: &str = "Não foi possível gravar no perfil local.";
@@ -68,6 +68,7 @@ impl Browser {
                         generation,
                         ticket,
                         risk: if stable { risk } else { 8 },
+                        now_ns: self.ui.model.clock(),
                         ..Default::default()
                     },
                     Some(link),
@@ -121,7 +122,14 @@ impl Browser {
                 session_page = save.pages.get_mut(index);
             }
         }
-        let result = domain::capture(&model.session, reply, facts, plan, rows);
+        let result = domain::capture(
+            &model.session,
+            reply,
+            facts,
+            plan,
+            rows,
+            model.tab(reply.id).is_some(),
+        );
         if result.update_position != 0 {
             if let Some(page) = session_page {
                 (page.scroll, page.seconds, page.video) = (link.scroll, link.seconds, link.video);
@@ -261,9 +269,10 @@ impl Browser {
                     self.note_action(49, 0)
                 }
             }
-            Command::Control(kind @ (op::REMOVE_NOTE | op::REMOVE_SESSION), index) => {
+            Command::Control(kind @ (op::REMOVE_NOTE | op::REMOVE_SESSION | op::REMOVE_FAVORITE), index) => {
                 let index = index as usize;
                 let note = kind == op::REMOVE_NOTE;
+                let favorite = kind == op::REMOVE_FAVORITE;
                 let mut facts = Facts {
                     kind,
                     index: index as u64,
@@ -272,6 +281,9 @@ impl Browser {
                 if note {
                     facts.owner = profile.notes.get(index).map_or(0, |n| n.space);
                     facts.editing = model.sheet().editing;
+                } else if favorite {
+                    facts.owner = profile.favorites.get(index).map_or(0, |f| f.space);
+                    facts.count = profile.favorites.len() as u64;
                 } else {
                     facts.owner = profile.sessions.get(index).map_or(0, |s| s.space);
                 }
@@ -280,6 +292,15 @@ impl Browser {
                 if note {
                     if self.commit(|p| &mut p.notes, Edit::Remove { indices }) {
                         self.note_action(50, index)
+                    }
+                } else if favorite {
+                    // A captura em voo daquele favorito não pode recriá-lo
+                    // depois que o painel o excluiu.
+                    if let Some(link) = profile.favorites.get(index) {
+                        self.pending_favorites.remove(&(link.space, link.url.clone()));
+                    }
+                    if self.commit(|p| &mut p.favorites, Edit::Remove { indices }) {
+                        self.ui.pending_delete = None;
                     }
                 } else if self.commit(|p| &mut p.sessions, Edit::Remove { indices }) {
                     self.ui.pending_delete = None;
@@ -331,6 +352,14 @@ impl Browser {
                     .current()
                     .take_while(|_| !pending)
                     .filter_map(|tab| {
+                        // A aba privada não entra em sessão salva: a decisão
+                        // é da regra, aplicada aqui — nada do passeio vira
+                        // registro em disco.
+                        if model.privado.is(tab.id)
+                            && privado::decide(privado::KIND_SESSION, true).allow == 0
+                        {
+                            return None;
+                        }
                         let page = self.link_in_space(tab.id, tab.space)?;
                         let row = domain::SessionRow {
                             id: tab.id,
@@ -464,6 +493,79 @@ impl Browser {
         true
     }
 
+    // Uma primeira negação chegou do delegate: registra a decisão (2,
+    // negado) para a origem exata, sem duplicar o que já está salvo. O
+    // teto protege o perfil de origens que pedem permissão em excesso; o
+    // espelho para os delegates é substituído junto.
+    pub(super) fn record_permission_denial(
+        &mut self,
+        id: Id,
+        instance: u64,
+        feature: u32,
+        origin: String,
+    ) {
+        if self.views.get(&id).is_none_or(|page| page.instance() != instance)
+            || self.ui.model.tab(id).is_none()
+            || feature != u32::from(feature as u8)
+            || feature == 0
+            || origin.is_empty()
+        {
+            return;
+        }
+        let profile = &self.ui.storage.profile;
+        let known = profile
+            .permissions
+            .iter()
+            .any(|rule| rule.feature as u32 == feature && rule.origin == origin);
+        if known || profile.permissions.len() >= MAX_PERMISSIONS {
+            return;
+        }
+        let record = PermissionRule {
+            origin,
+            feature: feature as u8,
+            state: 2,
+        };
+        if !self.commit(|p| &mut p.permissions, Edit::Append { record }) {
+            return;
+        }
+        self.permissions
+            .replace(self.ui.storage.profile.permissions.clone());
+    }
+
+    // Painel Permissões: 190 alterna a decisão salva (permitir/negar),
+    // 191 revoga — o registro some e a origem volta à negação padrão.
+    pub(super) fn permission_action(&mut self, code: u32, index: usize) {
+        let Some(rule) = self.ui.storage.profile.permissions.get(index).cloned() else {
+            return;
+        };
+        let edit = match code {
+            190 => match rule.state {
+                // Estado fora do contrato (ex.: registro corrompido com
+                // state=7) não pode virar permitido com um toque: trata
+                // como revogação — a origem volta à negação padrão.
+                1 | 2 => Edit::Replace {
+                    index,
+                    record: PermissionRule {
+                        state: if rule.state == 1 { 2 } else { 1 },
+                        ..rule
+                    },
+                },
+                _ => Edit::Remove {
+                    indices: vec![index],
+                },
+            },
+            191 => Edit::Remove {
+                indices: vec![index],
+            },
+            _ => return,
+        };
+        if !self.commit(|p| &mut p.permissions, edit) {
+            return;
+        }
+        self.permissions
+            .replace(self.ui.storage.profile.permissions.clone());
+    }
+
     pub(super) fn panel_action(&mut self, events: &ActiveEventLoop, cmd: Command) {
         let id = self.ui.model.active();
         match cmd {
@@ -483,6 +585,19 @@ impl Browser {
                     self.ui.save();
                 }
             }
+            Command::Control(op::BUSCA, value @ 1..=2) => {
+                // A rota do painel só emite 1 (DuckDuckGo HTML) ou 2 (Lite);
+                // a validação do id configurado é de walden_busca_v1, que
+                // mantém o padrão com omissão audível em id desconhecido.
+                self.ui.storage.profile.search_engine = value;
+                self.ui.save();
+            }
+            Command::Control(code @ 180..=182, arg) => {
+                self.ui.history_action(code, arg);
+            }
+            Command::Control(code @ 190..=191, arg) => {
+                self.permission_action(code, arg as usize);
+            }
             Command::Control(op::RESTART, _) => self.before_leaving(events, 98, id, None),
             Command::Control(kind @ 43..=48, index) => self.note_action(kind, index as usize),
             Command::Control(kind @ (op::READ | op::STOP | op::ASK), _) => {
@@ -500,6 +615,7 @@ impl Browser {
                             .as_ref()
                             .is_some_and(|job| Arc::strong_count(job) > 1)
                             .into(),
+                        now_ns: self.ui.model.clock(),
                         ..Default::default()
                     },
                     None,
@@ -560,6 +676,7 @@ impl Browser {
                 self.ui.model.assist(model::LocalEvent {
                     kind: 2,
                     failed: 1,
+                    now_ns: self.ui.model.clock(),
                     ..event
                 });
                 self.ui.stop_job();
@@ -589,6 +706,16 @@ impl Browser {
         ticket: u64,
         ok: bool,
     ) {
+        // Uma resposta de vídeo para uma aba privada não abre janela: a
+        // decisão é da regra; o host devolve o vídeo à aba e nada flutua.
+        if self.ui.model.privado.is(id)
+            && privado::decide(privado::KIND_PIP, true).allow == 0
+        {
+            if let Some(p) = self.views.get(&id) {
+                p.script(media::restore(ticket));
+            }
+            return;
+        }
         let plan = self
             .ui
             .model
@@ -597,6 +724,7 @@ impl Browser {
                 reply: self.reply(id, generation),
                 ticket,
                 compatible: ok.into(),
+                now_ns: self.ui.model.clock(),
                 ..Default::default()
             })
             .player;
@@ -659,11 +787,16 @@ impl Browser {
             desktop::menu(&page.window, at, &items)
         };
         let Some(chosen) = chosen else { return };
+        if chosen == op::SAVE_PAGE_IMAGE {
+            self.save_page_image(id);
+            return;
+        }
         let hit = index.map(|_| hit);
         let ticket = model::document::token();
         let decision = self.ui.model.player_event(domain::PlayerEvent {
             kind: 2,
             ticket,
+            now_ns: self.ui.model.clock(),
             reply: self.reply(id, page.generation()),
             menu: domain::Context {
                 chosen,
@@ -682,10 +815,18 @@ impl Browser {
         if plan.pip_full != 0 {
             self.ui.toast("Já há 25 vídeos flutuantes.");
         }
-        if plan.begin_pip != 0
-            && let Some(hit) = hit
-        {
-            page.begin_pip(hit, ticket);
+        if plan.begin_pip != 0 {
+            // PiP é desabilitado em aba privada: a decisão é da regra e a
+            // aplicação é do host — a recusa fica visível, sem janela nova.
+            let private = self.ui.model.privado.is(id);
+            if privado::decide(privado::KIND_PIP, private).allow != 0
+                && let Some(hit) = hit
+            {
+                page.begin_pip(hit, ticket);
+            } else if private {
+                self.ui.toast("O modo privado não abre vídeo flutuante.");
+                return;
+            }
         }
         if (plan.play != 0 || plan.mute != 0) && hit.is_some() {
             page.script(media::control(hit, plan.mute != 0));
@@ -714,6 +855,34 @@ impl Browser {
         {
             self.shell.gui.copy_text(link.url)
         }
+    }
+
+    // A captura é permitida pela regra (core/pagina_imagem.blood) antes do
+    // diálogo: aba privada nega — nada toca o disco — e estado fora do
+    // contrato nega em falha fechada. O PNG vai para a pasta escolhida no
+    // diálogo, fora do perfil.
+    pub(super) fn save_page_image(&mut self, id: Id) {
+        let private = self.ui.model.privado.is(id);
+        let live = self.views.contains_key(&id);
+        let decision = pagina_imagem::decide(private, live);
+        if decision.allow == 0 {
+            if decision.reason == pagina_imagem::MOTIVO_PRIVADA {
+                self.ui.toast("O modo privado não salva páginas como imagem.");
+            }
+            return;
+        }
+        let Some(page) = self.views.get(&id) else {
+            return;
+        };
+        let suggested = pagina_imagem::file_name(page.view.page_title().as_deref());
+        let Some(path) = desktop::save_image(&page.window, &suggested) else {
+            return; // Cancelamento: nada acontece.
+        };
+        // Fonte: docs.rs/crate/servo/0.9.0/source/webview.rs — take_screenshot
+        // espera a prontidão do documento (load, imagens, fontes) e devolve um
+        // RgbaImage; sem rect, a captura é do viewport.
+        page.view
+            .take_screenshot(None, move |result| pagina_imagem::Export(path).save(result));
     }
 }
 

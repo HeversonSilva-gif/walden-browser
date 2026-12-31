@@ -13,6 +13,9 @@ priv const MENU_SLEEP: u32 = 8
 priv const MENU_COPY: u32 = 9
 priv const MENU_RETURN: u32 = 10
 priv const MENU_REOPEN: u32 = 11
+// 240..249 belong to saving a page as an image; the permission decision
+// is walden_pagina_imagem_v1 (core/pagina_imagem.blood).
+priv const MENU_SAVE_IMAGE: u32 = 240
 
 @repr(C) @derive(Copy)
 pub struct DomainMenu {
@@ -50,12 +53,13 @@ priv fn domain_menu(menu: DomainMenu, mut items: [u32]) -> u64 {
         items[4] = MENU_COPY
         return 5
     }
-    if items.len() < 4 { return 0 }
+    if items.len() < 5 { return 0 }
     items[0] = MENU_NOTE
     items[1] = MENU_BACK
     items[2] = MENU_RELOAD
     items[3] = MENU_COPY
-    4
+    items[4] = MENU_SAVE_IMAGE
+    5
 }
 
 priv fn menu_label(code: u32, video: bool) -> str {
@@ -69,6 +73,7 @@ priv fn menu_label(code: u32, video: bool) -> str {
         MENU_CLOSE => "Fechar aba",
         MENU_SLEEP => "Suspender e recarregar ao voltar",
         MENU_COPY => "Copiar endereço da página",
+        MENU_SAVE_IMAGE => "Salvar página como imagem",
         MENU_RETURN => "Voltar vídeo à aba",
         MENU_REOPEN => "Reabrir última aba fechada",
         _ => "",

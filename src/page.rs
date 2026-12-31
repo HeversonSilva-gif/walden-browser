@@ -3,13 +3,15 @@ use crate::{
     Wake,
     desktop::{self, Area, Graphics, Result},
     media,
-    model::{self, Id, PendingFrame, Surface, document, timing, web_url},
+    model::{self, Id, PendingFrame, Surface, document, privado, timing, web_url},
     network::Shield,
+    permissions::Permissions,
     store::Link,
 };
 use servo::{
-    JSValue, LoadStatus, NavigationRequest, PermissionRequest, RenderingContext, Servo,
-    WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
+    EmbedderControl, JSValue, LoadStatus, NavigationRequest, PermissionFeature, PermissionRequest,
+    RenderingContext, Servo, WebResourceLoad, WebResourceResponse, WebView, WebViewBuilder,
+    WebViewDelegate,
 };
 use std::{cell::Cell, rc::Rc, time::Instant};
 use url::Url;
@@ -28,12 +30,33 @@ pub enum Capture {
     Sample(Option<u64>),
 }
 
+// Features expostas a decisão persistida, na ordem do contrato do núcleo
+// (core/permissoes.blood): 1 câmera, 2 microfone, 3 notificações,
+// 4 geolocalização. Qualquer outra feature do motor não tem decisão.
+fn feature_of(feature: PermissionFeature) -> Option<u32> {
+    match feature {
+        PermissionFeature::Camera => Some(1),
+        PermissionFeature::Microphone => Some(2),
+        PermissionFeature::Notifications => Some(3),
+        PermissionFeature::Geolocation => Some(4),
+        _ => None,
+    }
+}
+
 struct Delegate {
     id: Id,
     instance: u64,
+    // Marca do host, decidida pelo modelo antes do primeiro carregamento.
+    // O motor 0.9.0 não expõe uma opção privada no WebViewBuilder (a lista
+    // completa de métodos foi verificada na fonte publicada) — a marca
+    // governa as decisões do delegate e do host; o jar HTTP privado do
+    // create_http_states depende do patch reproduzível do motor, declarado
+    // como pendência no corpo do PR e em VALIDACAO.md.
+    private: bool,
     notices: Cell<Option<document::News>>,
     events: EventLoopProxy<Wake>,
     shield: Rc<Shield>,
+    permissions: Rc<Permissions>,
     blocked: Cell<u32>,
     frames: Cell<u64>,
     frame_generation: Cell<u64>,
@@ -94,14 +117,76 @@ impl WebViewDelegate for Delegate {
         self.generation.set(document::token());
         self.notice(|n| n.crashed = 1);
     }
-    fn request_permission(&self, _: WebView, request: PermissionRequest) {
-        request.deny()
+    fn request_permission(&self, view: WebView, request: PermissionRequest) {
+        // A decisão é da regra, chaveada pela origem exata da página
+        // (esquema://host:porta); o plano puro (src/permissions.rs) cobre
+        // a negação incondicional das features não expostas e o registro
+        // da primeira negação. Página sem origem web nunca é permitida.
+        let feature = feature_of(request.feature());
+        let origin = view
+            .url()
+            .filter(web_url)
+            .map(|url| url.origin().ascii_serialization());
+        let saved = match (&feature, &origin) {
+            (Some(feature), Some(origin)) => self.permissions.state(origin, *feature),
+            _ => 0,
+        };
+        match permissions::plan(feature, origin, saved) {
+            permissions::Plan::Allow => request.allow(),
+            permissions::Plan::DenyAndRecord { origin, feature } => {
+                request.deny();
+                // A primeira negação fica registrada para o painel
+                // Permissões: o host persiste a decisão e espelha de
+                // volta neste handle.
+                let _ = self
+                    .events
+                    .send_event(Wake::Permission(self.id, self.instance, feature, origin));
+            }
+            permissions::Plan::Deny | permissions::Plan::DenyUnexposed => request.deny(),
+        }
     }
-    fn request_navigation(&self, _: WebView, request: NavigationRequest) {
-        if web_url(&request.url) || request.url.as_str() == "about:blank" {
-            request.allow()
-        } else {
-            request.deny()
+    fn request_navigation(&self, view: WebView, request: NavigationRequest) {
+        if request.url.as_str() == "about:blank" {
+            request.allow();
+            return;
+        }
+        if !web_url(&request.url) {
+            request.deny();
+            return;
+        }
+        // A recusa de destino local no quadro principal é decisão da
+        // regra Blood (walden_destino_local_v1): o host mede só classes
+        // numéricas — do destino, da porta e da origem da página — e
+        // aplica o veredito com o motivo nomeado. O sub-quadro segue com
+        // o escudo (respond()); esta regra é dona do quadro principal.
+        let decision = model::destino_local::plan(&request.url, view.url().as_ref());
+        if decision.allow == 0 {
+            if decision.reason == model::destino_local::MOTIVO_DESTINO_LOCAL {
+                let _ = self
+                    .events
+                    .send_event(Wake::Denied(self.id, self.instance));
+            }
+            eprintln!(
+                "walden: navegação de topo recusada pela regra destino_local motivo={}",
+                decision.reason
+            );
+            request.deny();
+            return;
+        }
+        request.allow();
+    }
+    fn show_embedder_control(&self, _: WebView, control: EmbedderControl) {
+        // O seletor de arquivos é o único controle do motor que expõe o
+        // sistema de arquivos ao conteúdo. Em aba privada a decisão é da
+        // regra (tipo DOWNLOAD) e a recusa é do delegate: o pedido recebe
+        // dismiss e fica registrado — nunca sem resposta. Nas demais abas o
+        // controle segue sem resposta, como em toda a pilha anterior.
+        if let EmbedderControl::FilePicker(picker) = control
+            && self.private
+            && privado::decide(privado::KIND_DOWNLOAD, true).allow == 0
+        {
+            picker.dismiss();
+            eprintln!("walden: seletor de arquivos recusado em aba privada");
         }
     }
     fn load_web_resource(&self, view: WebView, load: WebResourceLoad) {
@@ -109,6 +194,34 @@ impl WebViewDelegate for Delegate {
         // reloads where Servo may omit the Started notification altogether.
         if load.request().is_for_main_frame {
             self.blocked.set(0);
+        }
+        // O consentimento da navegação suspeita de download é decisão da
+        // regra (walden_download_v1): o host passa só os fatos numéricos
+        // do pedido. A decisão roda aqui, e não em request_navigation,
+        // porque no motor 0.9.0 o NavigationRequest expõe apenas a url (e
+        // dispara também para quadros internos) — o fato de quadro
+        // principal só existe no WebResourceRequest. Sub-quadro passa
+        // intacto; esquema não web segue o comportamento existente.
+        let request = load.request();
+        let url = request.url.as_url();
+        let web = u32::from(web_url(url));
+        let sinal = u32::from(model::download::signal(url));
+        let decision =
+            model::download::decide(web, u32::from(request.is_for_main_frame), sinal);
+        if request.is_for_main_frame
+            && web == 1
+            && decision.allow == 0
+            && decision.reason == model::download::MOTIVO_DOWNLOAD
+        {
+            // A recusa é do delegate: o carregamento do documento é
+            // cancelado e a omissão fica audível — mensagem localizada em
+            // vez de página vazia. Nenhum byte é lido ou salvo.
+            let response = WebResourceResponse::new(url.clone());
+            load.intercept(response).cancel();
+            let _ = self
+                .events
+                .send_event(Wake::Refused(self.id, self.instance));
+            return;
         }
         let before = self.blocked.get();
         self.shield.respond(view.url(), load, &self.blocked);
@@ -154,6 +267,8 @@ impl Page {
         url: Url,
         area: Area,
         shield: Rc<Shield>,
+        permissions: Rc<Permissions>,
+        private: bool,
         hidden_test: bool,
         shared: Option<&Graphics>,
     ) -> Result<Self> {
@@ -169,9 +284,11 @@ impl Page {
         let delegate = Rc::new(Delegate {
             id,
             instance: document::token(),
+            private,
             notices: Cell::new(None),
             events: proxy,
             shield,
+            permissions,
             blocked: Cell::new(0),
             frames: Cell::new(0),
             frame_generation: Cell::new(0),
@@ -208,6 +325,10 @@ impl Page {
     pub fn frames(&self) -> u64 {
         self.delegate.frames.get()
     }
+
+    pub fn instance(&self) -> u64 {
+        self.delegate.instance
+    }
     pub fn can_sample(&self, link: &Link) -> bool {
         self.ready && matches!(self.view.load_status(), LoadStatus::Complete) && self.at_link(link)
     }
@@ -221,6 +342,7 @@ impl Page {
         posted: u64,
         previous: &str,
         have_icon: bool,
+        known: bool,
     ) -> Option<(document::Update, Option<Url>)> {
         let news = self.delegate.notices.get()?;
         // Observe one location for the decision and its application. Only
@@ -247,7 +369,7 @@ impl Page {
             floating: self.pip.is_some().into(),
             have_icon: have_icon.into(),
         };
-        let plan = document::update(view, news);
+        let plan = document::update(view, news, known);
         if plan.consume == 0 {
             return None;
         }
@@ -491,6 +613,12 @@ impl Page {
         )
     }
     pub fn begin_pip(&self, hit: u64, ticket: u64) {
+        // Uma aba privada não pede vídeo flutuante ao motor: o delegate
+        // recusa antes de qualquer script — a decisão é da regra (tipo PIP,
+        // consultada pelo host), aplicada também aqui na página.
+        if self.delegate.private {
+            return;
+        }
         self.query(media::float(hit, ticket), move |id, generation, v| {
             Wake::Float(id, generation, ticket, matches!(v, JSValue::Boolean(true)))
         });
@@ -515,7 +643,7 @@ impl Page {
         mask_title: bool,
         occupied: &[Area],
     ) -> Result<()> {
-        if self.pip.is_some() {
+        if self.pip.is_some() || self.delegate.private {
             return Ok(());
         }
         let title = if mask_title {

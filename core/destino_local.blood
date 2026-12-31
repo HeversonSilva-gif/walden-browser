@@ -1,0 +1,44 @@
+namespace walden
+
+// A navegação de topo (quadro principal) a destinos locais é decisão de
+// produto em Blood. A pesquisa da Fase E (risco A2) mostrou que o escudo
+// de rede avaliava só o pedido de sub-quadro: uma carga do quadro
+// principal para 127.0.0.1 — ou qualquer destino local, em qualquer
+// porta — passava sem verificação. O host mede só fatos numéricos do
+// pedido; nenhuma string cruza a fronteira. Nenhuma exceção: nenhuma
+// navegação legítima de topo mira destino local no Walden — o agente
+// fala com o modelo pela interface do host, nunca por navegação — e a
+// recusa vale inclusive quando a origem da página também é local.
+//
+// Classe do host de destino, medida no host (src/model/destino_local.rs,
+// espelhando os destinos locais literais do escudo em src/network.rs):
+// 0 público · 1 loopback · 2 privada RFC1918 · 3 link-local
+// 4 nome .localhost/.local · 5 não especificado (0.0.0.0/::)
+// 6 única local IPv6 (fc00::/7)
+//
+// A porta é fato do pedido, não exceção: o destino local é recusado em
+// qualquer porta — a do modelo local (11434) ou qualquer outra. Origem
+// local (1) não autoriza destino local; destino público é permitido
+// venha a origem de onde vier. Estado fora do contrato nega em falha
+// fechada, com motivo nomeado — nunca uma recusa silenciosa.
+priv const MOTIVO_DESTINO_LOCAL: u32 = 1
+priv const MOTIVO_FORA_DO_CONTRATO: u32 = 2
+
+@repr(C) @derive(Copy)
+pub struct DestinoLocalPlan {
+    allow: u32 = 0
+    reason: u32 = 0
+}
+
+@export("walden_destino_local_v1")
+pub fn destino_local(classe: u32, porta: u32, origem: u32) -> DestinoLocalPlan {
+    if classe > 6 || porta > 65535 || origem > 1 {
+        return DestinoLocalPlan { allow: 0, reason: MOTIVO_FORA_DO_CONTRATO }
+    }
+    // Destino público: a navegação segue como antes, venha a origem de
+    // onde vier.
+    if classe == 0 { return DestinoLocalPlan { allow: 1, reason: 0 } }
+    // Destino local (1..=6): recusado em qualquer porta, com origem
+    // local ou não.
+    DestinoLocalPlan { allow: 0, reason: MOTIVO_DESTINO_LOCAL }
+}

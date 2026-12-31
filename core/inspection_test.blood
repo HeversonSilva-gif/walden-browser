@@ -22,6 +22,7 @@ test "a late single reply cannot empty a newer slot or authorize a navigated pag
     assert inspect(mut state, tabs, [], mut holds, mut batch, mut rows, mut pending, [], [], start).ticket == 130
     reply.ticket = 130
     reply.generation = 13
+    reply.risk = PAGE_REPORT
     let valid = inspect(mut state, tabs, [], mut holds, mut batch, mut rows, mut pending, [], [], reply)
     assert valid.pause == 2 && valid.remember == 1
     assert inspect(mut state, tabs, [], mut holds, mut batch, mut rows, mut pending, [], [], reply).pause == 0
@@ -68,12 +69,55 @@ test "an outstanding leave owns its reply and preempts any release decision" {
     reply.ticket = 21
     reply.generation = 5
     reply.current = 5
-    reply.risk = 1
+    reply.risk = PAGE_REPORT + 1
     let held = inspect(mut state, tabs, [], mut holds, mut batch, mut rows, mut pending, page, page, reply)
     assert held.review == 1 && held.run == 0 && pending.edits == 1
     let expired = InspectEvent { kind: LEAVE_ACCEPT, ticket: pending.series, now_ns: pending.until_ns }
     let stop = inspect(mut state, tabs, [], mut holds, mut batch, mut rows, mut pending, page, page, expired)
     assert stop.cancelled == 1 && stop.run == 0 && pending.verb == 0
+}
+
+test "an unchanged form is clean and an unknown form counts as unsaved" {
+    assert page_risk(PAGE_REPORT) == 0
+    assert page_risk(PAGE_REPORT + 1) == 1
+    assert page_risk(PAGE_REPORT + 2) == 1
+    assert page_risk(PAGE_REPORT + 3) == 1
+    assert page_risk(PAGE_REPORT + 4) == 2
+    assert page_risk(PAGE_REPORT + 5) == 3
+    assert page_risk(PAGE_REPORT + 8) == 4
+    assert page_risk(0) == UNVERIFIED && page_risk(1) == UNVERIFIED && page_risk(8) == UNVERIFIED
+    let state = Session { active: 1, panel: RESOURCES }
+    let tabs = [Tab { id: 2, space: 1 }]
+    let holds = [SleepReview {}]
+    let rows = Vec.new<Candidate>()
+    let batch = Sweep {}
+    let pending = Leave {}
+    let start = InspectEvent { kind: SLEEP_REQUEST, id: 2, current: 4, next: 40 }
+    assert inspect(mut state, tabs, [], mut holds, mut batch, mut rows, mut pending, [], [], start).probe == 2
+    let reply = InspectEvent { kind: SLEEP_REPORT, id: 2, ticket: 40, generation: 4, current: 4, risk: PAGE_REPORT + 2 }
+    let held = inspect(mut state, tabs, [], mut holds, mut batch, mut rows, mut pending, [], [], reply)
+    assert held.pause == 0 && holds[0].id == 2 && holds[0].risk == 1
+}
+
+test "leaving asks again when the page cannot say whether the form changed" {
+    let state = Session { active: 3 }
+    let tabs = [Tab { id: 3, space: 1 }]
+    let holds = [SleepReview {}]
+    let rows = Vec.new<Candidate>()
+    let batch = Sweep {}
+    let pending = Leave {}
+    let page = [LeavePage { id: 3, generation: 9, ready: 1 }]
+    let start = InspectEvent { kind: LEAVE_CLOSE, id: 3, next: 55 }
+    assert inspect(mut state, tabs, [], mut holds, mut batch, mut rows, mut pending, page, page, start).probe == 3
+    let reply = InspectEvent { kind: SLEEP_REPORT, id: 3, ticket: 55, generation: 9, current: 9, risk: PAGE_REPORT + 2 }
+    let held = inspect(mut state, tabs, [], mut holds, mut batch, mut rows, mut pending, page, page, reply)
+    assert held.review == 1 && held.run == 0 && pending.edits == 1 && pending.unknown == 0
+    let clean_state = Session { active: 3 }
+    let clean_pending = Leave {}
+    assert inspect(mut clean_state, tabs, [], mut holds, mut batch, mut rows, mut clean_pending, page, page, start).probe == 3
+    reply.risk = PAGE_REPORT
+    let left = inspect(mut clean_state, tabs, [], mut holds, mut batch, mut rows, mut clean_pending, page, page, reply)
+    assert left.run == LEAVE_CLOSE && left.review == 0 && clean_pending.verb == 0
 }
 
 test "the resources buttons keep the ticket and cannot suspend a different tab or a new player" {

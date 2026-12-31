@@ -165,13 +165,13 @@ priv fn review_deadlines(mut plan: WakePlan, state: Session, tabs: [Tab], now: u
 
 priv fn sleep_warning(risk: u32) -> str {
     match risk {
-        1 => "Esta aba tem campos de edição. Salve seu trabalho antes de suspender.",
+        1 => "Esta aba tem um formulário alterado. Salve seu trabalho antes de suspender.",
         2 => "Há mídia em reprodução. Suspender interrompe o áudio ou o vídeo.",
-        3 => "Há edição e mídia em reprodução. Suspender perde as alterações e interrompe a mídia.",
+        3 => "Há um formulário alterado e mídia em reprodução. Suspender perde as alterações e interrompe a mídia.",
         4 => "Há conteúdo incorporado que o Walden não consegue verificar.",
-        5 => "Há edição e conteúdo incorporado. Salve seu trabalho antes de suspender.",
+        5 => "Há um formulário alterado e conteúdo incorporado. Salve seu trabalho antes de suspender.",
         6 => "Há mídia e conteúdo incorporado. Suspender interrompe a reprodução.",
-        7 => "Há edição, mídia e conteúdo incorporado. Salve seu trabalho antes de suspender.",
+        7 => "Há um formulário alterado, mídia e conteúdo incorporado. Salve seu trabalho antes de suspender.",
         _ => "A página não respondeu à verificação. Suspender pode perder trabalho ou interromper mídia.",
     }
 }

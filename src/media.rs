@@ -106,26 +106,39 @@ pub fn position(hit: Option<u64>) -> String {
     )
 }
 
-// A manual suspension can interrupt editing, a call or playback. Only
-// flags and the normal position sample leave the renderer. Never inspect
-// field contents for passwords, files or embedded documents.
+// Leaving or suspending can discard a changed form, a call or playback.
+// The page compares each control with its own start value and returns only
+// a report. Field text, passwords and file names stay inside the document.
+// 16 is a clean page. Blood decides whether an unknown form counts as changed.
 pub fn inspect() -> String {
     format!(
         r#"(() => {{
         const sample = {};
-        const elements = document.querySelectorAll('*');
-        if (elements.length > 20000) return [...sample, 8];
-        for (const el of elements) {{
-            // Shadow content is not reliably inspectable, including closed
-            // roots on custom elements. No text is read from any control.
-            if (el.shadowRoot || el.localName.includes('-')) return [...sample, 8];
-        }}
-        const edits = document.designMode === 'on' || !!document.querySelector(
-            'input:not([type=hidden]):not([type=button]):not([type=submit]):not([type=reset]),textarea,select,[contenteditable]:not([contenteditable=false])');
-        const playing = Array.from(document.querySelectorAll('audio,video')).some(
-            el => (!el.paused && !el.ended) || el.srcObject != null);
-        const embedded = !!document.querySelector('iframe,frame,object,embed');
-        return [...sample, Number(edits) + 2 * Number(playing) + 4 * Number(embedded)];
+        try {{
+            const elements = document.querySelectorAll('*');
+            if (elements.length > 20000) return [...sample, 8];
+            for (const el of elements) {{
+                // Shadow roots and custom elements cannot be compared reliably.
+                if (el.shadowRoot || el.localName.includes('-')) return [...sample, 8];
+            }}
+            let form = document.designMode === 'on' ? 2 : 0;
+            for (const el of document.querySelectorAll('input,textarea,select,[contenteditable]')) {{
+                const name = el.localName;
+                if (name === 'select') {{
+                    for (const option of el.options || []) if (!!option.selected !== !!option.defaultSelected) form = 1;
+                }} else if (name === 'textarea' && el.value !== el.defaultValue) form = 1;
+                else if (name === 'input') {{
+                    const type = String(el.type || 'text').toLowerCase();
+                    if (type === 'checkbox' || type === 'radio') {{ if (!!el.checked !== !!el.defaultChecked) form = 1; }}
+                    else if (type === 'file') {{ if (el.files && el.files.length) form = 1; }}
+                    else if (type !== 'hidden' && type !== 'button' && type !== 'submit' && type !== 'reset' && type !== 'image' && el.value !== el.defaultValue) form = 1;
+                }} else if (String(el.getAttribute('contenteditable') || 'true').toLowerCase() !== 'false' && form === 0) form = 2;
+            }}
+            const playing = Array.from(document.querySelectorAll('audio,video')).some(
+                el => (!el.paused && !el.ended) || el.srcObject != null);
+            const embedded = !!document.querySelector('iframe,frame,object,embed');
+            return [...sample, 16 + form + 4 * Number(playing) + 8 * Number(embedded)];
+        }} catch (e) {{ return [...sample, 8]; }}
     }})()"#,
         position(None)
     )

@@ -271,18 +271,22 @@ priv fn historico_board(mut doc: Document, state: BoardState) {
     }
     let days = state.history_days
     paragraph(mut doc, "O histórico guarda os endereços que você visitou neste espaço, sem consultas nem fragmentos. Fica só neste computador, protegido pela sua conta do Windows, e some quando expira ou quando você limpa.")
-    let toggle = store_label(mut doc, if days == 0 { "Não registrar páginas visitadas" } else { "Registrar páginas visitadas" })
+    // The label names what the box does in both states; the state shows in
+    // the check itself. With the record off, the window row has nothing to
+    // say and stays out of the panel.
+    let toggle = store_label(mut doc, "Registrar páginas visitadas")
     doc.rows.push(BoardRow { widget: 11, label: toggle, style: visual_flag(days != 0) })
-    let window_label = match days {
-        0 => "Janela de retenção: desligada",
-        7 => "Manter por 7 dias",
-        30 => "Manter por 30 dias",
-        90 => "Manter por 90 dias",
-        _ => "Manter por 365 dias",
+    if days != 0 {
+        let window_label = match days {
+            7 => "Manter por 7 dias",
+            30 => "Manter por 30 dias",
+            90 => "Manter por 90 dias",
+            _ => "Manter por 365 dias",
+        }
+        let next_days = match days { 7 => 30, 30 => 90, 90 => 365, _ => 7 }
+        let window = store_label(mut doc, window_label)
+        doc.rows.push(BoardRow { widget: 10, action: HIST_WINDOW, argument: next_days, label: window })
     }
-    let next_days = match days { 0 => 90, 7 => 30, 30 => 90, 90 => 365, _ => 7 }
-    let window = store_label(mut doc, window_label)
-    doc.rows.push(BoardRow { widget: 10, action: HIST_WINDOW, argument: next_days, label: window })
     button(mut doc, HIST_CLEAR, "Limpar agora")
     rule(mut doc)
     doc.rows.push(BoardRow { widget: 12, action: 11 })

@@ -156,6 +156,15 @@ impl Interface {
             updates: Default::default(),
         };
         ui.load_journal();
+        // The window kept measuring while the browser was closed: opening
+        // drops what it already retires, before any panel shows the list.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        if ui.historico.expire(now) > 0 {
+            ui.save_historico();
+        }
         if let Some(w) = warning {
             ui.toast(w)
         } else if ui.historico_sealed {
@@ -225,6 +234,12 @@ impl Interface {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
+        // A clock set backwards must not wedge the journal: every stored
+        // time folds up to the new visit's moment, keeping newest-first
+        // order, and recording resumes.
+        for entry in &mut self.historico.entries {
+            entry.at = entry.at.min(now);
+        }
         let flags = crate::model::historico::Visit {
             query: url.query().is_some(),
             fragment: url.fragment().is_some(),
@@ -273,26 +288,54 @@ impl Interface {
     // host applies them to its copy of the policy and persists it.
     pub(crate) fn history_action(&mut self, code: u32, arg: u32) {
         match code {
-            crate::model::historico::HIST_CLEAR => self.historico.entries.clear(),
+            crate::model::historico::HIST_CLEAR => {
+                // The panel promises "neste espaço": the clear retires only
+                // the records of the space whose panel it is.
+                if arg == 0 || arg > 3 {
+                    return;
+                }
+                self.historico.entries.retain(|entry| entry.space != arg);
+                // The file leaves with the records: an unreadable archive
+                // must not keep failing every later write. Warn when the
+                // removal fails; the replacement below still carries the
+                // other spaces' records when the file was readable.
+                if self.storage.remove_historico().is_ok() {
+                    self.historico_sealed = false;
+                } else if self.historico_sealed {
+                    self.toast("Não foi possível remover o arquivo do histórico.");
+                }
+            }
             crate::model::historico::HIST_TOGGLE => {
                 if arg > 1 {
                     return;
                 }
+                // Turning the record back on revives the chosen window,
+                // not a default one: the window lives outside the switch.
                 self.historico.days = match (arg, self.historico.days) {
-                    (1, 0) => 90,
+                    (1, 0) => self.historico.window,
                     (1, days) => days,
                     _ => 0,
                 };
             }
             crate::model::historico::HIST_WINDOW => {
                 if arg == 7 || arg == 30 || arg == 90 || arg == 365 {
-                    self.historico.days = arg;
+                    self.historico.window = arg;
+                    if self.historico.days != 0 {
+                        self.historico.days = arg;
+                    }
                 } else {
                     return;
                 }
             }
             _ => return,
         }
+        // Opening and changing the option drop what the window already
+        // retires — with the record off, the window keeps measuring.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        self.historico.expire(now);
         self.save_historico();
     }
     pub(crate) fn review_action(&mut self, kind: u32, arg: u32) -> Option<Command> {

@@ -3,7 +3,8 @@
 //! que toca o disco ou expõe um privilégio pergunta à regra Blood
 //! `walden_privado_v1` (core/privado.blood) antes de agir: a cópia de
 //! recuperação, a recuperação em si, o histórico, a sessão salva, o vídeo
-//! flutuante e o seletor de arquivos. A falha é fechada em todos os casos.
+//! flutuante, o seletor de arquivos e o trecho que o agente local levaria.
+//! A falha é fechada em todos os casos.
 use super::{HOST_ORIGIN, Id, checked, ffi, gate};
 
 // Comando do host, espelhado em core/privado.blood e core/domain_keys.blood:
@@ -12,7 +13,8 @@ pub(crate) const PRV_OPEN: u32 = 200;
 
 // Tipos de operação, na ordem do contrato do núcleo: 1 cópia de recuperação,
 // 2 recuperação, 3 histórico, 4 sessão salva, 5 vídeo flutuante, 6 seletor de
-// arquivos (downloads), 7 descarte ao fechar, 8 abrir.
+// arquivos (downloads), 7 descarte ao fechar, 8 abrir, 9 trecho da página
+// para o agente local.
 pub(crate) const KIND_CHECKPOINT: u32 = 1;
 pub(crate) const KIND_RESTORE: u32 = 2;
 pub(crate) const KIND_HISTORY: u32 = 3;
@@ -21,6 +23,7 @@ pub(crate) const KIND_PIP: u32 = 5;
 pub(crate) const KIND_DOWNLOAD: u32 = 6;
 pub(crate) const KIND_DISCARD: u32 = 7;
 pub(crate) const KIND_OPEN: u32 = 8;
+pub(crate) const KIND_AGENT: u32 = 9;
 
 #[derive(Default)]
 pub(crate) struct Decision {
@@ -83,19 +86,20 @@ mod tests {
             KIND_SESSION,
             KIND_PIP,
             KIND_DOWNLOAD,
+            KIND_AGENT,
         ] {
             assert_eq!(decide(kind, true).allow, 0, "{kind}");
             assert_eq!(decide(kind, true).reason, 3, "{kind}");
         }
         // Fora do contrato: tipo de operação desconhecido falha fechado.
         assert_eq!(decide(0, true).reason, 1);
-        assert_eq!(decide(9, true).reason, 1);
+        assert_eq!(decide(10, true).reason, 1);
         assert_eq!(decide(4294967295, true).reason, 1);
     }
 
     #[test]
     fn a_public_tab_keeps_every_behavior_and_closing_discards() {
-        for kind in 1..=KIND_OPEN {
+        for kind in 1..=KIND_AGENT {
             assert_eq!(decide(kind, false).allow, 1, "{kind}");
             assert_eq!(decide(kind, false).reason, 0, "{kind}");
         }

@@ -6,6 +6,12 @@ use crate::{
 
 const LIBRARY_ERROR: &str = "Não foi possível gravar no perfil local.";
 
+// O trecho sai só quando o plano do núcleo o inclui E a regra do modo
+// privado permite o canal do agente: dois donos de decisão, o host aplica.
+fn excerpt_included(include_excerpt: u32, decision: privado::Decision) -> bool {
+    include_excerpt != 0 && decision.allow != 0
+}
+
 impl Browser {
     pub(super) fn capture_note(&mut self, id: Id, hit: Option<u64>) {
         self.ui.note_source = self.link(id);
@@ -655,7 +661,16 @@ impl Browser {
             let model = self.ui.storage.profile.agent_model.trim().to_owned();
             let query = self.ui.agent_query.trim().to_owned();
             let mut excerpt = std::mem::take(&mut self.ui.selection);
-            if plan.include_excerpt == 0 {
+            // O trecho da aba é o que a regra do modo privado governa aqui:
+            // KIND_AGENT é consultado antes de qualquer envio, então em aba
+            // privada o trecho não sai, o aviso nomeia o que aconteceu e a
+            // pergunta sem trecho segue — o painel permanece aberto.
+            let private = self.ui.model.privado.is(id);
+            let decision = privado::decide(privado::KIND_AGENT, private);
+            if !excerpt_included(plan.include_excerpt, decision) {
+                if plan.include_excerpt != 0 && !excerpt.is_empty() {
+                    self.ui.toast(crate::ui::EXCERPT_WITHHELD);
+                }
                 excerpt.clear();
             }
             self.ui.answer.clear();
@@ -919,5 +934,15 @@ mod tests {
         assert_eq!(choices(&model, 1), [2, 53, 56, 57]);
         assert!(model.apply(Action(op::SELECT, first)));
         assert_eq!(choices(&model, 1), [2, 53, 56, 57, 59]);
+    }
+
+    // O caminho READ|STOP|ASK (exchange, ramo plan.submit) consulta a regra
+    // do modo privado antes de incluir o trecho: em aba privada o trecho
+    // não sai mesmo com o plano pedindo inclusão; em aba comum segue.
+    #[test]
+    fn the_private_tab_rule_gates_the_agent_excerpt_before_it_leaves() {
+        assert!(!excerpt_included(1, privado::decide(privado::KIND_AGENT, true)));
+        assert!(excerpt_included(1, privado::decide(privado::KIND_AGENT, false)));
+        assert!(!excerpt_included(0, privado::decide(privado::KIND_AGENT, false)));
     }
 }

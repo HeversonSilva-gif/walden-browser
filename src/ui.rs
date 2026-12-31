@@ -10,6 +10,11 @@ use std::{
 };
 use url::Url;
 
+// Aviso do modo privado no caminho do agente: o trecho selecionado não sai
+// da aba; a pergunta sem trecho segue funcionando e o painel permanece
+// aberto. A decisão é da regra walden_privado_v1 (core/privado.blood).
+pub(crate) const EXCERPT_WITHHELD: &str = "Trecho não enviado em aba privada.";
+
 #[derive(Default)]
 pub struct Info {
     pub title: String,

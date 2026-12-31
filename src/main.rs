@@ -14,6 +14,7 @@ mod model;
 mod network;
 mod page;
 mod panels;
+mod permissions;
 mod resources;
 mod smoke;
 mod store;
@@ -44,6 +45,9 @@ enum Wake {
     Servo,
     Repaint(Instant),
     Document(Id, u64),
+    // A first permission denial from a live page: the delegate already
+    // denied it; the host records the decision so the panel can show it.
+    Permission(Id, u64, u32, String),
     Context(Id, u64, u64, PhysicalPosition<f64>, Option<u32>),
     Float(Id, u64, u64, bool),
     Selection(Id, u64, u64, String),

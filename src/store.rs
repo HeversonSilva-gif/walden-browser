@@ -30,6 +30,21 @@ pub struct Note {
     pub space: u32,
 }
 
+// Uma decisão persistida por origem (esquema://host:porta), para uma das
+// features expostas pelo núcleo (1 câmera, 2 microfone, 3 notificações,
+// 4 geolocalização). O estado segue o contrato de walden_permissao_v1:
+// 1 permitido, 2 negado — a ausência do registro é a negação padrão.
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+pub struct PermissionRule {
+    pub origin: String,
+    pub feature: u8,
+    pub state: u8,
+}
+
+// Teto de decisões registradas: pedidos negados de origens desconhecidas
+// criam registros sozinhos, e o perfil tem teto próprio de 16 MiB.
+pub(crate) const MAX_PERMISSIONS: usize = 500;
+
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct Research {
     pub label: String,
@@ -49,6 +64,7 @@ pub struct Profile {
     pub notes: Vec<Note>,
     pub sessions: Vec<Research>,
     pub exceptions: Vec<String>,
+    pub permissions: Vec<PermissionRule>,
     pub agent_model: String,
     pub manual_updates: bool,
     pub last_update_check: u64,
@@ -203,6 +219,27 @@ mod tests {
             serde_json::from_str(r#"{"expanded":true,"agent_model":"local"}"#).unwrap();
         assert!(old.expanded && old.agent_model == "local");
         assert!(!old.manual_updates && old.last_update_check == 0);
+    }
+
+    #[test]
+    fn profiles_without_permissions_default_to_no_saved_decisions() {
+        // A profile written before the field migrates to the default: no
+        // saved decisions, which keeps the default denial everywhere.
+        let old: Profile =
+            serde_json::from_str(r#"{"expanded":true,"exceptions":["local.invalid"]}"#).unwrap();
+        assert!(old.permissions.is_empty());
+        let with: Profile = serde_json::from_str(
+            r#"{"permissions":[
+                {"origin":"https://exemplo.invalid","feature":1,"state":2},
+                {"origin":"http://localhost:8000","feature":4,"state":1}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(with.permissions.len(), 2);
+        assert_eq!((with.permissions[0].origin.as_str(), with.permissions[0].feature, with.permissions[0].state),
+            ("https://exemplo.invalid", 1, 2));
+        assert_eq!((with.permissions[1].origin.as_str(), with.permissions[1].feature, with.permissions[1].state),
+            ("http://localhost:8000", 4, 1));
     }
 
     #[test]

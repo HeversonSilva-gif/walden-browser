@@ -5,7 +5,7 @@ use crate::{
     media,
     model::{self, Id, PendingFrame, Surface, document, timing, web_url},
     network::Shield,
-    permissions::Permissions,
+    permissions::{self, Permissions},
     store::Link,
 };
 use servo::{

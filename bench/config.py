@@ -8,13 +8,17 @@ import re
 ROOT=Path(__file__).resolve().parents[1]
 BROWSERS=("Walden","Zen","Firefox","Brave","Chrome")
 
+# Páginas por cenário. A verificação de visibilidade e a validação do relatório
+# derivam a contagem esperada daqui, em vez de fixar 1 ou 5 páginas.
+PAGES_PER_SCENARIO={"single":1,"five":5,"twenty":20,"fifty":50,"video":1}
+
 
 def one_visible_page(row):
     """Require one foreground document, regardless of which tab started first."""
     if row.get("display_interrupted"):
         return False
     states = [doc.get("visible") for doc in row.get("docs", ())]
-    count = 5 if row.get("scenario") == "five" else 1
+    count = PAGES_PER_SCENARIO.get(row.get("scenario"), 1)
     return len(states) == count and states.count("visible") == 1 and states.count("hidden") == count - 1
 
 
@@ -64,12 +68,22 @@ def locate(name,folder):
                      "Chrome":"Google/Chrome/Application/chrome.exe"}[name]
 
 
-def settings(name,folder,urls):
+def reset_profile(folder,name,cold):
+    """Perfil da série; a fria recria a pasta a cada chamada (por tentativa)."""
+    profile=folder/"profiles"/(name+("-fria" if cold else "-clean"))
+    if cold and profile.exists():
+        # Um perfil parcialmente antigo invalidaria a partida a frio, então a
+        # remoção falha visivelmente em vez de seguir com sobras de perfil.
+        shutil.rmtree(profile)
+    profile.mkdir(parents=True,exist_ok=True)
+    return profile
+
+
+def settings(name,folder,urls,cold=False):
     exe=locate(name,folder)
     if not exe.is_file():
         raise FileNotFoundError(exe)
-    profile=folder/"profiles"/(name+"-clean")
-    profile.mkdir(parents=True,exist_ok=True)
+    profile=reset_profile(folder,name,cold)
     env=os.environ.copy()
     argv=[str(exe)]
     if name=="Walden":

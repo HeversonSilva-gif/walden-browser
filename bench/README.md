@@ -84,12 +84,45 @@ Duas colunas do `resumo.csv` merecem atenção neste registro:
 
 Registre o resultado na seção de baseline do [VALIDACAO.md](../VALIDACAO.md), usando o modelo que está lá. O baseline da `main` é provisório: mudanças de isolamento e de inicialização ainda não mescladas alteram os números, então repita a medição após cada lote de mesclas.
 
+## Séries de muitas abas e de partida fria
+
+O padrão da bateria permanece 1 aba, 5 abas e vídeo. Duas séries extras existem e só entram quando pedidas em `--scenarios`:
+
+- **`twenty` (20 abas)** abre vinte páginas locais idênticas às de cinco abas. A verificação de visibilidade continua exigindo exatamente uma página visível; a contagem esperada vem do próprio cenário. A abertura passa a esperar as vinte cargas — aumente `--timeout` se o conjunto não completar no prazo usado.
+- **`fifty` (50 abas)** segue a mesma mecânica e fica **opcional**: a máquina decide pelos limiares de memória. O ensaio recusa o início com menos de 1.500 MiB de RAM disponível ou 2.000 MiB de margem de compromisso, e interrompe a tentativa abaixo de 450 MiB de RAM livre ou 600 MiB de margem durante a coleta. Uma série de 50 abas que falha por memória não é defeito do protocolo — registre o resultado como limitação da máquina.
+
+```powershell
+python -B bench\run.py --wait-display --session $sessao --out .tools\abas20.jsonl --scenarios twenty --rounds 5 --timeout 60
+python -B bench\report.py .tools\abas20.jsonl --out resultados-abas20
+```
+
+O relatório exige o retângulo completo (navegadores × rodadas) apenas dos cenários presentes nos arquivos informados, então uma série de 20 abas vale sozinha. O `resumo.csv` traz as linhas "20 abas" (e "50 abas", quando medida) com as mesmas colunas. O critério formal de CPU em repouso (até 0,5%) permanece calibrado para os cenários de 1 e 5 abas medidos no baseline; nas linhas de 20 e 50 abas a coluna sai vazia.
+
+### Partida fria e cache aquecido
+
+A opção `--cold` recria o perfil do navegador antes de cada tentativa, em uma pasta própria (`-fria`), sem tocar os perfis aquecidos (`-clean`) da série padrão. As duas séries respondem perguntas diferentes:
+
+| Série | Perfil | O que o número afirma |
+| --- | --- | --- |
+| Aquecida (padrão) | Dedicado, criado uma vez e reaproveitado após o aquecimento | Uso repetido: caches do navegador já formados, perfis já escritos |
+| Fria (`--cold`) | Recriado a cada tentativa | Primeiro uso do perfil: criação de pastas, primeiras escritas, leitura sem caches do navegador |
+
+Nem a série fria limpa os caches do sistema operacional — o desenho do ensaio nunca força essa limpeza. "Fria" significa perfil novo, não máquina fria.
+
+```powershell
+python -B bench\run.py --wait-display --session $sessao --out .tools\fria.jsonl --cold --rounds 5 --timeout 45
+python -B bench\run.py --wait-display --session $sessao --startup --cold --out .tools\fria-abertura.jsonl --rounds 5 --timeout 45
+python -B bench\report.py .tools\fria.jsonl --startup-files .tools\fria-abertura.jsonl --out resultados-frio
+```
+
+Cada tentativa fria grava `cold: true` na medição e o relatório recusa misturar as séries no mesmo arquivo. As saídas marcam a série fria: os rótulos de cenário ganham o sufixo "(fria)" nos CSVs e o título do `Comparativo.html` indica "partida fria". Ao retomar com `--resume`, o arquivo informado precisa pertencer à mesma série (fria ou aquecida). Combinar `--cold` com `--scenarios twenty` é permitido; a confirmação de abertura continua aceitando apenas `single` e `five`.
+
 ## Desenho do ensaio
 
 - **Tela.** A opção `--wait-display` usa as [notificações de energia da sessão](https://learn.microsoft.com/en-us/windows/win32/api/powersetting/nf-powersetting-powersettingregisternotification) para aguardar a tela ligada antes de cada tentativa. Se a tela apagar ou escurecer durante o ensaio, a tentativa recebe `display_interrupted` e fica fora do resultado. A espera pode ser interrompida com `Ctrl+C`. O ensaio não altera o plano de energia nem simula atividade.
 - **Visibilidade.** No carregamento deve haver exatamente uma página com `document.visibilityState === "visible"`. Todas as demais devem informar `hidden`. O teste aceita qualquer posição da aba visível. Com a tela desligada, alguns navegadores podem ocultar todas as páginas ou suspender o vídeo. O coletor guarda as medições que perderam a visibilidade com `visibility_rejected` e exclui essas tentativas das medianas e da análise da primeira execução. O mesmo critério é aplicado ao retomar e ao reconstruir o relatório. Uma leitura no carregamento não comprova o estado da página durante o intervalo inteiro.
 - Cada processo inicia pela interface gráfica normal em uma área de trabalho separada, sem alternar a tela do usuário. A janela principal é ajustada para 1.240 × 800 antes da coleta de recursos. O conteúdo tem largura fixa de 920 pixels. A altura do layout e a escala precisam coincidir. A área útil de cada navegador pode variar.
-- Os cinco programas rodam um de cada vez. A ordem dos cenários e dos navegadores gira nas cinco rodadas. Cada navegador ocupa cada posição uma vez por cenário. Os perfis são dedicados e reaproveitados após o aquecimento. Não se força a limpeza dos caches do sistema operacional.
+- Os cinco programas rodam um de cada vez. A ordem dos cenários e dos navegadores gira nas cinco rodadas. Cada navegador ocupa cada posição uma vez por cenário. Os perfis são dedicados e reaproveitados após o aquecimento; na série fria (`--cold`) o perfil é recriado a cada tentativa, como descrito em [Partida fria e cache aquecido](#partida-fria-e-cache-aquecido). Não se força a limpeza dos caches do sistema operacional.
 - Para o Zen, os endereços são definidos como páginas de início apenas no perfil de teste. A passagem dos cinco endereços como links externos abria várias janelas. Os outros navegadores recebem os endereços como argumentos normais. Nos perfis de teste são suprimidos o primeiro uso e o pedido para tornar o programa padrão quando possível. Chrome e Brave recebem `--disable-background-mode` para encerrar processos em segundo plano com a janela.
 - O processo entra em um [Job Object do Windows](https://learn.microsoft.com/windows/win32/procthread/job-objects) antes de criar subprocessos. Ao final é pedido o fechamento das janelas do ensaio. Se restarem processos, o Windows encerra apenas os membros desse grupo. O indicador `graceful` informa se todos terminaram voluntariamente dentro do prazo.
 - Antes de iniciar, o medidor espera dois segundos consecutivos de CPU total em até 25%, pelo menos 1.500 MiB de RAM disponível e 2.000 MiB de margem de memória comprometida no Windows. Essa margem é o limite restante para novas alocações. Durante a coleta de recursos, uma queda abaixo de 450 MiB de RAM livre ou 600 MiB de margem interrompe a tentativa. Uma rodada com mais de 35% da CPU usada por outros processos durante a amostragem, menos de 1.000 MiB disponíveis ou cenário incompleto não entra nas medianas. O relatório exige cinco amostras válidas para cada combinação, sem duplicatas. As tentativas rejeitadas ficam disponíveis para inspeção.

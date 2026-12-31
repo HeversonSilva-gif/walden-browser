@@ -7,6 +7,8 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+from config import PAGES_PER_SCENARIO
+
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
 
 PAGE = r"""<!doctype html>
@@ -144,8 +146,10 @@ class Handler(BaseHTTPRequestHandler):
         at=time.perf_counter()
         context,path=self.route()
         parts=(path or "").split("/")
+        # O índice da página vem do caminho e precisa coincidir com uma página
+        # preparada para a sessão atual, sem lista fixa de 1 a 5.
         if (len(parts)!=3 or parts[0]!="data" or parts[1] not in ("load","task","clock","error")
-            or parts[2] not in ("1","2","3","4","5")):
+            or not context or f"page{parts[2]}" not in context["pages"]):
             return self.reply(404)
         try:
             size=int(self.headers["Content-Length"])
@@ -185,6 +189,7 @@ class Lab(ThreadingHTTPServer):
         media=('<video muted playsinline preload="auto" loop width="800" height="450" src="@BASE@/clip.webm"></video>'
                if kind=="video" else '<img alt="Montanhas" width="920" height="185" src="@BASE@/scene.webp">')
         html=PAGE.replace("@MEDIA@",media).replace("@BASE@",base).replace("@KIND@",kind)
-        pages={f"page{i}":html.replace("@INDEX@",str(i)).encode() for i in range(1,6 if kind=="five" else 2)}
+        pages={f"page{i}":html.replace("@INDEX@",str(i)).encode()
+               for i in range(1,PAGES_PER_SCENARIO[kind]+1)}
         self.work={"base":base,"pages":pages,"events":[]}
         return [f"http://{self.host_header}{base}/{p}" for p in pages]

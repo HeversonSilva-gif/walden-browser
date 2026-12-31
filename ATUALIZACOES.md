@@ -20,6 +20,10 @@ Os processos que renderizam páginas nasceram, desde esta versão, dentro de um 
 
 O painel **⋯ → Histórico** passa a registrar os endereços visitados por espaço, sem consultas nem fragmentos, em `historico-v1.dat` — a mesma pasta, a mesma proteção DPAPI e o mesmo bloqueio de instância do perfil. A política de retenção (90 dias e 5.000 registros por padrão, com opt-out no painel) é regra em Blood; a interface só aplica. A decisão de revisar e mesclar continua do mantenedor.
 
+### Permissões por origem
+
+As quatro permissões expostas — câmera, microfone, notificações e geolocalização — passam a ter decisão persistida por origem (`esquema://host:porta`), decidida pela regra Blood `walden_permissao_v1` (`core/permissoes.blood`): sem decisão salva, a resposta é não. A primeira negação de uma origem aparece no painel **⋯ → Opções → Permissões**, onde é possível permitir, negar de novo ou revogar; a decisão vive no perfil protegido pela DPAPI. As demais features do motor seguem com negação incondicional. Mudanças de decisão de permissão exigem revisão específica do mantenedor, declarada como pré-condição no PR. A decisão de revisar e mesclar continua do mantenedor.
+
 ### De onde vêm os pacotes
 
 | Configuração do portátil | Comportamento |

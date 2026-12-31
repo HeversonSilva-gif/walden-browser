@@ -240,3 +240,23 @@ O menu da página (botão direito) ganhou **Salvar página como imagem**: a perm
 10. Registre o resultado nesta seção, com data e versão do binário.
 
 Até essa execução, o resultado da captura segue **não confirmado**.
+
+## Downloads indisponíveis com aviso (em validação)
+
+Navegações da própria aba que parecem download são recusadas com o aviso **“Downloads indisponíveis nesta versão.”** em vez de página vazia. A decisão é da regra Blood `walden_download_v1` (`core/download.blood`): quadro principal com sinal de extensão de download nega com motivo nomeado; quadro principal sem sinal navega como antes; navegação de quadro embutido passa intacta (só o quadro principal é avaliado); esquema não web segue o comportamento existente; estado desconhecido nega em falha fechada. O sinal vem de uma lista conservadora de extensões mantida no host (`src/model/download.rs`): instaladores e pacotes (exe, msi, msix, msp, bat, cmd), arquivos compactados (zip, rar, 7z, gz, tgz, bz2, xz, tar) e imagens de disco (iso, dmg, apk) — páginas comuns (html, png, pdf, mp4) nunca recebem o sinal. **Limitação declarada:** o Walden não baixa arquivos nesta versão — o motor Servo 0.9.0 não expõe callback de download (`WebViewDelegate` e `EmbedderMsg` completos sem download; `Content-Disposition` é cabeçalho de resposta e invisível ao embedder — verificado nas fontes publicadas), e salvar bytes exigiria reimplementar a rede no aplicativo, rejeitável.
+
+**O que foi verificado no sandbox (Linux):** 72 testes Python dos scripts, `python -B scripts/revisar.py --indice` sem alertas, `git diff --cached --check`. `blood check`/`blood test`, `cargo test` e `cargo fmt --check` não rodam neste sandbox (sem toolchain Windows; `.obvious/obvious.md`).
+
+**O que falta (execução em Windows x64):** `blood check` e `blood test` da regra nova (`walden_download_v1`; casos em `core/download_test.blood`); `cargo test` dos testes novos (`the_download_navigation_is_refused_with_the_named_reason`, `ordinary_navigation_is_unchanged`, `the_host_extension_list_is_covered_by_the_rule_cases` e `an_unknown_state_fails_closed`, em `src/model/download.rs`); `cargo fmt --check`; o comportamento real do motor ao recusar a navegação e os falsos positivos da heurística em sites reais — só em Windows.
+
+**Evidências de interface (procedimento em Windows, com dados fictícios; não executado no sandbox):**
+
+1. Numa página de testes local, clique num link cujo endereço termina em `.zip`: o aviso “Downloads indisponíveis nesta versão.” aparece e o navegador permanece na página anterior — nenhuma página vazia, nenhum arquivo gravado.
+2. Clique num link de página comum (`pagina.html`) servido no mesmo site: a navegação acontece como antes (sem aviso).
+3. Navegue a um endereço com extensão de download dentro de um quadro embutido (`iframe`): o quadro navega sem aviso — só o quadro principal é avaliado.
+4. Clique num link de download real na internet (por exemplo, o instalador de outra ferramenta): registre o que o motor faz após a recusa e se o aviso aparece uma única vez.
+5. Use sites reais que servem páginas por URLs com extensão (relatórios `.zip`-like, rotas de aplicação) e registre os falsos positivos da heurística: se forem intoleráveis, o recurso se reduz ao aviso sem heurística — ou à limitação declarada —, decisão registrada do mantenedor.
+6. Repita com a barra compacta e expandida, janela estreita e escala de tela alterada; confira teclado, foco visível, contraste e acentos no aviso.
+7. Registre o resultado nesta seção, com data e versão do binário.
+
+Até essa execução, o resultado do consentimento de navegação suspeita segue **não confirmado**.

@@ -566,6 +566,7 @@ impl Interface {
             19 | 20 | 29 | 31 | 35 | 37..=42 | 44..=48 | 93..=95 => {
                 Command::Control(route.code, id)
             }
+            170..=172 if self.model.show(Panel::SiteData) => Command::Control(route.code, 0),
             111..=116 if self.model.show(Panel::InPage) => Command::Control(route.code, 0),
             121 if self.model.show(Panel::InPage) => {
                 self.editor = visual::Editor::SEARCH;

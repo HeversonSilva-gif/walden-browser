@@ -125,7 +125,7 @@ priv fn panel_control(panel: u32, row: BoardRow) -> VisualRoute {
     let allowed = match panel {
         1 => arg == 0 && (code == KEY_SAVE_NOTE || (code >= CANCEL_EDIT && code <= LINK_NOTE)),
         2 => arg == 0 && (code == READ_SELECTION || code == ASK_LOCAL || code == END_EXCHANGE),
-        3 => code == 41 && arg == 0,
+        3 => (code == 41 && arg == 0) || (code == 7 && arg == SITE_DATA_PANEL),
         5 => {
             if code == ACCEPT_RECOVERY {
                 row.widget == 10 && arg >= ENABLE_RECOVERY && arg <= DISABLE_RECOVERY
@@ -135,7 +135,7 @@ priv fn panel_control(panel: u32, row: BoardRow) -> VisualRoute {
         },
         6 => code == 4 && library_space(arg),
         7 => match code {
-            7 => arg == 6 || arg == 8 || arg == 9 || arg == 10 || arg == LOCATE_PANEL,
+            7 => arg == 6 || arg == 8 || arg == 9 || arg == 10 || arg == SITE_DATA_PANEL || arg == LOCATE_PANEL,
             8 | 9 => arg == 0,
             34 => arg == 1 || arg == 2,
             _ => false,
@@ -147,6 +147,7 @@ priv fn panel_control(panel: u32, row: BoardRow) -> VisualRoute {
             _ => false,
         },
         10 => (code == 36 && arg <= 1) || ((code == 35 || code == 37) && arg == 0),
+        SITE_DATA_PANEL => arg == 0 && (code == SITE_DATA_KEEP || code == SITE_DATA_CLEAR || code == SITE_DATA_CANCEL),
         _ => false,
     }
     if allowed { VisualRoute { code, arg } } else { VisualRoute {} }
@@ -169,6 +170,10 @@ pub fn panel_input(state: Session, row: BoardRow, slot: u32, mut target: VisualT
 priv fn panel_route(panel: u32, row: BoardRow, slot: u32) -> VisualRoute {
     let none = VisualRoute {}
     if panel == LOCATE_PANEL { return locate_route(row, slot) }
+    if panel == SITE_DATA_PANEL {
+        if slot == 0 && (row.widget == 4 || row.widget == 10) { return panel_control(panel, row) }
+        return none
+    }
     if panel == LEAVE_PANEL {
         if slot == 0 && row.widget == 4 && (row.action == LEAVE_CANCEL || row.action == LEAVE_ACCEPT) {
             return VisualRoute { code: row.action }

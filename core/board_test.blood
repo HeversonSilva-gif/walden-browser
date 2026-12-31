@@ -28,7 +28,7 @@ test "panels initialize a bounded, readable document for every mode" {
     let current = std.bytes.of_str("current")
     let empty = Vec.new<u8>()
     let tasks = Vec.new<BoardTask>()
-    for i in 1..11 {
+    for i in 1..12 {
         let state = BoardState { panel: i.to_u32(), space: 2, active: 1, update: UpdateInput { event: 0, installed: 1 } }
         let header = board(state, version, current, empty, tasks, mut rows, mut bytes)
         assert header.rows > 0 && header.rows < 40
@@ -38,6 +38,7 @@ test "panels initialize a bounded, readable document for every mode" {
             assert rows[j].widget >= 1 && rows[j].widget <= 15
             assert rows[j].label.start + rows[j].label.size <= header.bytes
         }
+        if i.to_u32() == SITE_DATA_PANEL { assert header.rows < 40 }
     }
     let small = Vec.filled<u8>(2, 45)
     let state = BoardState { panel: 7 }
@@ -88,6 +89,11 @@ test "menu carries the correct UTF-8 labels for presentation and pending updates
     assert read_label(bytes, rows[3].label) == "Atualização pronta"
     assert read_label(bytes, rows[5].label) == "Sair da apresentação"
     assert rows[3].action == 7 && rows[3].argument == 10 && rows[5].action == 9
+    let open = BoardState { panel: 7, update: UpdateInput { event: 0, ready: 1 } }
+    let menu = board(open, empty, empty, empty, tasks, mut rows, mut bytes)
+    assert menu.rows == 16
+    assert read_label(bytes, rows[3].label) == "Dados do site"
+    assert rows[3].action == 7 && rows[3].argument == SITE_DATA_PANEL
 }
 
 test "metrics distinguish unavailable, initial, partial and stable readings" {

@@ -613,7 +613,7 @@ impl Cache {
             // SAFETY: Task slots and both outputs are initialized and disjoint. A short loan
             // returns exact sizes; validate them before the single retry.
             let result = checked(unsafe {
-                ffi::walden_board_v18(
+                ffi::walden_board_v19(
                     &state,
                     version.as_ptr(),
                     version.len(),

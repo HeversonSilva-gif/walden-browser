@@ -98,8 +98,11 @@ test "presentation hides personal panels, cancels grants and allows leaving" {
     assert state.grant == 0 && state.panel == 0
     for i in 1..6 { assert step(mut state, mut tabs, 7, i.to_u32()) == 0 }
     assert step(mut state, mut tabs, 7, 9) == 0
+    assert step(mut state, mut tabs, 7, SITE_DATA_PANEL) == 0
     assert step(mut state, mut tabs, 7, 7) == 1
     assert step(mut state, mut tabs, 9, 0) == 1
+    assert step(mut state, mut tabs, 7, SITE_DATA_PANEL) == 1
+    assert state.panel == SITE_DATA_PANEL
     assert step(mut state, mut tabs, 7, 1) == 1
 }
 

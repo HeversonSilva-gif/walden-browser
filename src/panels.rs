@@ -233,6 +233,16 @@ impl Interface {
                 .any(|s| s == host)
                 .into();
             state.blocked = self.active().blocked;
+        } else if self.model.show(Panel::SiteData) {
+            let page = url::Url::parse(&self.active().url).ok().filter(crate::model::web_url);
+            state.site = page.is_some().into();
+            state.data_engine = self.site_data.engine.into();
+            state.data_site = self.site_data.known.into();
+            state.data_cookies = self.site_data.cookies_present.into();
+            state.data_local = self.site_data.local.into();
+            state.data_session = self.site_data.session.into();
+            state.data_confirm = self.site_data.confirm.into();
+            state.cookie_count = self.site_data.cookie_count;
         } else if self.model.show(Panel::Updates) || self.model.show(Panel::Options) {
             state.update = self.updates.input();
             state.update.automatic = (!self.storage.profile.manual_updates).into();
@@ -464,6 +474,9 @@ impl Interface {
             4 => &self.updates.report.as_ref()?.source,
             5 => &self.updates.report.as_ref()?.detail,
             6 => host,
+            10 => &self.site_data.origin,
+            11 => &self.site_data.site,
+            12 => &self.site_data.cookies,
             _ => return None,
         };
         Some(text.into())

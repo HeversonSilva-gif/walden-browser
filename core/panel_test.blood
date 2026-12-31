@@ -192,6 +192,14 @@ test "primary panel commands cannot cross into native replies or other panels" {
     assert panel_route(1, row, 0).code == 0
     row.action = REMOVE_SESSION
     assert panel_route(5, row, 0).code == 0
+    row.action = SITE_DATA_CLEAR
+    row.argument = 0
+    assert panel_route(SITE_DATA_PANEL, row, 0).code == SITE_DATA_CLEAR
+    assert panel_route(3, row, 0).code == 0
+    row.action = 7
+    row.argument = SITE_DATA_PANEL
+    assert panel_route(3, row, 0).code == 7
+    assert panel_route(7, row, 0).code == 7
     row.action = ACCEPT_RECOVERY
     assert panel_route(5, row, 0).code == 0
     row.argument = DISABLE_RECOVERY

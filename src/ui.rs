@@ -104,6 +104,14 @@ pub struct Interface {
     pub message: Option<(String, Instant)>,
     pub rail_start: usize,
     pub updates: crate::updates::Updates,
+    pub(crate) site_data: SiteDataView,
+}
+
+#[derive(Default)]
+pub(crate) struct SiteDataView {
+    pub origin: String, pub site: String, pub cookies: String, pub armed_origin: String,
+    pub cookies_present: bool, pub local: bool, pub session: bool,
+    pub confirm: bool, pub engine: bool, pub known: bool, pub cookie_count: u32,
 }
 
 impl Interface {
@@ -140,6 +148,7 @@ impl Interface {
             message: None,
             rail_start: 0,
             updates: Default::default(),
+            site_data: Default::default(),
         };
         ui.load_journal();
         if let Some(w) = warning {

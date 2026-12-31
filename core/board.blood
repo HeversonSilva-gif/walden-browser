@@ -64,6 +64,13 @@ pub struct BoardState {
     journal: Journal = Journal {}
     trend: MeterChange = MeterChange {}
     baseline: Measurement = Measurement {}
+    data_cookies: u32 = 0
+    data_local: u32 = 0
+    data_session: u32 = 0
+    data_confirm: u32 = 0
+    data_engine: u32 = 0
+    data_site: u32 = 0
+    cookie_count: u32 = 0
 }
 
 priv struct Document {
@@ -137,6 +144,9 @@ priv fn options_board(mut doc: Document, state: BoardState, version: str) {
         choice(mut doc, visual_open_panel(LOCATE_PANEL), "search", "Localizar na página  ·  Ctrl+F", 35.0, false)
     }
     choice(mut doc, visual_open_panel(6), "profile", "Trocar de espaço", 35.0, false)
+    if state.presentation == 0 {
+        choice(mut doc, visual_open_panel(SITE_DATA_PANEL), "shield", "Dados do site", 35.0, false)
+    }
     choice(mut doc, visual_open_panel(8), "meter", "Recursos e abas  ·  Shift+Esc", 35.0, false)
     let status = if state.update.ready != 0 { "Atualização pronta" } else { "Atualizações" }
     choice(mut doc, visual_open_panel(10), "download", status, 35.0, false)
@@ -324,6 +334,58 @@ priv fn shield_board(mut doc: Document, state: BoardState) {
     paragraph(mut doc, "O ajuste recarrega esta página. O filtro de rede usa a biblioteca do Brave com uma lista local reduzida.")
     rule(mut doc)
     paragraph(mut doc, "Câmera, microfone e localização ficam bloqueados nesta versão.")
+    rule(mut doc)
+    choice(mut doc, visual_open_panel(SITE_DATA_PANEL), "shield", "Dados do site", 35.0, false)
+}
+
+priv fn site_flag(present: u32) -> str {
+    if present != 0 { "presente" } else { "nenhum registro listado" }
+}
+
+priv fn site_data_board(mut doc: Document, state: BoardState) {
+    heading(mut doc, "Dados do site", "shield")
+    if state.presentation != 0 {
+        paragraph(mut doc, "Saia do modo apresentação para ver os cookies e os dados deste site.")
+        return
+    }
+    if state.site == 0 {
+        paragraph(mut doc, "Abra uma página HTTP ou HTTPS para ver e limpar os cookies e os dados da origem.")
+        return
+    }
+    caption(mut doc, "Origem desta página")
+    host_text(mut doc, 10)
+    caption(mut doc, "Site agrupado pelo motor")
+    host_text(mut doc, 11)
+    paragraph(mut doc, "Pessoal, Trabalho e Estudos ainda compartilham os cookies e os dados do motor. Limpar um site vale para os três espaços. Esta tela não separa os espaços.")
+    rule(mut doc)
+    if state.data_engine == 0 {
+        paragraph(mut doc, "O motor ainda não iniciou. Abra a página para o Walden listar os dados.")
+        return
+    }
+    if state.data_site == 0 {
+        paragraph(mut doc, "O motor não lista cookies nem armazenamento para este site. Nada será apagado.")
+        return
+    }
+    let cookies = site_flag(state.data_cookies)
+    let local = site_flag(state.data_local)
+    let session = site_flag(state.data_session)
+    paragraph(mut doc, "Cookies: $cookies")
+    paragraph(mut doc, "Armazenamento local: $local")
+    paragraph(mut doc, "Armazenamento de sessão: $session")
+    let count = state.cookie_count
+    paragraph(mut doc, "Cookies visíveis ao navegador: $count")
+    caption(mut doc, "Nomes dos cookies")
+    host_text(mut doc, 12)
+    paragraph(mut doc, "O motor agrupa o site pelo domínio registrado, não só por esta origem. Os nomes listados são os cookies visíveis ao navegador; cookies HttpOnly podem existir sem aparecer. Os valores não aparecem. O cache de rede não entra nesta limpeza.")
+    rule(mut doc)
+    if state.data_confirm != 0 {
+        paragraph(mut doc, "A limpeza remove cookies, armazenamento local e armazenamento de sessão deste site nos três espaços.")
+        button(mut doc, SITE_DATA_CLEAR, "Confirmar limpeza")
+        button(mut doc, SITE_DATA_CANCEL, "Cancelar")
+    } else {
+        button(mut doc, SITE_DATA_CLEAR, "Limpar cookies e dados")
+    }
+    button(mut doc, SITE_DATA_KEEP, "Manter os dados")
 }
 
 priv fn library_board(mut doc: Document, state: BoardState) {
@@ -358,7 +420,7 @@ pub struct BoardPublication {
     needed_bytes: u64 = 0
 }
 
-@export("walden_board_v18")
+@export("walden_board_v19")
 pub fn publish_board(state: BoardState, version: [u8], report: [u8], next: [u8], mut tasks: [BoardTask],
                      reviews: [SleepReview], candidates: [Candidate], mut rows: [BoardRow], mut text: [u8]) -> BoardPublication {
     if tasks.len() > 262144 || reviews.len() > 262144 || candidates.len() > 262144 { return BoardPublication {} }
@@ -367,7 +429,7 @@ pub fn publish_board(state: BoardState, version: [u8], report: [u8], next: [u8],
 }
 
 priv fn build_board(state: BoardState, version: [u8], report: [u8], next: [u8], tasks: [BoardTask], mut rows: [BoardRow], mut text: [u8]) -> BoardPublication {
-    if state.panel == 0 || (state.panel > 10 && state.panel != LEAVE_PANEL && state.panel != LOCATE_PANEL) || version.len() > 128 || report.len() > 4096 || next.len() > 4096 {
+    if state.panel == 0 || (state.panel > 10 && state.panel != SITE_DATA_PANEL && state.panel != LEAVE_PANEL && state.panel != LOCATE_PANEL) || version.len() > 128 || report.len() > 4096 || next.len() > 4096 {
         return BoardPublication {}
     }
     let doc = Document {
@@ -386,6 +448,7 @@ priv fn build_board(state: BoardState, version: [u8], report: [u8], next: [u8], 
         LOCATE_PANEL => locate_board(mut doc, state),
         8 => resources_board(mut doc, state, tasks),
         10 => updates_board(mut doc, state, std.bytes.to_str(version) ?? "", std.bytes.to_str(report) ?? "", std.bytes.to_str(next) ?? ""),
+        SITE_DATA_PANEL => site_data_board(mut doc, state),
         _ => return BoardPublication {},
     }
     let result = BoardPublication { needed_rows: doc.rows.len(), needed_bytes: doc.text.len() }

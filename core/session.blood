@@ -177,7 +177,7 @@ priv fn transition(mut state: Session, mut tabs: [Tab], command: u32, arg: u32) 
     }
     if command == 7 {
         // During presentation only Spaces, Options and closing a panel are safe.
-        if arg > 10 && arg != LOCATE_PANEL { return 0 }
+        if arg > 10 && arg != SITE_DATA_PANEL && arg != LOCATE_PANEL { return 0 }
         if state.presentation != 0 && arg != 0 && arg != 6 && arg != 7 { return 0 }
         state.grant = 0
         state.focus = 0

@@ -2,6 +2,10 @@
 
 O canal **alpha** usa pacotes assinados para Windows x64. O repositório do projeto é [HeversonSilva-gif/walden-browser](https://github.com/HeversonSilva-gif/walden-browser). Tornar o código público ou enviar commits para `main` não distribui uma atualização. A configuração e o empacotamento descritos aqui não publicam arquivos no GitHub.
 
+## Dados do site
+
+Em **⋯ → Dados do site**, o Walden mostra a origem da página aberta, os nomes dos cookies visíveis ao navegador e se o motor lista armazenamento local ou de sessão. A limpeza pede confirmação e apaga esses dados do site agrupado pelo Servo. Pessoal, Trabalho e Estudos continuam compartilhando os cookies. Esta entrega não separa os espaços.
+
 ## Para quem usa o portátil
 
 Abra **⋯ → Atualizações**. O painel mostra o canal, a versão e o resultado da verificação. **Verificar agora** também prepara o download se houver uma versão válida. Você pode desativar a verificação automática sem perder a opção manual.

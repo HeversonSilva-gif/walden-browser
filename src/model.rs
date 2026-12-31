@@ -8,6 +8,7 @@ pub(crate) mod leaving;
 pub(crate) mod library;
 pub(crate) mod locate;
 pub(crate) mod review;
+pub(crate) mod site_data;
 pub(crate) mod suspension;
 pub(crate) mod tiles;
 pub(crate) mod timing;
@@ -94,6 +95,7 @@ pub enum Panel {
     Resources,
     Search,
     Updates,
+    SiteData = 11,
     InPage = 13,
 }
 
@@ -157,6 +159,9 @@ pub mod op {
     pub const ASK: u32 = 40;
     pub const SHIELD: u32 = 41;
     pub const SAVE_SESSION: u32 = 42;
+    pub const SITE_KEEP: u32 = 170;
+    pub const SITE_CLEAR: u32 = 171;
+    pub const SITE_CANCEL: u32 = 172;
     pub const REMOVE_NOTE: u32 = 106;
     pub const REMOVE_SESSION: u32 = 107;
     pub const AUTOMATIC: u32 = 108;

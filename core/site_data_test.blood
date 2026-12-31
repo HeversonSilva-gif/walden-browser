@@ -1,0 +1,107 @@
+namespace walden
+
+priv fn site_ok() -> SiteDataInput {
+    SiteDataInput {
+        event: SITE_DATA_CLEAR,
+        panel: SITE_DATA_PANEL,
+        origin_ok: 1,
+        engine_ready: 1,
+        site_known: 1,
+        origin_same: 1
+    }
+}
+
+test "site data view, keep and clear fail closed on unknown input" {
+    let blank = SiteDataInput {}
+    assert site_data_decide(blank).action == 0 && site_data_decide(blank).reason == 7
+    let view = site_data_decide(SiteDataInput { event: SITE_DATA_SHOW, panel: SITE_DATA_PANEL, origin_ok: 1 })
+    assert view.action == SITE_DATA_SHOW && view.reason == 0
+    let hidden = site_data_decide(SiteDataInput { event: SITE_DATA_SHOW, panel: SITE_DATA_PANEL, presentation: 1, origin_ok: 1 })
+    assert hidden.action == 0 && hidden.reason == 2
+    let missing = site_data_decide(SiteDataInput { event: SITE_DATA_SHOW, panel: SITE_DATA_PANEL })
+    assert missing.action == 0 && missing.reason == 3
+    let other = site_data_decide(SiteDataInput { event: SITE_DATA_KEEP, panel: 3, origin_ok: 1 })
+    assert other.action == 0 && other.reason == 1
+}
+
+test "clear arms once, then applies only for the same origin" {
+    let first = site_data_decide(site_ok())
+    assert first.action == SITE_DATA_ARM && first.reason == 0
+    let armed = site_ok()
+    armed.confirm = 1
+    let apply = site_data_decide(armed)
+    assert apply.action == SITE_DATA_APPLY
+    armed.origin_same = 0
+    let stale = site_data_decide(armed)
+    assert stale.action == 0 && stale.reason == 8
+    armed.origin_same = 1
+    armed.confirm = 2
+    assert site_data_decide(armed).reason == 6
+}
+
+test "clear refuses a missing engine or an unnamed site and keep never clears" {
+    let cold = site_ok()
+    cold.engine_ready = 0
+    assert site_data_decide(cold).reason == 4
+    let unnamed = site_ok()
+    unnamed.site_known = 0
+    assert site_data_decide(unnamed).reason == 5
+    let keep = site_data_decide(SiteDataInput { event: SITE_DATA_KEEP, panel: SITE_DATA_PANEL, origin_ok: 1 })
+    assert keep.action == SITE_DATA_HOLD
+    assert site_data_event(SITE_DATA_CLEAR) == 171 && site_data_event(9) == 0
+    assert site_data_arm(1, 1, 1) == 1 && site_data_arm(1, 1, 0) == 0 && site_data_arm(0, 1, 1) == 0
+    assert site_data_decide(SiteDataInput { event: 171, panel: SITE_DATA_PANEL, origin_ok: 1, engine_ready: 1, site_known: 1 }).action == SITE_DATA_ARM
+    let cancel = SiteDataInput { event: SITE_DATA_CANCEL, panel: SITE_DATA_PANEL, origin_ok: 1, confirm: 1 }
+    assert site_data_decide(cancel).action == SITE_DATA_DISARM
+    cancel.confirm = 0
+    assert site_data_decide(cancel).reason == 6
+}
+
+test "the site data panel names the shared jars and does not promise separation" {
+    let rows = Vec.filled<BoardRow>(40, BoardRow { widget: 0 })
+    let bytes = Vec.filled<u8>(8192, 0)
+    let empty = Vec.new<u8>()
+    let tasks = Vec.new<BoardTask>()
+    let blank = board(BoardState { panel: SITE_DATA_PANEL }, empty, empty, empty, tasks, mut rows, mut bytes)
+    assert blank.rows > 0
+    let blank_prompt = false
+    for i in 0..blank.rows.to_u64() {
+        if read_label(bytes, rows[i].label) == "Abra uma página HTTP ou HTTPS para ver e limpar os cookies e os dados da origem." {
+            blank_prompt = true
+        }
+    }
+    assert blank_prompt
+    let ready = BoardState {
+        panel: SITE_DATA_PANEL, site: 1, data_engine: 1, data_site: 1,
+        data_cookies: 1, cookie_count: 2
+    }
+    let header = board(ready, empty, empty, empty, tasks, mut rows, mut bytes)
+    let shared = false
+    let clear = false
+    let keep = false
+    for i in 0..header.rows.to_u64() {
+        let text = read_label(bytes, rows[i].label)
+        if text == "Pessoal, Trabalho e Estudos ainda compartilham os cookies e os dados do motor. Limpar um site vale para os três espaços. Esta tela não separa os espaços." {
+            shared = true
+        }
+        if rows[i].action == SITE_DATA_CLEAR { clear = true }
+        if rows[i].action == SITE_DATA_KEEP { keep = true }
+    }
+    assert shared && clear && keep
+    let cold = site_data_view(SiteDataFacts { listed: 1, cookies: 1 })
+    assert cold.known == 0 && cold.cookies == 0
+    let shown = site_data_view(SiteDataFacts { engine: 1, listed: 1, visible: 1, local: 1 })
+    assert shown.known == 1 && shown.cookies == 1 && shown.local == 1 && shown.session == 0
+    let hidden = board(BoardState { panel: SITE_DATA_PANEL, presentation: 1, site: 1 }, empty, empty, empty, tasks, mut rows, mut bytes)
+    assert hidden.rows == 1
+    let unlisted = board(BoardState { panel: SITE_DATA_PANEL, site: 1, data_engine: 1 }, empty, empty, empty, tasks, mut rows, mut bytes)
+    let missing = false
+    let offered = false
+    for i in 0..unlisted.rows.to_u64() {
+        if read_label(bytes, rows[i].label) == "O motor não lista cookies nem armazenamento para este site. Nada será apagado." {
+            missing = true
+        }
+        if rows[i].action == SITE_DATA_CLEAR { offered = true }
+    }
+    assert missing && !offered
+}

@@ -71,7 +71,7 @@ priv fn widget_row(panel: u32, input: BoardRow) -> BoardRow {
         // Captions and paragraphs use the same typography for literal and
         // host-owned text. Only the highlighted excerpt needs a text job.
         8 => {
-            row.style = match row.action { 1 | 6 => 1, 2 | 3 | 4 | 5 => 2, 7 => 3, _ => 0 }
+            row.style = match row.action { 1 | 6 | 10 => 1, 2 | 3 | 4 | 5 | 11 | 12 => 2, 7 => 3, _ => 0 }
         },
         _ => {},
     }

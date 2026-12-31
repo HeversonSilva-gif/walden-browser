@@ -48,6 +48,10 @@ enum Wake {
     // A first permission denial from a live page: the delegate already
     // denied it; the host records the decision so the panel can show it.
     Permission(Id, u64, u32, String),
+    // The engine refused a navigation the rule flagged as a probable
+    // download: the delegate already cancelled the load; the host shows
+    // why nothing happened, in the user's language.
+    Refused(Id, u64),
     Context(Id, u64, u64, PhysicalPosition<f64>, Option<u32>),
     Float(Id, u64, u64, u64, bool),
     Selection(Id, u64, u64, u64, String),

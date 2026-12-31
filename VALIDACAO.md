@@ -231,6 +231,7 @@ O menu da página (botão direito) ganhou **Salvar página como imagem**: a perm
 6. Repita em uma página escura: confira se o PNG preserva o tema.
 7. Em uma aba privada (`Ctrl+N`): o comando é recusado com o aviso "O modo privado não salva páginas como imagem." e nada é gravado.
 8. Repita com a barra compacta e expandida, janela estreita; confira teclado, foco visível, contraste e acentos no item novo do menu.
-9. Registre o resultado nesta seção, com data e versão do binário.
+9. Com um título de página muito longo, o nome sugerido e o item do menu continuam legíveis; com o **modo apresentação** ativo, repita o comando e registre o observado — o menu da página não consulta `presentation` (`domain_menu`, `core/domain_menu.blood`).
+10. Registre o resultado nesta seção, com data e versão do binário.
 
 Até essa execução, o resultado da captura segue **não confirmado**.

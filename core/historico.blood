@@ -33,7 +33,7 @@ priv const MAX_CAP: u32 = 100000
 // above it says the host measurement is broken, so the audit reports zero.
 priv const MAX_UNIT: u32 = 65536
 
-@repr(C) @derive(Copy)
+@repr(C) @derive(Copy, std.Eq)
 pub struct HistoricoState {
     kept: u32 = 0
     days: u32 = 90

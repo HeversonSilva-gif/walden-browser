@@ -773,6 +773,15 @@ impl Interface {
                     );
                 return revoked.then_some(1).or(toggled.then_some(0));
             }
+            // A bookmark row in the Bookmarks panel carries its removal
+            // tool the same way; the follow route stays on the row itself.
+            if item.style == 4 && self.model.session.panel == Panel::Bookmarks as u32 {
+                let tip = doc.text(item.other);
+                let removed = !tip.is_empty()
+                    && self
+                        .control(ui, id.with(1), cells[1].translate(offset), tip, Close(name.as_ref()));
+                return removed.then_some(1).or(toggled.then_some(0));
+            }
             return toggled.then_some(0);
         }
         if item.widget == 15 {
@@ -912,7 +921,7 @@ impl Interface {
                 }),
             103 => Some(Command::Restore(index, None)),
             op::RECOVER | op::FORGET => Some(Command::Act(Action(route.code, id))),
-            106 | 107 if slot == 2 => Some(Command::Control(route.code, id)),
+            106 | 107 | 220 if slot == 2 => Some(Command::Control(route.code, id)),
             108 | 130..=132 | 140..=143 | 160..=166 => Some(Command::Control(route.code, id)),
             211 => Some(Command::Control(route.code, id)),
             180..=182 => Some(Command::Control(route.code, id)),

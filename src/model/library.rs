@@ -36,7 +36,7 @@ pub fn plan(
     // SAFETY: all facts and rows are read-only. Only the bounded message
     // buffer is writable, and no reference outlives this call.
     let reply = super::checked(unsafe {
-        ffi::walden_library_v11(
+        ffi::walden_library_v12(
             state,
             &input,
             rows.as_ptr(),
@@ -201,6 +201,26 @@ mod tests {
         assert_eq!(record.text, text.trim());
         assert_eq!(record.page, Some(clip));
         assert!(note(&model, &[], &text, None, true).is_err_and(|e| e.contains("posição")));
+    }
+
+    #[test]
+    fn panel_removal_requires_the_same_space_and_an_existing_bookmark() {
+        let model = Model::new(false);
+        let facts = |owner: u32, index: u64, count: u64| Facts {
+            kind: crate::model::op::REMOVE_FAVORITE,
+            owner,
+            index,
+            count,
+            ..Default::default()
+        };
+        // A bookmark of another space is refused by name; a missing one has
+        // owner 0, which is never a space.
+        assert!(plan(&model.session, facts(2, 0, 3), &[]).is_err());
+        assert!(plan(&model.session, facts(0, 0, 0), &[]).is_err());
+        // Beyond the list the host counted: refused before touching storage.
+        assert!(plan(&model.session, facts(1, 3, 3), &[]).is_err());
+        let (ok, _) = plan(&model.session, facts(1, 1, 3), &[]).unwrap();
+        assert_eq!(ok.accepted, 1);
     }
 
     #[test]

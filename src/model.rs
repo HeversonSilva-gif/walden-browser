@@ -176,6 +176,7 @@ pub mod op {
     pub const REMOVE_SESSION: u32 = 107;
     pub const AUTOMATIC: u32 = 108;
     pub const COOKIE_DISCARD_OPT: u32 = 211;
+    pub const REMOVE_FAVORITE: u32 = 220;
 }
 
 impl Action {

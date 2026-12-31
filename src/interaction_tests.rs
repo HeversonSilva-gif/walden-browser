@@ -719,6 +719,36 @@ fn a_confirmation_cannot_cross_from_notes_to_sessions() {
 }
 
 #[test]
+fn panel_bookmark_removal_removes_only_the_active_space_and_preserves_the_others() {
+    let mut h = Harness::new();
+    h.ui.storage.profile.favorites = vec![
+        panel_link("Do espaço ativo", 1),
+        panel_link("De outro espaço", 2),
+    ];
+    h.ui.model.apply(Action::panel(Panel::Bookmarks));
+    h.pass(vec![]);
+    // A lista do painel mostra só os favoritos do espaço ativo.
+    assert!(h.labels.contains_key("Do espaço ativo"));
+    assert!(!h.labels.contains_key("De outro espaço"));
+    // A ferramenta arma a exclusão sem emitir comando.
+    let y = h.labels["Do espaço ativo"].y;
+    assert!(h.click(1183., y).is_none());
+    assert_eq!(h.ui.armed_index(), Some(0));
+    h.pass(vec![]);
+    assert!(h.labels.contains_key("Confirmar exclusão"));
+    assert!(matches!(
+        h.by_label("Confirmar exclusão"),
+        Some(Command::Control(code, 0)) if code == op::REMOVE_FAVORITE
+    ));
+    // A troca de espaço desarma: nenhuma confirmação atravessa espaços e
+    // os favoritos dos demais espaços permanecem intactos no perfil.
+    h.ui.model.apply(Action(op::SPACE, 2));
+    h.pass(vec![]);
+    assert_eq!(h.ui.armed_index(), None);
+    assert_eq!(h.ui.storage.profile.favorites.len(), 2);
+}
+
+#[test]
 fn library_reacts_to_space_changes_even_when_the_list_length_is_constant() {
     let mut h = Harness::new();
     h.ui.storage.profile.notes.push(crate::store::Note {

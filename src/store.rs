@@ -429,4 +429,52 @@ mod tests {
         fs::remove_file(dir.join("perfil-v1.lock")).unwrap();
         fs::remove_dir(dir).unwrap();
     }
+
+    #[test]
+    fn a_panel_removed_bookmark_stays_removed_across_the_profile_roundtrip() {
+        let dir = std::env::temp_dir().join(format!(
+            "walden-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut store = Storage::open(Some(dir.clone()));
+        store.profile.favorites.push(Link {
+            title: "Leitura 🦉".into(),
+            url: "https://local.invalid/página".into(),
+            space: 2,
+            scroll: 12,
+            seconds: Some(3.5),
+            video: Some(1),
+        });
+        store.profile.favorites.push(Link {
+            title: "Outro espaço".into(),
+            url: "https://outra.invalid/".into(),
+            space: 3,
+            scroll: 0,
+            seconds: None,
+            video: None,
+        });
+        store.save().unwrap();
+        // Formato do perfil inalterado: o favorito completo relê igual.
+        drop(store);
+        let mut store = Storage::open(Some(dir.clone()));
+        assert_eq!(
+            (store.profile.favorites[0].title.as_str(), store.profile.favorites[0].space, store.profile.favorites[0].scroll),
+            ("Leitura 🦉", 2, 12)
+        );
+        // Exclusão pelo painel Bookmarks: o índice é o da lista inteira.
+        store
+            .commit(|p| &mut p.favorites, Edit::Remove { indices: vec![0] })
+            .unwrap();
+        drop(store);
+        let reopened = Storage::open(Some(dir.clone()));
+        assert_eq!(reopened.profile.favorites.len(), 1);
+        assert_eq!(reopened.profile.favorites[0].space, 3);
+        fs::remove_file(dir.join("perfil-v1.dat")).unwrap();
+        fs::remove_file(dir.join("perfil-v1.lock")).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 }

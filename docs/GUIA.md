@@ -78,7 +78,7 @@ Câmera, microfone, notificações e geolocalização começam **negados** para 
 
 No painel, toque em uma decisão para alternar entre **permitido** e **negado** — a página passa a receber a mesma resposta sem perguntar de novo. O botão **Revogar** apaga o registro: a origem volta à negação padrão e deixa de aparecer na lista. A decisão vale para a origem exata (por exemplo, `https://exemplo.org:8443` — trocar de porta é trocar de decisão) e para os três espaços. Tudo fica só neste computador, protegido pela sua conta do Windows junto com o resto do perfil.
 
-Os demais pedidos do motor (armazenamento, MIDI, Bluetooth e outros) continuam negados incondicionalmente e não aparecem no painel.
+Os demais pedidos do motor (armazenamento, MIDI, Bluetooth e outros) continuam negados incondicionalmente e não aparecem no painel. A lista guarda no máximo 500 decisões; ao atingir o teto, novas primeiras negações deixam de ser registradas.
 
 ## Quando o computador ficar lento
 

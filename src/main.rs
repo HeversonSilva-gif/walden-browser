@@ -132,6 +132,10 @@ fn main() -> Result<(), String> {
         servo::run_content_process(token);
         return Ok(());
     }
+    // Interface: garante ao AppContainer do conteúdo a leitura/execução da
+    // pasta de instalação (Frente A, Entrega 2) antes de qualquer lançamento.
+    isolation::conceder_leitura_instalacao()
+        .map_err(|e| format!("Falha ao preparar a leitura da instalação. {e}"))?;
     let event_loop = EventLoop::<Wake>::with_user_event()
         .build()
         .map_err(|e| e.to_string())?;

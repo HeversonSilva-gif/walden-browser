@@ -120,6 +120,69 @@ struct ContainerState {
     integridade: Option<String>,
 }
 
+/// Entrega 2 (Frente A): garante ao SID do container a leitura/execução
+/// (nunca gravação) da pasta de instalação e dos diretórios de plugins do
+/// GStreamer configurados no ambiente. O roteiro de validação concede o
+/// mesmo acesso para quem roda o checkout (reversível ao final); o
+/// aplicativo garante o próprio caminho de execução — quem usa o pacote
+/// sem rodar o roteiro também precisa do acesso, senão o processo de
+/// conteúdo não lê o Walden nem os plugins de mídia. O mecanismo é o
+/// mesmo do roteiro (`icacls`), idempotente: a ACE do SID é substituída,
+/// nunca duplicada. Falha do icacls é fatal na interface: sem a concessão
+/// o lançamento no container falha fechado logo depois.
+pub fn conceder_leitura_instalacao() -> std::io::Result<()> {
+    let Some(sid) = sid_do_perfil() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "SID do AppContainer Walden.Conteudo indisponível",
+        ));
+    };
+    let mut pastas: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(diretorio) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|p| p.to_path_buf()))
+    {
+        pastas.push(diretorio);
+    }
+    // No pacote, configure_libraries zera estas variáveis para o executável
+    // da interface (os plugins descobertos ficam na pasta de aplicação, já
+    // coberta acima); no desenvolvimento, o SDK configurado por ambiente.ps1
+    // entra aqui e recebe a mesma concessão do roteiro de validação.
+    for nome in [
+        "GST_PLUGIN_PATH",
+        "GST_PLUGIN_PATH_1_0",
+        "GST_PLUGIN_SYSTEM_PATH",
+        "GST_PLUGIN_SYSTEM_PATH_1_0",
+    ] {
+        if let Ok(valor) = std::env::var(nome) {
+            if !valor.is_empty() {
+                pastas.push(std::path::PathBuf::from(valor));
+            }
+        }
+    }
+    for pasta in pastas {
+        if !pasta.is_dir() {
+            continue;
+        }
+        let saida = std::process::Command::new("icacls")
+            .arg(&pasta)
+            .arg("/grant")
+            .arg(format!("*{sid}:(OI)(CI)(RX)"))
+            .output()?;
+        if !saida.status.success() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!(
+                    "icacls falhou em {}: {}",
+                    pasta.display(),
+                    String::from_utf8_lossy(&saida.stderr).trim()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Provas 1 e 4 executadas dentro do processo de conteúdo, antes de o
 /// Servo iniciar. Nenhuma prova derruba o processo: cada resultado é um
 /// dado para VALIDACAO.md, não um erro fatal.
@@ -256,7 +319,7 @@ fn container_state() -> ContainerState {
 
 /// Converte um SID na forma textual (`S-1-…`) usada nos registros e na
 /// comparação do gate com o SID derivado do perfil.
-fn sid_para_texto(sid: windows_sys::Win32::Foundation::PSID) -> Option<String> {
+fn sid_para_texto(sid: windows_sys::Win32::Security::PSID) -> Option<String> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 
@@ -278,14 +341,15 @@ fn sid_para_texto(sid: windows_sys::Win32::Foundation::PSID) -> Option<String> {
 
 type DerivarSidDoPerfilFn = unsafe extern "system" fn(
     *const u16,
-    *mut windows_sys::Win32::Foundation::PSID,
+    *mut windows_sys::Win32::Security::PSID,
 ) -> u32;
 
 /// O SID do AppContainer do perfil Walden.Conteudo, derivado do nome pela
 /// API do Windows na mesma forma textual de container_state(). None quando
 /// a derivação não está disponível — o gate falha fechado sem a comparação.
 fn sid_do_perfil() -> Option<String> {
-    use windows_sys::Win32::Foundation::{LocalFree, PSID};
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::PSID;
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
     // A derivação vive no KernelBase nas versões atuais, com a Userenv como
@@ -295,12 +359,12 @@ fn sid_do_perfil() -> Option<String> {
         let modulo: Vec<u16> = biblioteca.encode_utf16().chain([0]).collect();
         // SAFETY: nome de DLL do sistema terminado em nulo.
         let base = unsafe { LoadLibraryW(modulo.as_ptr()) };
-        if base == 0 {
+        if base.is_null() {
             continue;
         }
         // SAFETY: nome da função do sistema terminado em nulo.
         let Some(derivar) =
-            unsafe { GetProcAddress(base, c"DeriveAppContainerSidFromAppContainerName".as_ptr()) }
+            (unsafe { GetProcAddress(base, c"DeriveAppContainerSidFromAppContainerName".as_ptr().cast()) })
         else {
             continue;
         };

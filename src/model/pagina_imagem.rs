@@ -67,7 +67,9 @@ pub(crate) struct Export(pub(crate) std::path::PathBuf);
 
 impl Export {
     pub(crate) fn save(&self, image: image::RgbaImage) -> Result<(), String> {
-        image::save_with_format(&self.0, image, image::ImageFormat::Png).map_err(|e| e.to_string())
+        image
+            .save_with_format(&self.0, image::ImageFormat::Png)
+            .map_err(|e| e.to_string())
     }
 }
 

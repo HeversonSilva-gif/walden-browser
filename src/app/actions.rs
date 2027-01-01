@@ -919,7 +919,7 @@ impl Browser {
         // saem da mesma página, e a captura não depende da prontidão do
         // documento (um quadro cancelado pelo escudo nunca terminaria a
         // espera da captura pedida depois do diálogo).
-        let Some(image) = page.capture() else {
+        let Some(image) = page.capture_frame() else {
             self.ui.toast("Não consegui capturar a página agora.");
             return;
         };

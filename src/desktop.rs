@@ -146,7 +146,7 @@ pub fn save_image(owner: isize, suggested: &str) -> Option<std::path::PathBuf> {
     ofn.lpstrFile = file.as_mut_ptr();
     ofn.nMaxFile = file.len() as u32;
     ofn.lpstrDefExt = ext.as_ptr();
-    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
     // SAFETY: the dialog is modal; every buffer outlives the call and no
     // page-supplied text reaches it — the suggested name comes from the
     // sanitized page title.

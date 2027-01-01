@@ -478,7 +478,7 @@ impl Page {
     // imagem: o quadro vem do momento do pedido, e nada aqui espera a
     // prontidão do documento (um quadro cancelado pelo escudo nunca
     // terminaria a espera).
-    pub fn capture(&self) -> Option<image::RgbaImage> {
+    pub fn capture_frame(&self) -> Option<image::RgbaImage> {
         let frames = self.frames();
         if !self.visible || frames == 0 || self.gfx.make_current().is_err() {
             return None;

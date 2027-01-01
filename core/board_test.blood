@@ -83,7 +83,8 @@ test "menu carries the correct UTF-8 labels for presentation and pending updates
     let tasks = Vec.new<BoardTask>()
     let state = BoardState { panel: 7, presentation: 1, update: UpdateInput { event: 0, ready: 1 } }
     let header = board(state, empty, empty, empty, tasks, mut rows, mut bytes)
-    assert header.rows == 16
+    // The menu gained the Busca caption and its two choices.
+    assert header.rows == 19
     assert read_label(bytes, header.title) == "Menu"
     // The menu carries the history and permissions entries between the
     // resources and the update rows; the entries after them shift by two.

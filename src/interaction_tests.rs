@@ -171,7 +171,10 @@ fn search_is_focused_and_enter_submits_once() {
     let Some(Command::Go(url)) = h.enter() else {
         panic!("A busca não recebeu Enter")
     };
-    assert_eq!(destination(&url, 0).unwrap().as_str(), "https://example.org/");
+    assert_eq!(
+        destination(&url, 0).unwrap().as_str(),
+        "https://example.org/"
+    );
     h.pass(vec![]);
     assert!(h.ui.command.is_none());
 }

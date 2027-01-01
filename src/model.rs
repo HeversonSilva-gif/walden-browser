@@ -721,7 +721,11 @@ mod tests {
             let reason = destination(entry, 0).unwrap_err();
             assert!(reason.contains(hint) && !reason.contains(entry), "{entry}");
         }
-        assert!(destination(&"á".repeat(4097), 0).unwrap_err().contains("8192"));
+        assert!(
+            destination(&"á".repeat(4097), 0)
+                .unwrap_err()
+                .contains("8192")
+        );
     }
 
     #[test]

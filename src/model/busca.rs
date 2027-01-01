@@ -20,9 +20,7 @@ pub(crate) fn decide(id: u32) -> Decision {
     // SAFETY: plain numbers only. No buffer or reference crosses this call.
     let decision = checked(unsafe { ffi::walden_busca_v1(id) });
     if decision.accepted == 0 {
-        eprintln!(
-            "walden: mecanismo de busca {id} fora do contrato; mantendo o padrão DuckDuckGo"
-        );
+        eprintln!("walden: mecanismo de busca {id} fora do contrato; mantendo o padrão DuckDuckGo");
     }
     Decision {
         accepted: decision.accepted,
@@ -48,16 +46,16 @@ mod tests {
     fn the_configured_engine_is_decided_by_blood_and_fails_closed() {
         for (id, engine) in [(0, 1), (1, 1), (2, 2)] {
             let decision = decide(id);
-            assert_eq!(
-                (decision.accepted, decision.engine),
-                (1, engine),
-                "{id}"
-            );
+            assert_eq!((decision.accepted, decision.engine), (1, engine), "{id}");
         }
         for id in [3, 99, 4294967295] {
             let decision = decide(id);
             assert_eq!((decision.accepted, decision.engine), (0, 0), "{id}");
-            assert_eq!(template(decision.engine), "https://html.duckduckgo.com/html/", "{id}");
+            assert_eq!(
+                template(decision.engine),
+                "https://html.duckduckgo.com/html/",
+                "{id}"
+            );
         }
     }
 }

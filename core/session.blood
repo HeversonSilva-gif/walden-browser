@@ -12,6 +12,12 @@ pub struct Session {
     focus: u32 = 0
     presentation: u32 = 0
     grant: u32 = 0
+    // Descartar cookies ao trocar de espaço: decisão do painel Espaços,
+    // armada por troca (211) e aplicada pelo host. Nasce desligado —
+    // desligar contas em todos os espaços nunca é o padrão.
+    cookie_discard: u32 = 0
+    // Espaço destino armado esperando a confirmação da troca; 0 = nada.
+    cookie_arm: u32 = 0
 }
 
 priv fn activate(mut state: Session, mut tabs: [Tab], id: u32) -> u32 {
@@ -169,7 +175,19 @@ priv fn transition(mut state: Session, mut tabs: [Tab], command: u32, arg: u32) 
     if command == 1 { return open(mut state, mut tabs, current_space) }
     if command == 2 { return close(mut state, mut tabs, arg) }
     if command == 3 { return activate(mut state, mut tabs, arg) }
-    if command == 4 { return change_space(mut state, mut tabs, arg) }
+    if command == 4 {
+        // Com o descarte ligado, a primeira escolha arma a confirmação e
+        // não troca; repetir o mesmo destino confirma. O desarme acontece
+        // ao escolher outro destino (rearma) ou ao confirmar.
+        if state.cookie_discard != 0 && arg != state.space {
+            if state.cookie_arm != arg {
+                state.cookie_arm = arg
+                return 0
+            }
+            state.cookie_arm = 0
+        }
+        return change_space(mut state, mut tabs, arg)
+    }
     if command == 5 { return cycle(mut state, mut tabs, arg != 0) }
     if command == 6 {
         state.expanded = if arg == 0 { 0 } else { 1 }
@@ -177,7 +195,7 @@ priv fn transition(mut state: Session, mut tabs: [Tab], command: u32, arg: u32) 
     }
     if command == 7 {
         // During presentation only Spaces, Options and closing a panel are safe.
-        if arg > 10 && arg != LOCATE_PANEL { return 0 }
+        if arg > 14 && arg != LOCATE_PANEL { return 0 }
         if state.presentation != 0 && arg != 0 && arg != 6 && arg != 7 { return 0 }
         state.grant = 0
         state.focus = 0
@@ -194,6 +212,11 @@ priv fn transition(mut state: Session, mut tabs: [Tab], command: u32, arg: u32) 
         state.presentation = 1 - state.presentation
         state.panel = 0
         state.grant = 0
+        return 1
+    }
+    if command == COOKIE_DISCARD_OPT {
+        state.cookie_discard = if arg == 0 { 0 } else { 1 }
+        state.cookie_arm = 0
         return 1
     }
     if arg == 0 { return 0 }

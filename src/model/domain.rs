@@ -29,6 +29,7 @@ pub const PIP: u32 = 1;
 pub(crate) fn menu(model: &Model, facts: MenuFacts) -> Vec<(u32, String)> {
     let mut rows = [ffi::walden_BoardRow::default(); 10];
     let mut bytes = [0u8; 384];
+
     // SAFETY: no references are retained. Validate the complete reply before
     // passing any command to the native menu.
     let head = checked(unsafe {
@@ -67,10 +68,28 @@ pub(crate) fn menu(model: &Model, facts: MenuFacts) -> Vec<(u32, String)> {
 
 impl Model {
     pub fn player_event(&mut self, mut event: PlayerEvent) -> ffi::walden_PlayerPlan {
+        // The player reply belongs to a live tab. The event carries the clock
+        // of its origin, and the gate measures that stamp against the
+        // delivery clock; the delivery stamp reaches the core, re-applied
+        // after validation.
+        let now_ns = self.clock();
+        let known = self.tab(event.reply.id).is_some();
+        if !super::gate(
+            "player",
+            event.reply.id,
+            known,
+            0,
+            0,
+            event.now_ns,
+            now_ns,
+            super::MESSAGE_WINDOW_NS,
+        ) {
+            return ffi::walden_PlayerPlan::default();
+        }
         if event.kind == 2 && event.menu.chosen == PIP {
             self.players.push(Default::default());
         }
-        event.now_ns = self.epoch.elapsed().as_nanos() as u64;
+        event.now_ns = now_ns;
         // SAFETY: initialized disjoint tab and request storage. The native
         // window and renderer stay in the host and only IDs cross the ABI.
         let result = checked(unsafe {
@@ -100,7 +119,11 @@ pub(crate) fn capture(
     facts: CaptureFacts,
     plan: &mut Save,
     rows: &mut [SessionRow],
+    known: bool,
 ) -> ffi::walden_DomainCaptured {
+    if !super::gate("capture", reply.id, known, 0, 0, 0, 0, 0) {
+        return ffi::walden_DomainCaptured::default();
+    }
     checked(unsafe {
         ffi::walden_domain_capture_v10(state, &reply, &facts, plan, rows.as_mut_ptr(), rows.len())
     })
@@ -191,6 +214,7 @@ mod tests {
             CaptureFacts { serial: 0, ..facts },
             &mut pending,
             &mut rows,
+            true,
         );
         assert_eq!(
             (
@@ -201,7 +225,7 @@ mod tests {
             ),
             (0, 0, 1, 1)
         );
-        let applied = capture(state, reply, facts, &mut pending, &mut rows);
+        let applied = capture(state, reply, facts, &mut pending, &mut rows, true);
         assert_eq!(
             (
                 applied.commit,
@@ -211,7 +235,7 @@ mod tests {
             ),
             (1, 0, 0, 0)
         );
-        let twice = capture(state, reply, facts, &mut pending, &mut rows);
+        let twice = capture(state, reply, facts, &mut pending, &mut rows, true);
         assert_eq!((twice.commit, twice.update_position), (0, 0));
     }
 }

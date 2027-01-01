@@ -1,0 +1,45 @@
+namespace walden
+
+// Motivos espelham os priv consts de cookies.blood: 1 evento fora do
+// contrato, 2 espaço fora do contrato, 3 troca para o mesmo espaço (nada
+// a descartar). O descarte alcança os dois jars: 1 público, 2 privado,
+// 3 ambos. O evento auditável do host é 210 (COOKIE_DISCARD).
+
+test "a workspace switch discards both jars in memory" {
+    let decision = cookies_decide(1, 1, 2)
+    assert decision.allow == 1 && decision.jars == 3 && decision.reason == 0
+    let to_third = cookies_decide(1, 1, 3)
+    assert to_third.allow == 1 && to_third.jars == 3
+    let back = cookies_decide(1, 3, 2)
+    assert back.allow == 1 && back.jars == 3
+    let last = cookies_decide(1, 3, 1)
+    assert last.allow == 1 && last.jars == 3
+}
+
+test "an unknown event has no effect and fails closed" {
+    assert cookies_decide(0, 1, 2).allow == 0
+    assert cookies_decide(0, 1, 2).reason == REASON_EVENT
+    assert cookies_decide(2, 1, 2).reason == REASON_EVENT
+    assert cookies_decide(4294967295, 1, 2).reason == REASON_EVENT
+    assert cookies_decide(0, 1, 2).jars == 0
+}
+
+test "a workspace outside the contract fails closed" {
+    assert cookies_decide(1, 0, 2).reason == REASON_SPACE
+    assert cookies_decide(1, 1, 0).reason == REASON_SPACE
+    assert cookies_decide(1, 4, 2).reason == REASON_SPACE
+    assert cookies_decide(1, 1, 4294967295).reason == REASON_SPACE
+    assert cookies_decide(1, 4294967295, 1).jars == 0
+}
+
+test "switching to the same workspace discards nothing" {
+    for space in 1..3 {
+        let decision = cookies_decide(1, space.to_u32(), space.to_u32())
+        assert decision.allow == 0 && decision.jars == 0 && decision.reason == REASON_SAME
+    }
+}
+
+test "the reserved opcode range stays collision-free" {
+    assert COOKIE_DISCARD == 210
+    assert JAR_PUBLIC + JAR_PRIVATE == 3
+}

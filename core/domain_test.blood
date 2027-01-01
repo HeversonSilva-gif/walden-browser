@@ -318,6 +318,9 @@ test "keyboard command coverage includes tab actions, zoom and panel actions" {
     assert domain_shortcut(state, ctrl, std.bytes.of_str("=")).arg == 1
     assert domain_shortcut(state, ctrl, std.bytes.of_str("-")).arg == 2
     assert domain_shortcut(state, ctrl, std.bytes.of_str("0")).code == KEY_ZOOM
+    // Sem Shift, Ctrl+N abre uma aba privada (opcodes 200..209); com Shift,
+    // o atalho continua abrindo o painel das notas.
+    assert domain_shortcut(state, ctrl, std.bytes.of_str("N")).code == KEY_PRIVATE
     assert domain_shortcut(state, ctrl, std.bytes.of_str("Z")).code == 0
     assert domain_shortcut(state, DomainKey {}, std.bytes.of_str("F5")).code == LEAVE_RELOAD
     assert domain_shortcut(state, DomainKey {}, std.bytes.of_str("F11")).code == 8
@@ -538,4 +541,32 @@ test "dismissing a catalogue also drops its cached fields, resizing and rejected
     assert select.clear_catalog == 1 && select.clear_home == 1 && state.panel == 0
     let masked = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 9 })
     assert masked.clear_catalog == 1 && masked.clear_home == 1
+}
+
+test "the cookie discard option is born off and an armed switch needs confirmation" {
+    let state = Session { space: 1, active: 1, last_id: 1 }
+    // A troca move a aba ativa para o espaço escolhido e precisa de
+    // lugar para abri-la: dois Tab { id: 0, space: 0 } livres a mais.
+    let tabs = [Tab { id: 1, space: 1, selected: 1 }, Tab { id: 0, space: 0 }, Tab { id: 0, space: 0 }]
+    let recent = Vec.filled<ClosedTab>(24, ClosedTab {})
+    // Nasce desligada: a troca vai direto, sem armação nem descarte.
+    assert state.cookie_discard == 0
+    let direct = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 4, arg: 2 })
+    assert direct.accepted == 1 && state.space == 2 && state.cookie_arm == 0
+    // Ligada: a primeira escolha arma a confirmação e não troca; repetir
+    // o mesmo destino confirma e troca.
+    let on = dispatch(mut state, mut tabs, mut recent, DomainAction { command: COOKIE_DISCARD_OPT, arg: 1 })
+    assert on.accepted == 1 && state.cookie_discard == 1
+    let armed = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 4, arg: 1 })
+    assert armed.accepted == 0 && state.cookie_arm == 1 && state.space == 2
+    let confirmed = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 4, arg: 1 })
+    assert confirmed.accepted == 1 && state.space == 1 && state.cookie_arm == 0
+    // Escolher outro destino rearma — o aviso segue a última escolha.
+    let rearmed = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 4, arg: 3 })
+    assert rearmed.accepted == 0 && state.cookie_arm == 3 && state.space == 1
+    // Desligar zera a opção, desarma e a troca volta a ir direto.
+    let off = dispatch(mut state, mut tabs, mut recent, DomainAction { command: COOKIE_DISCARD_OPT, arg: 0 })
+    assert off.accepted == 1 && state.cookie_discard == 0 && state.cookie_arm == 0
+    let easy = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 4, arg: 2 })
+    assert easy.accepted == 1 && state.space == 2
 }

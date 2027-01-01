@@ -167,7 +167,7 @@ impl Interface {
         }
         if let Some(w) = warning {
             ui.toast(w)
-        } else if ui.historico_sealed {
+        } else if ui.historico_sealed && ui.storage.journal_available() {
             ui.toast("Não consegui ler o histórico. Ele ficará sem gravar nesta sessão.")
         }
         ui

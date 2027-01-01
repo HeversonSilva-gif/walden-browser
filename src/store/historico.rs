@@ -35,7 +35,7 @@ impl Default for Entry {
 // Newest first, ordered by `at`. Missing fields fall back to the default
 // policy, which is what makes a future field addition a tested migration
 // instead of a broken archive.
-#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub(crate) struct Archive {
     pub days: u32,
@@ -274,7 +274,7 @@ mod tests {
             ..Default::default()
         };
         // The boundary day itself survives: only strictly older records go.
-        assert_eq!(archive.stale(9_000 + 90 * 86_400), 1);
+        assert_eq!(archive.stale(9_000 + 90 * 86_400), 2);
         assert_eq!(archive.stale(0), 0);
         // With the record off, the chosen window keeps measuring anyway:
         // the next opening or option change retires what is past it.

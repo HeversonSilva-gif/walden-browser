@@ -1,11 +1,14 @@
-//! A troca de espaço descarta os jars de cookie em memória. A decisão é da
-//! regra Blood `walden_cookies_v1` (core/cookies.blood); o host aplica com a
+//! A troca de espaço PODE descartar os jars de cookie em memória — só se a
+//! pessoa ligar a opção no painel Espaços (Session.cookie_discard, nascida
+//! desligada), com confirmação antes de cada troca. A decisão é da regra
+//! Blood `walden_cookies_v1` (core/cookies.blood); o host aplica com a
 //! API pública do motor (`Servo::site_data_manager().clear_cookies()`), que
 //! limpa os jars público e privado. Nada de cookie persiste em disco
-//! (`temporary_storage`), e o descarte é por troca: até a primeira troca da
-//! sessão, os espaços compartilham os mesmos cookies. O host não conta
-//! cookies — a regra não recebe contagens e o registro auditável é o evento,
-//! não um total.
+//! (`temporary_storage`). Os cookies são um conjunto só: os três espaços
+//! compartilham os mesmos cookies, antes e depois de qualquer troca — a
+//! troca não separa nada, e as abas do outro espaço seguem vivas. O host
+//! não conta cookies — a regra não recebe contagens e o registro auditável
+//! é o evento, não um total.
 use super::{HOST_ORIGIN, checked, ffi, gate};
 
 // Evento do host, espelhado em core/cookies.blood: 1 troca de espaço.
@@ -64,7 +67,14 @@ mod tests {
             assert_eq!(decision.reason, 1, "{event}");
             assert_eq!(decision.jars, 0, "{event}");
         }
-        for (from, to) in [(0, 2), (1, 0), (4, 2), (1, 4), (4294967295, 1), (1, 4294967295)] {
+        for (from, to) in [
+            (0, 2),
+            (1, 0),
+            (4, 2),
+            (1, 4),
+            (4294967295, 1),
+            (1, 4294967295),
+        ] {
             let decision = decide(EVENT_SWITCH, from, to);
             assert_eq!(decision.allow, 0, "{from}->{to}");
             assert_eq!(decision.reason, 2, "{from}->{to}");

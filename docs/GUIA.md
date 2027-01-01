@@ -97,11 +97,11 @@ Fechar a aba apaga o que a interface controla: nada dela fica no histórico, na 
 
 ## Cookies e a troca de espaços
 
-Os cookies não têm partição por espaço nesta versão: o motor guarda um par de jars em memória (público e privado), e os espaços compartilham a mesma navegação.
+Os cookies não têm partição por espaço nesta versão: o motor guarda um par de jars em memória (público e privado) que é **um conjunto só** — os três espaços compartilham os mesmos cookies, antes e depois de qualquer troca. As abas do outro espaço seguem vivas em segundo plano: com o webmail da conta A aberto no Pessoal, entrar na conta B no Trabalho faz a aba do Pessoal passar a agir como conta B.
 
-O que a troca de espaço faz é **descartar**: ao trocar de Pessoal para Trabalho (ou para Estudos), os jars em memória são limpos — sites que dependiam de sessão voltam ao estado desligado nos dois lados da troca. A decisão é da regra `walden_cookies_v1` (`core/cookies.blood`) e a aplicação fica no host, sem alteração no motor. Nenhum cookie vai a disco nesta versão.
+O que a troca de espaço pode fazer é **descartar** os jars em memória — e só se você ligar a opção **Descartar cookies em memória ao trocar de espaço** no painel Espaços. Ela nasce **desligada**, e o Walden pede confirmação antes de cada troca: o aviso diz que você vai sair das contas abertas em todos os espaços. A decisão é da regra `walden_cookies_v1` (`core/cookies.blood`) e a aplicação fica no host, sem alteração no motor. Nenhum cookie vai a disco nesta versão.
 
-A limitação é declarada: o descarte é **por troca**, não partição. Até a primeira troca da sessão, o mesmo site visitado em dois espaços compartilha os mesmos cookies — abrir o site em Pessoal e depois em Trabalho, antes de qualquer troca, é a mesma sessão para o site. Se a sua barra indicar "Cookies descartados na troca de espaço", o descarte acabou de acontecer.
+O descarte alcança **só os cookies**. Não são limpos: `localStorage` (onde muitos sites guardam o login — a conta pode continuar aberta mesmo depois do descarte), `sessionStorage`, IndexedDB, o cache HTTP e a autenticação HTTP.
 
 ## Quando o computador ficar lento
 

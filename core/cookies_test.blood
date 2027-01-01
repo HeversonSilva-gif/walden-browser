@@ -34,7 +34,7 @@ test "a workspace outside the contract fails closed" {
 
 test "switching to the same workspace discards nothing" {
     for space in 1..3 {
-        let decision = cookies_decide(1, space, space)
+        let decision = cookies_decide(1, space.to_u32(), space.to_u32())
         assert decision.allow == 0 && decision.jars == 0 && decision.reason == REASON_SAME
     }
 }

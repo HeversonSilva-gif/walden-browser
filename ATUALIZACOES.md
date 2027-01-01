@@ -18,7 +18,7 @@ O desenho desta versão é que os processos que renderizam páginas nasçam dent
 
 ### Histórico com retenção
 
-O painel **⋯ → Histórico** passa a registrar os endereços visitados por espaço, sem consultas nem fragmentos, em `historico-v1.dat` — a mesma pasta, a mesma proteção DPAPI e o mesmo bloqueio de instância do perfil. A política de retenção (90 dias e 5.000 registros por padrão, com opt-out no painel) é regra em Blood; a interface só aplica. A decisão de revisar e mesclar continua do mantenedor.
+O painel **⋯ → Histórico** passa a registrar os endereços visitados por espaço, com o título da página e a hora da visita, sem consultas nem fragmentos, em `historico-v1.dat` — a mesma pasta, a mesma proteção DPAPI e o mesmo bloqueio de instância do perfil. O título pode trazer dado pessoal que o endereço não traz, como o nome de um documento; a recuperação de abas troca o título pelo nome do site. A política de retenção (90 dias e 5.000 registros por padrão, com opt-out no painel) é regra em Blood; a interface só aplica. A decisão de revisar e mesclar continua do mantenedor.
 
 ### Permissões por origem
 
@@ -30,7 +30,7 @@ As quatro permissões expostas — câmera, microfone, notificações e geolocal
 
 ### Cookies descartados na troca de espaço
 
-Com a opção de descarte ligada no painel Espaços (desligada por padrão e guardada no perfil), trocar de espaço pelo painel descarta os jars de cookie do motor em memória — os jars público e privado são limpos pela API pública do motor (`Servo::site_data_manager().clear_cookies()`) e nenhum cookie persiste em disco nesta versão. A decisão é da regra Blood `walden_cookies_v1` (`core/cookies.blood`); a aplicação, do host. A limitação é declarada no [guia](docs/GUIA.md#cookies-e-a-troca-de-espacos): o descarte é por troca, não partição — até a primeira troca da sessão, os espaços compartilham os mesmos cookies. A hipótese de partição por `CookieStoreId` foi refutada nas fontes do servo 0.9.0 e a abordagem de patch do motor foi abandonada nesta frente. A decisão de revisar e mesclar continua do mantenedor.
+Com a opção de descarte ligada no painel Espaços (desligada por padrão e guardada no perfil), trocar de espaço pelo painel descarta os jars de cookie do motor em memória — os jars público e privado são limpos pela API pública do motor (`Servo::site_data_manager().clear_cookies()`) e nenhum cookie persiste em disco nesta versão. A decisão é da regra Blood `walden_cookies_v1` (`core/cookies.blood`); a aplicação, do host. A limitação é declarada no [guia](docs/GUIA.md#cookies-e-a-troca-de-espacos): o descarte é por troca, não partição — os espaços compartilham os mesmos cookies sempre, inclusive antes de qualquer troca. A hipótese de partição por `CookieStoreId` foi refutada nas fontes do servo 0.9.0 e a abordagem de patch do motor foi abandonada nesta frente. A decisão de revisar e mesclar continua do mantenedor.
 
 ### Exclusão de favorito pelo painel
 

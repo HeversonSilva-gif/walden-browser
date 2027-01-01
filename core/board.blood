@@ -295,7 +295,7 @@ priv fn historico_board(mut doc: Document, state: BoardState) {
         return
     }
     let days = state.history_days
-    paragraph(mut doc, "O histórico guarda os endereços que você visitou neste espaço, sem consultas nem fragmentos. Fica só neste computador, protegido pela sua conta do Windows, e some quando expira ou quando você limpa.")
+    paragraph(mut doc, "O histórico guarda os endereços, o título e a hora das páginas que você visitou neste espaço, sem consultas nem fragmentos. O título pode trazer dado pessoal que o endereço não traz, como o nome de um documento. Fica só neste computador, protegido pela sua conta do Windows, e some quando expira ou quando você limpa.")
     // The label names what the box does in both states; the state shows in
     // the check itself. With the record off, the window row has nothing to
     // say and stays out of the panel.

@@ -4,10 +4,10 @@ namespace walden
 // um estado global da instância (público e privado, sempre em memória —
 // temporary_storage). O que o host consegue prometer é o descarte: ao trocar
 // de espaço, os dois jars são limpos em memória e nada de cookie vai a disco.
-// Até a primeira troca da sessão, os espaços compartilham os mesmos cookies —
-// esta regra decide quando o descarte dispara e o que ele alcança; o host
-// aplica. Contagens e bytes do jar não cruzam a fronteira: o núcleo não tem
-// como contá-los e o descarte é todo ou nada.
+// Os espaços compartilham os mesmos cookies sempre, inclusive antes de
+// qualquer troca — esta regra decide quando o descarte dispara e o que ele
+// alcança; o host aplica. Contagens e bytes do jar não cruzam a fronteira: o
+// núcleo não tem como contá-los e o descarte é todo ou nada.
 //
 // Opcodes 210..219 belong to the cookies. 210 is the host-side audit event
 // the interface logs when the discard fires; 211 is the panel toggle that

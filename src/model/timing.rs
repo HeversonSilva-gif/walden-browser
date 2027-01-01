@@ -63,6 +63,7 @@ impl Timing {
         });
         let mut rows = vec![Default::default(); 12];
         let mut text = vec![0; 2048];
+
         // SAFETY: read-only snapshot, two distinct bounded outputs, no retained pointers.
         let head = checked(unsafe {
             ffi::walden_timing_report_v3(
@@ -112,6 +113,7 @@ impl Recorder {
         if self.events.is_empty() && self.hidden == 0 {
             return;
         }
+
         // SAFETY: distinct state, ring and read-only events, all live for this batch.
         self.changed |= checked(unsafe {
             ffi::walden_timing_events_v2(

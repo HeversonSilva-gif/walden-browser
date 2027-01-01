@@ -99,8 +99,10 @@ pub enum Panel {
 
 pub fn prompt(name: &str, question: &str, excerpt: &str) -> Result<Vec<u8>, &'static str> {
     let total = question.len().saturating_add(excerpt.len()) as u64;
-    // The 18,000-byte request cap is the declared limit for both buffers.
-    if !gate("prompt", HOST_ORIGIN, true, 18_000, total, 0, 0, 0) {
+    // O teto em bytes cobre a pior codificação dos limites do núcleo, que
+    // contam CARACTERES: 12.000 na pergunta e 6.000 no trecho
+    // (core/assistant.blood) são até 48.000 + 24.000 bytes em UTF-8.
+    if !gate("prompt", HOST_ORIGIN, true, 72_000, total, 0, 0, 0) {
         return Err("Reduza a pergunta ou o trecho selecionado.");
     }
     // Each control character may require a six-byte JSON escape and its

@@ -1526,6 +1526,10 @@ fn changing_panel_focus_and_enter_in_one_pass_cannot_click_the_new_target() {
         key_event(Key::Enter, Modifiers::NONE, true),
     ]);
     assert!(h.ui.command.is_none());
+    // O painel ganhou o botão "Excluir favorito": um Tab extra a partir
+    // de "Segundo" alcança "Primeiro".
+    h.pass(vec![key_event(Key::Tab, Modifiers::NONE, true)]);
+    h.pass(vec![key_event(Key::Tab, Modifiers::NONE, false)]);
     h.pass(vec![
         key_event(Key::Tab, Modifiers::NONE, false),
         key_event(Key::Enter, Modifiers::NONE, false),

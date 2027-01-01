@@ -155,6 +155,10 @@ impl Browser {
             self.ui.toast(LIBRARY_ERROR);
             return false;
         }
+        // Qualquer edição do perfil muda os índices da lista: a confirmação
+        // de exclusão pendente passa a apontar para outro favorito. Só pode
+        // sobreviver a um commit de perfil falho.
+        self.ui.pending_delete = None;
         true
     }
 
@@ -271,7 +275,10 @@ impl Browser {
                     self.note_action(49, 0)
                 }
             }
-            Command::Control(kind @ (op::REMOVE_NOTE | op::REMOVE_SESSION | op::REMOVE_FAVORITE), index) => {
+            Command::Control(
+                kind @ (op::REMOVE_NOTE | op::REMOVE_SESSION | op::REMOVE_FAVORITE),
+                index,
+            ) => {
                 let index = index as usize;
                 let note = kind == op::REMOVE_NOTE;
                 let favorite = kind == op::REMOVE_FAVORITE;
@@ -299,7 +306,8 @@ impl Browser {
                     // A captura em voo daquele favorito não pode recriá-lo
                     // depois que o painel o excluiu.
                     if let Some(link) = profile.favorites.get(index) {
-                        self.pending_favorites.remove(&(link.space, link.url.clone()));
+                        self.pending_favorites
+                            .remove(&(link.space, link.url.clone()));
                     }
                     if self.commit(|p| &mut p.favorites, Edit::Remove { indices }) {
                         self.ui.pending_delete = None;

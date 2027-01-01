@@ -462,7 +462,11 @@ mod tests {
         drop(store);
         let mut store = Storage::open(Some(dir.clone()));
         assert_eq!(
-            (store.profile.favorites[0].title.as_str(), store.profile.favorites[0].space, store.profile.favorites[0].scroll),
+            (
+                store.profile.favorites[0].title.as_str(),
+                store.profile.favorites[0].space,
+                store.profile.favorites[0].scroll
+            ),
             ("Leitura 🦉", 2, 12)
         );
         // Exclusão pelo painel Bookmarks: o índice é o da lista inteira.

@@ -254,7 +254,9 @@ test "confirmation targets an exact record in the same panel and space" {
     // The Bookmarks panel arms and confirms like notes and sessions:
     // its removal route joined the family with REMOVE_FAVORITE.
     let bookmark = VisualTarget { panel: 4, space: 1, index: 2 }
-    assert visual_remove(state, bookmark, 2, 0) == 1
+    assert visual_remove(state, VisualTarget {}, 2, 0) == 1
+    // Clicking the same row again cancels instead of re-arming:
+    assert visual_remove(state, bookmark, 2, 0) == 0
     assert visual_remove(state, bookmark, 2, 1) == 2
     assert visual_remove(state, bookmark, 3, 1) == 0
     state.panel = 9

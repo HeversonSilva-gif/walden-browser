@@ -248,11 +248,15 @@ test "the bookmarks panel arms and confirms only its own removal route" {
     // The arm never emits a command; only the confirmed slot 2 does, and
     // only when the pending target matches the same panel, space and row.
     let state = Session { panel: 4, space: 1 }
-    // The arm itself emits no command.
-    assert panel_input(state, hit, 1, VisualTarget {}).code == 0
-    let confirmed = panel_input(state, hit, 2, VisualTarget { panel: 4, space: 1, index: 5 })
+    // The arm itself emits no command. The fourth argument is mut, so the
+    // calls pass a named binding, not a literal.
+    let alvo = VisualTarget {}
+    assert panel_input(state, hit, 1, mut alvo).code == 0
+    let alvo_confirmado = VisualTarget { panel: 4, space: 1, index: 5 }
+    let confirmed = panel_input(state, hit, 2, mut alvo_confirmado)
     assert confirmed.code == REMOVE_FAVORITE && confirmed.arg == 5
-    assert panel_input(state, hit, 2, VisualTarget { panel: 4, space: 2, index: 5 }).code == 0
+    let alvo_outra_gaveta = VisualTarget { panel: 4, space: 2, index: 5 }
+    assert panel_input(state, hit, 2, mut alvo_outra_gaveta).code == 0
     // A foreign command never reaches the host through panel 4.
     assert panel_route(4, BoardRow { widget: 18, action: 5, style: 12 }, 0).code == 0
     assert panel_route(4, BoardRow { widget: 18, action: 5, style: 13 }, 0).code == 0

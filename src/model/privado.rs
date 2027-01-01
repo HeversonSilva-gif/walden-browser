@@ -48,6 +48,14 @@ pub(crate) fn decide(kind: u32, private: bool) -> Decision {
     }
 }
 
+// The private mark survives every document release that is not a tab close:
+// navigation retires only the previous document (the core fills retired and
+// drop_view), and suspension or a page fall fill only drop_view. The core
+// fills drop_page only when the tab itself closes (core/domain.blood:72).
+pub(crate) fn release_discard(effects: &ffi::walden_DomainEffects) -> Option<Id> {
+    (effects.drop_page != 0).then_some(effects.drop_page)
+}
+
 // Os ids das abas privadas. Estado do host, como a sessão temporária de
 // Storage::open(None): nenhum caminho, nenhum save — o conjunto vive só na
 // memória do processo e a aba sai dele no fechamento.

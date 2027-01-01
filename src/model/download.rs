@@ -52,8 +52,20 @@ pub(crate) struct Decision {
 pub(crate) struct Waivers(std::cell::RefCell<Vec<String>>);
 
 impl Waivers {
+    // Limite testado: endereços acima de 8192 bytes nem entram (um
+    // endereço enorme não precisa de dispensa para caber na memória) e a
+    // lista guarda no máximo 64 — uma página pode navegar sozinha para
+    // milhares de endereços .zip diferentes, e a lista descarta o mais
+    // antigo em vez de crescer até o Walden fechar.
     pub(crate) fn record(&self, url: &str) {
-        self.0.borrow_mut().push(url.to_owned());
+        if url.len() > 8192 {
+            return;
+        }
+        let mut list = self.0.borrow_mut();
+        if list.len() == 64 {
+            list.remove(0);
+        }
+        list.push(url.to_owned());
     }
     // Consulta sem consumir: o display decide a segunda tentativa por ela,
     // e o delegate deixa o carregamento passar sem remover a dispensa.
@@ -141,5 +153,28 @@ mod tests {
             // recusa legítima de provável download.
             assert_ne!(decision.reason, MOTIVO_DOWNLOAD, "{web}/{main}/{sinal}");
         }
+    }
+
+    #[test]
+    fn the_waiver_list_stays_bounded() {
+        let waivers = Waivers::default();
+        // Endereços acima de 8192 bytes nem entram na lista.
+        let longo = format!("https://exemplo.teste/{}", "a".repeat(8192));
+        waivers.record(&longo);
+        assert!(!waivers.pending(&longo));
+        // A lista guarda no máximo 64: a 65ª entrada descarta a mais
+        // antiga, e a memória não cresce com uma página que navega
+        // sozinha para milhares de endereços .zip.
+        for i in 0..70 {
+            waivers.record(&format!("https://exemplo.teste/{i}.zip"));
+        }
+        let list = waivers.0.borrow();
+        assert_eq!(list.len(), 64);
+        // O mais antigo saiu; o mais novo está.
+        assert!(!waivers.pending("https://exemplo.teste/0.zip"));
+        assert!(waivers.pending("https://exemplo.teste/69.zip"));
+        // Ainda cabe: quem já estava na lista continua consultável até
+        // sair pelo limite.
+        assert!(waivers.pending("https://exemplo.teste/6.zip"));
     }
 }

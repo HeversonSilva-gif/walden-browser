@@ -93,7 +93,7 @@ A promessa é de não persistência: enquanto a aba privada estiver aberta, o Wa
 - o **seletor de arquivos** é recusado — páginas da aba privada não alcançam o sistema de arquivos;
 - o **vídeo flutuante (PiP) não abre** — o Walden avisa e devolve o vídeo à aba.
 
-Fechar a aba descarta a sessão dela. O que sobra no computador se limita ao que o motor já joga fora em qualquer aba: os dados do motor ficam em armazenamento temporário e nada vai para `%LOCALAPPDATA%\Walden` além do que as abas comuns e as suas escolhas explícitas gravam. Ainda assim, o Walden é uma alpha: evite contas reais e dados pessoais também no modo privado — os limites estão no [relatório de validação](../VALIDACAO.md#modo-privado-por-aba-em-validação).
+Fechar a aba apaga o que a interface controla: nada dela fica no histórico, na cópia de recuperação, na sessão salva ou na lista de reabrir aba fechada, e nada vai para `%LOCALAPPDATA%\Walden` além do que as abas comuns e as suas escolhas explícitas gravam. **Nesta versão, porém, o modo privado não isola dados do motor** — cookies, armazenamento e cache são os mesmos das abas comuns. Um site aberto na aba privada encontra a conta já aberta nas outras, e um login feito nela continua valendo depois que ela fecha: o motor (Servo 0.9.0) não oferece opção de navegação privada ([relatório de validação](../VALIDACAO.md#modo-privado-por-aba-em-validação)). Ao abrir a aba, o Walden avisa sobre esse limite. Ainda assim, o Walden é uma alpha: evite contas reais e dados pessoais também no modo privado.
 
 ## Quando o computador ficar lento
 

@@ -272,11 +272,20 @@ impl Browser {
         let previous = self.ui.model.active();
         self.act(events, Action(op::NEW, 0));
         if self.ui.model.active() == previous {
-            self.ui.toast("Não foi possível criar uma nova aba privada.");
+            self.ui
+                .toast("Não foi possível criar uma nova aba privada.");
             self.pending.redraw = true;
             return;
         }
         self.ui.model.privado.mark(self.ui.model.active());
+        // O aviso usa o mecanismo de mensagem que já existe na interface
+        // (a barra de status temporária): a interface descarta o que ela
+        // controla, mas o motor não oferece navegação privada nesta
+        // versão — cookies, armazenamento e cache são os mesmos das abas
+        // comuns (VALIDACAO.md).
+        self.ui.toast(
+            "Aba privada: nada vai para o histórico, a sessão ou a recuperação. Nesta versão, cookies e cache do motor são os mesmos das abas comuns.",
+        );
     }
 
     fn link_in_space(&self, id: Id, space: u32) -> Option<Link> {

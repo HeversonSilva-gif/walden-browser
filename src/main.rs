@@ -51,7 +51,10 @@ enum Wake {
     // The engine refused a navigation the rule flagged as a probable
     // download: the delegate already cancelled the load; the host shows
     // why nothing happened, in the user's language.
-    Refused(Id, u64),
+    // A recusa da navegação suspeita de download (e a dispensa da segunda
+    // tentativa, que passa com aviso): a mensagem sai na tela — a release
+    // não tem console.
+    Refused(Id, u64, String),
     Context(Id, u64, u64, PhysicalPosition<f64>, Option<u32>),
     Float(Id, u64, u64, u64, bool),
     Selection(Id, u64, u64, u64, String),

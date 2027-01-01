@@ -186,22 +186,42 @@ impl WebViewDelegate for Delegate {
         let url = request.url.as_url();
         let web = u32::from(web_url(url));
         let sinal = u32::from(model::download::signal(url));
-        let decision =
-            model::download::decide(web, u32::from(request.is_for_main_frame), sinal);
+        let decision = model::download::decide(web, u32::from(request.is_for_main_frame), sinal);
         if request.is_for_main_frame
             && web == 1
             && decision.allow == 0
             && decision.reason == model::download::MOTIVO_DOWNLOAD
         {
-            // A recusa é do delegate: o carregamento do documento é
-            // cancelado e a omissão fica audível — mensagem localizada em
-            // vez de página vazia. Nenhum byte é lido ou salvo.
-            let response = WebResourceResponse::new(url.clone());
-            load.intercept(response).cancel();
-            let _ = self
-                .events
-                .send_event(Wake::Refused(self.id, self.instance));
-            return;
+            // A segunda tentativa do mesmo endereço é a saída do deny por
+            // padrão: a dispensa foi registrada na primeira recusa, e o
+            // aviso na tela acompanha o carregamento que passa. O Walden
+            // segue sem ler ou salvar byte nenhum.
+            if self.waivers.pending(url.as_str()) {
+                self.waivers.take(url.as_str());
+                let _ = self.events.send_event(Wake::Refused(
+                    self.id,
+                    self.instance,
+                    "Extensão de download: abrindo por ser a segunda tentativa — o Walden não salva arquivos."
+                        .into(),
+                ));
+            } else {
+                self.waivers.record(url.as_str());
+                // A recusa é do delegate: o motor recebe 204 (sem conteúdo) e
+                // fica na página atual — e a mudança pendente da navegação é
+                // encerrada, de modo que a próxima navegação não seja descartada
+                // enquanto houver uma pendente. O cancel() não encerrava a
+                // navegação dentro do motor: a aba deixava de navegar depois da
+                // primeira recusa. Nenhum byte é lido ou salvo.
+                let response = WebResourceResponse::new(url.clone());
+                response.status_code = StatusCode::NO_CONTENT;
+                load.intercept(response).finish();
+                let _ = self.events.send_event(Wake::Refused(
+                    self.id,
+                    self.instance,
+                    "Downloads indisponíveis nesta versão.".into(),
+                ));
+                return;
+            }
         }
         let before = self.blocked.get();
         self.shield.respond(view.url(), load, &self.blocked);
@@ -248,6 +268,7 @@ impl Page {
         area: Area,
         shield: Rc<Shield>,
         permissions: Rc<Permissions>,
+        waivers: Rc<model::download::Waivers>,
         private: bool,
         hidden_test: bool,
         shared: Option<&Graphics>,
@@ -269,6 +290,7 @@ impl Page {
             events: proxy,
             shield,
             permissions,
+            waivers,
             blocked: Cell::new(0),
             frames: Cell::new(0),
             frame_generation: Cell::new(0),

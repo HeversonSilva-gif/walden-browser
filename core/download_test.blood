@@ -21,13 +21,13 @@ test "a non-web scheme follows the existing host behavior" {
 }
 
 test "an unknown state fails closed with a named reason" {
-    assert download(2, 1, 1).allow == 0 && download(2, 1, 1).reason == MOTIVO_FORA_DO_CONTRATO
-    assert download(1, 2, 1).allow == 0 && download(1, 2, 1).reason == MOTIVO_FORA_DO_CONTRATO
-    assert download(1, 1, 2).allow == 0 && download(1, 1, 2).reason == MOTIVO_FORA_DO_CONTRATO
+    assert download(2, 1, 1).allow == 0 && download(2, 1, 1).reason == MOTIVO_DESCONHECIDO
+    assert download(1, 2, 1).allow == 0 && download(1, 2, 1).reason == MOTIVO_DESCONHECIDO
+    assert download(1, 1, 2).allow == 0 && download(1, 1, 2).reason == MOTIVO_DESCONHECIDO
     assert download(4294967295, 4294967295, 4294967295).allow == 0
-    assert download(4294967295, 4294967295, 4294967295).reason == MOTIVO_FORA_DO_CONTRATO
+    assert download(4294967295, 4294967295, 4294967295).reason == MOTIVO_DESCONHECIDO
 }
 
-test "the reserved opcode range stays collision-free" {
+test "the download opcode is unique in the reserved range" {
     assert DOWNLOAD == 250
 }

@@ -16,8 +16,8 @@ pub(crate) const MOTIVO_DOWNLOAD: u32 = 1;
 // compactados; páginas comuns (html, png, pdf, mp4...) nunca recebem o
 // sinal, para minimizar falsos positivos (risco R3 da spec).
 const EXTENSOES: [&str; 17] = [
-    "exe", "msi", "msix", "msp", "bat", "cmd", "zip", "rar", "7z", "gz",
-    "tgz", "bz2", "xz", "tar", "iso", "dmg", "apk",
+    "exe", "msi", "msix", "msp", "bat", "cmd", "zip", "rar", "7z", "gz", "tgz", "bz2", "xz", "tar",
+    "iso", "dmg", "apk",
 ];
 
 // O sinal é calculado no host a partir da extensão do caminho; a regra
@@ -35,6 +35,36 @@ pub(crate) fn signal(url: &Url) -> bool {
 pub(crate) struct Decision {
     pub allow: u32,
     pub reason: u32,
+}
+
+// A dispensa da segunda tentativa: o primeiro encontro com um endereço
+// que sinaliza download é recusado; abrir o MESMO endereço de novo é a
+// saída — o deny é o padrão, mas não prende a pessoa num beco sem saída
+// (um endereço de página pode carregar o sinal por acaso). A chave é o
+// endereço, não a aba: a segunda tentativa pode vir de outra aba (a
+// recusa de endereço digitado numa aba nova passa por uma aba que ainda
+// não existia na primeira tentativa). Compartilhado entre o display (que
+// decide antes de trocar a interface) e o delegate das páginas (que
+// recusa no motor): o consumo acontece só no carregamento que
+// efetivamente passou.
+#[derive(Default)]
+pub(crate) struct Waivers(std::cell::RefCell<Vec<String>>);
+
+impl Waivers {
+    pub(crate) fn record(&self, url: &str) {
+        self.0.borrow_mut().push(url.to_owned());
+    }
+    // Consulta sem consumir: o display decide a segunda tentativa por ela.
+    pub(crate) fn pending(&self, url: &str) -> bool {
+        self.0.borrow().iter().any(|end| end == url)
+    }
+    // Consumo no único ponto que deixa o carregamento passar.
+    pub(crate) fn take(&self, url: &str) {
+        let mut map = self.0.borrow_mut();
+        if let Some(pos) = map.iter().position(|end| end == url) {
+            map.remove(pos);
+        }
+    }
 }
 
 pub(crate) fn decide(web: u32, main: u32, signal: u32) -> Decision {
@@ -86,10 +116,20 @@ mod tests {
             let url = Url::parse(&format!("https://exemplo.teste/arquivo.{ext}")).unwrap();
             assert!(signal(&url), "{ext}");
             let decision = decide(1, 1, u32::from(signal(&url)));
-            assert_eq!((decision.allow, decision.reason), (0, MOTIVO_DOWNLOAD), "{ext}");
+            assert_eq!(
+                (decision.allow, decision.reason),
+                (0, MOTIVO_DOWNLOAD),
+                "{ext}"
+            );
         }
         // Extensão ausente (ou página comum): a regra permite.
-        for path in ["pagina.html", "imagem.png", "documento.pdf", "video.mp4", "pasta/"] {
+        for path in [
+            "pagina.html",
+            "imagem.png",
+            "documento.pdf",
+            "video.mp4",
+            "pasta/",
+        ] {
             let url = Url::parse(&format!("https://exemplo.teste/{path}")).unwrap();
             assert!(!signal(&url), "{path}");
             let decision = decide(1, 1, u32::from(signal(&url)));

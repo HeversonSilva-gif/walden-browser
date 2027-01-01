@@ -25,7 +25,7 @@ namespace walden
 priv const DOWNLOAD: u32 = 250
 
 priv const MOTIVO_DOWNLOAD: u32 = 1
-priv const MOTIVO_FORA_DO_CONTRATO: u32 = 2
+priv const MOTIVO_DESCONHECIDO: u32 = 2
 
 @repr(C) @derive(Copy)
 pub struct DownloadPlan {
@@ -36,7 +36,7 @@ pub struct DownloadPlan {
 @export("walden_download_v1")
 pub fn download(web: u32, main: u32, signal: u32) -> DownloadPlan {
     if web > 1 || main > 1 || signal > 1 {
-        return DownloadPlan { allow: 0, reason: MOTIVO_FORA_DO_CONTRATO }
+        return DownloadPlan { allow: 0, reason: MOTIVO_DESCONHECIDO }
     }
     // Esquema não web: o host segue o comportamento existente.
     if web == 0 { return DownloadPlan { allow: 1, reason: 0 } }

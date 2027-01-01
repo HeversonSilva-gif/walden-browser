@@ -64,6 +64,10 @@ pub struct Browser {
     pub shell: Shell,
     shield: Rc<Shield>,
     permissions: Rc<Permissions>,
+    // A dispensa da segunda tentativa de download (model::download::Waivers):
+    // compartilhada com os delegates das páginas — o display decide antes de
+    // trocar a interface, e o delegate recusa (ou dispensa) no motor.
+    waivers: Rc<model::download::Waivers>,
     waker: Waker,
     area: Area,
     modifiers: ModifiersState,
@@ -397,6 +401,24 @@ impl Browser {
             if !model::web_url(&url) {
                 self.ui.toast("O Walden abre endereços HTTP e HTTPS.");
                 return;
+            }
+            // A recusa de download decide aqui, antes de qualquer mudança na
+            // interface: sem isto, a recusa do motor chegava com o endereço
+            // já trocado — a aba nova nascia vazia e a que estava aberta
+            // ficava com "carregando" sem fim.
+            if model::download::signal(&url) && model::download::decide(1, 1, 1).allow == 0 {
+                if self.waivers.pending(url.as_str()) {
+                    // Segunda tentativa do mesmo endereço: aviso na tela e
+                    // deixa seguir — o motor encontra a dispensa e deixa o
+                    // carregamento passar. O deny continua sendo o padrão.
+                    self.ui.toast(
+                        "Extensão de download: abrindo por ser a segunda tentativa — o Walden não salva arquivos.",
+                    );
+                } else {
+                    self.waivers.record(url.as_str());
+                    self.ui.toast("Downloads indisponíveis nesta versão.");
+                    return;
+                }
             }
             if load.new_tab != 0 {
                 return self.open_link(events, link);

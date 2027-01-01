@@ -1,0 +1,49 @@
+namespace walden
+
+// Page permissions with a persisted per-origin decision (PR-B2). The host
+// maps the engine's permission feature to a number, resolves the exact page
+// origin (scheme://host:port) against the saved decisions and hands this
+// rule only numbers — the origin itself never crosses the boundary. Only
+// camera, microphone, notifications and geolocation are exposed; every
+// other feature is denied unconditionally by the host before this rule.
+// The default answer is no: a saved decision is the only path to allow.
+//
+// Opcodes 190..199 belong to the permissions. 190 and 191 are panel
+// commands the host applies (toggle a saved decision, revoke it);
+// 192..199 stay reserved. Reason numbers are part of the host log
+// contract and are named in the test file header.
+priv const PERM_TOGGLE: u32 = 190
+priv const PERM_REVOKE: u32 = 191
+
+priv const REASON_CLASS: u32 = 1
+priv const REASON_FEATURE: u32 = 2
+priv const REASON_STATE: u32 = 3
+priv const REASON_SAVED: u32 = 4
+priv const REASON_UNKNOWN: u32 = 5
+
+// Features exposed to a saved decision: 1 câmera, 2 microfone,
+// 3 notificações, 4 geolocalização. Request classes: 1 is a page
+// permission request.
+priv const MAX_FEATURE: u32 = 4
+priv const CLASS_PAGE: u32 = 1
+
+@repr(C) @derive(Copy)
+pub struct PermissaoDecisao {
+    allow: u32 = 0
+    reason: u32 = 0
+}
+
+// Failure is closed: an unknown class, feature or saved state denies the
+// request and names the motive. saved: 0 desconhecido, 1 permitido,
+// 2 negado — anything else refuses to impersonate a real decision.
+@export("walden_permissao_v1")
+pub fn permissao_decide(classe: u32, feature: u32, saved: u32) -> PermissaoDecisao {
+    if classe != CLASS_PAGE { return PermissaoDecisao { reason: REASON_CLASS } }
+    if feature == 0 || feature > MAX_FEATURE {
+        return PermissaoDecisao { reason: REASON_FEATURE }
+    }
+    if saved == 1 { return PermissaoDecisao { allow: 1 } }
+    if saved == 2 { return PermissaoDecisao { reason: REASON_SAVED } }
+    if saved == 0 { return PermissaoDecisao { reason: REASON_UNKNOWN } }
+    PermissaoDecisao { reason: REASON_STATE }
+}

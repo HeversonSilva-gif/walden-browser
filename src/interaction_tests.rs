@@ -719,6 +719,37 @@ fn a_confirmation_cannot_cross_from_notes_to_sessions() {
 }
 
 #[test]
+fn panel_bookmark_removal_removes_only_the_active_space_and_preserves_the_others() {
+    let mut h = Harness::new();
+    h.ui.storage.profile.favorites = vec![
+        panel_link("Do espaço ativo", 1),
+        panel_link("De outro espaço", 2),
+    ];
+    h.ui.model.apply(Action::panel(Panel::Bookmarks));
+    h.pass(vec![]);
+    // A lista do painel mostra só os favoritos do espaço ativo.
+    assert!(h.labels.contains_key("Do espaço ativo"));
+    assert!(!h.labels.contains_key("De outro espaço"));
+    // A ferramenta arma a exclusão sem emitir comando.
+    let y = h.labels["Do espaço ativo"].y;
+    assert!(h.click(1183., y).is_none());
+    assert_eq!(h.ui.armed_index(), Some(0));
+    h.pass(vec![]);
+    assert!(h.labels.contains_key("Confirmar exclusão"));
+    assert!(matches!(
+        h.by_label("Confirmar exclusão"),
+        Some(Command::Control(code, 0)) if code == op::REMOVE_FAVORITE
+    ));
+    // A troca de espaço desarma: nenhuma confirmação atravessa espaços e
+    // os favoritos dos demais espaços permanecem intactos no perfil.
+    h.ui.model.apply(Action(op::SPACE, 2));
+    h.ui.pages.insert(h.ui.model.active(), Default::default());
+    h.pass(vec![]);
+    assert_eq!(h.ui.armed_index(), None);
+    assert_eq!(h.ui.storage.profile.favorites.len(), 2);
+}
+
+#[test]
 fn library_reacts_to_space_changes_even_when_the_list_length_is_constant() {
     let mut h = Harness::new();
     h.ui.storage.profile.notes.push(crate::store::Note {
@@ -1496,6 +1527,10 @@ fn changing_panel_focus_and_enter_in_one_pass_cannot_click_the_new_target() {
         key_event(Key::Enter, Modifiers::NONE, true),
     ]);
     assert!(h.ui.command.is_none());
+    // O painel ganhou o botão "Excluir favorito": um Tab extra a partir
+    // de "Segundo" alcança "Primeiro".
+    h.pass(vec![key_event(Key::Tab, Modifiers::NONE, true)]);
+    h.pass(vec![key_event(Key::Tab, Modifiers::NONE, false)]);
     h.pass(vec![
         key_event(Key::Tab, Modifiers::NONE, false),
         key_event(Key::Enter, Modifiers::NONE, false),
@@ -1930,7 +1965,14 @@ fn a_local_arrow_keeps_the_idle_geometry_and_does_not_replay_on_release() {
         .collect();
     let doc =
         h.ui.board
-            .collection(&h.ui.model, &h.ui.storage.profile, "", std::iter::empty())
+            .collection(
+                &h.ui.model,
+                &h.ui.storage.profile,
+                "",
+                std::iter::empty(),
+                &[],
+                &[],
+            )
             .unwrap();
     let start = doc.rows.iter().position(|r| r.run != 0).unwrap();
     let range = start..start + doc.rows[start].run as usize;
@@ -2138,7 +2180,14 @@ fn alternating_session_heights_share_a_plan_and_skip_unavailable_actions() {
     h.ui.model.apply(Action::panel(Panel::Sessions));
     let doc =
         h.ui.board
-            .collection(&h.ui.model, &h.ui.storage.profile, "", std::iter::empty())
+            .collection(
+                &h.ui.model,
+                &h.ui.storage.profile,
+                "",
+                std::iter::empty(),
+                &[],
+                &[],
+            )
             .unwrap();
     assert_eq!(
         doc.rows
@@ -2302,7 +2351,14 @@ fn global_search_shares_one_view_but_keeps_source_boundaries_and_stable_tab_stop
     h.ui.model.apply(Action::panel(Panel::Search));
     let doc =
         h.ui.board
-            .collection(&h.ui.model, &h.ui.storage.profile, "", std::iter::empty())
+            .collection(
+                &h.ui.model,
+                &h.ui.storage.profile,
+                "",
+                std::iter::empty(),
+                &[],
+                &[],
+            )
             .unwrap();
     assert_eq!(doc.rows[0].run as usize, doc.rows.len());
     assert_eq!(doc.rows.iter().filter(|row| row.run != 0).count(), 1);

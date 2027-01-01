@@ -116,7 +116,7 @@ priv fn domain_bookmark(state: Session, facts: LibraryFacts) -> LibraryPlan {
     LibraryPlan { accepted: 1, edit: LIBRARY_APPEND }
 }
 
-@export("walden_library_v11")
+@export("walden_library_v12")
 pub fn library(state: Session, facts: LibraryFacts, rows: [DomainSessionRow], mut out: [u8]) -> LibraryPlan {
     let denied = LibraryPlan {}
     if !library_space(state.space) { return denied }
@@ -141,6 +141,13 @@ pub fn library(state: Session, facts: LibraryFacts, rows: [DomainSessionRow], mu
             LibraryPlan { accepted: 1 }
         },
         REMOVE_SESSION => LibraryPlan { accepted: domain_flag(facts.owner == state.space) },
+        REMOVE_FAVORITE => {
+            // A exclusão pelo painel é uma edição de biblioteca: o favorito
+            // é por espaço (Link.space) e precisa existir na lista inteira,
+            // cujo tamanho o host informa em count.
+            if facts.owner != state.space || facts.index >= facts.count { return denied }
+            LibraryPlan { accepted: 1 }
+        },
         _ => denied,
     }
 }

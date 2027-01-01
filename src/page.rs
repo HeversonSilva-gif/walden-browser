@@ -3,13 +3,14 @@ use crate::{
     Wake,
     desktop::{self, Area, Graphics, Result},
     media,
-    model::{self, Id, PendingFrame, Surface, document, timing, web_url},
+    model::{self, Id, PendingFrame, Surface, document, privado, timing, web_url},
     network::Shield,
+    permissions::{self, Permissions},
     store::Link,
 };
 use servo::{
-    JSValue, LoadStatus, NavigationRequest, PermissionRequest, RenderingContext, Servo,
-    WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
+    EmbedderControl, JSValue, LoadStatus, NavigationRequest, PermissionFeature, PermissionRequest,
+    RenderingContext, Servo, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
 };
 use std::{cell::Cell, rc::Rc, time::Instant};
 use url::Url;
@@ -24,16 +25,37 @@ pub enum Capture {
     Note(std::time::Instant, Option<u64>),
     Favorite(u64),
     Session(u64, usize),
-    Inspect(u64, u32),
+    Inspect(u64, u32, u64),
     Sample(Option<u64>),
+}
+
+// Features expostas a decisão persistida, na ordem do contrato do núcleo
+// (core/permissoes.blood): 1 câmera, 2 microfone, 3 notificações,
+// 4 geolocalização. Qualquer outra feature do motor não tem decisão.
+fn feature_of(feature: PermissionFeature) -> Option<u32> {
+    match feature {
+        PermissionFeature::Camera => Some(1),
+        PermissionFeature::Microphone => Some(2),
+        PermissionFeature::Notifications => Some(3),
+        PermissionFeature::Geolocation => Some(4),
+        _ => None,
+    }
 }
 
 struct Delegate {
     id: Id,
     instance: u64,
+    // Marca do host, decidida pelo modelo antes do primeiro carregamento.
+    // O motor 0.9.0 não expõe uma opção privada no WebViewBuilder (a lista
+    // completa de métodos foi verificada na fonte publicada) — a marca
+    // governa as decisões do delegate e do host; o jar HTTP privado do
+    // create_http_states depende do patch reproduzível do motor, declarado
+    // como pendência no corpo do PR e em VALIDACAO.md.
+    private: bool,
     notices: Cell<Option<document::News>>,
     events: EventLoopProxy<Wake>,
     shield: Rc<Shield>,
+    permissions: Rc<Permissions>,
     blocked: Cell<u32>,
     frames: Cell<u64>,
     frame_generation: Cell<u64>,
@@ -94,14 +116,56 @@ impl WebViewDelegate for Delegate {
         self.generation.set(document::token());
         self.notice(|n| n.crashed = 1);
     }
-    fn request_permission(&self, _: WebView, request: PermissionRequest) {
-        request.deny()
+    fn request_permission(&self, view: WebView, request: PermissionRequest) {
+        // A decisão é da regra, chaveada pela origem exata da página
+        // (esquema://host:porta); o plano puro (src/permissions.rs) cobre
+        // a negação incondicional das features não expostas e o registro
+        // da primeira negação. Página sem origem web nunca é permitida.
+        let feature = feature_of(request.feature());
+        let origin = view
+            .url()
+            .filter(web_url)
+            .map(|url| url.origin().ascii_serialization());
+        let saved = match (&feature, &origin) {
+            (Some(feature), Some(origin)) => self.permissions.state(origin, *feature),
+            _ => 0,
+        };
+        match permissions::plan(feature, origin, saved) {
+            permissions::Plan::Allow => request.allow(),
+            permissions::Plan::DenyAndRecord { origin, feature } => {
+                request.deny();
+                // A primeira negação fica registrada para o painel
+                // Permissões: o host persiste a decisão e espelha de
+                // volta neste handle.
+                let _ = self.events.send_event(Wake::Permission(
+                    self.id,
+                    self.instance,
+                    feature,
+                    origin,
+                ));
+            }
+            permissions::Plan::Deny | permissions::Plan::DenyUnexposed => request.deny(),
+        }
     }
     fn request_navigation(&self, _: WebView, request: NavigationRequest) {
         if web_url(&request.url) || request.url.as_str() == "about:blank" {
             request.allow()
         } else {
             request.deny()
+        }
+    }
+    fn show_embedder_control(&self, _: WebView, control: EmbedderControl) {
+        // O seletor de arquivos é o único controle do motor que expõe o
+        // sistema de arquivos ao conteúdo. Em aba privada a decisão é da
+        // regra (tipo DOWNLOAD) e a recusa é do delegate: o pedido recebe
+        // dismiss e fica registrado — nunca sem resposta. Nas demais abas o
+        // controle segue sem resposta, como em toda a pilha anterior.
+        if let EmbedderControl::FilePicker(picker) = control
+            && self.private
+            && privado::decide(privado::KIND_DOWNLOAD, true).allow == 0
+        {
+            picker.dismiss();
+            eprintln!("walden: seletor de arquivos recusado em aba privada");
         }
     }
     fn load_web_resource(&self, view: WebView, load: WebResourceLoad) {
@@ -154,6 +218,8 @@ impl Page {
         url: Url,
         area: Area,
         shield: Rc<Shield>,
+        permissions: Rc<Permissions>,
+        private: bool,
         hidden_test: bool,
         shared: Option<&Graphics>,
     ) -> Result<Self> {
@@ -169,9 +235,11 @@ impl Page {
         let delegate = Rc::new(Delegate {
             id,
             instance: document::token(),
+            private,
             notices: Cell::new(None),
             events: proxy,
             shield,
+            permissions,
             blocked: Cell::new(0),
             frames: Cell::new(0),
             frame_generation: Cell::new(0),
@@ -208,6 +276,10 @@ impl Page {
     pub fn frames(&self) -> u64 {
         self.delegate.frames.get()
     }
+
+    pub fn instance(&self) -> u64 {
+        self.delegate.instance
+    }
     pub fn can_sample(&self, link: &Link) -> bool {
         self.ready && matches!(self.view.load_status(), LoadStatus::Complete) && self.at_link(link)
     }
@@ -221,6 +293,7 @@ impl Page {
         posted: u64,
         previous: &str,
         have_icon: bool,
+        known: bool,
     ) -> Option<(document::Update, Option<Url>)> {
         let news = self.delegate.notices.get()?;
         // Observe one location for the decision and its application. Only
@@ -247,7 +320,7 @@ impl Page {
             floating: self.pip.is_some().into(),
             have_icon: have_icon.into(),
         };
-        let plan = document::update(view, news);
+        let plan = document::update(view, news, known);
         if plan.consume == 0 {
             return None;
         }
@@ -467,7 +540,7 @@ impl Page {
                 link.video =
                     (*t >= 0. && (0.0..=u32::MAX as f64).contains(index) && index.fract() == 0.)
                         .then_some(*index as u32);
-                if let (Capture::Inspect(_, risk), [JSValue::Number(flags)]) = (&mut kind, extra)
+                if let (Capture::Inspect(_, risk, _), [JSValue::Number(flags)]) = (&mut kind, extra)
                     && (0.0..=7.0).contains(flags)
                     && flags.fract() == 0.0
                 {
@@ -478,6 +551,11 @@ impl Page {
         });
     }
     pub fn selection(&self, rev: u64) {
+        // A hora é a do pedido, não da resposta: o carimbo viaja junto do
+        // ticket e a janela de validação mede a demora real no gate — uma
+        // resposta atrasada da página é recusada, não revalidada com
+        // carimbo novo.
+        let now_ns = model::clock_ns();
         self.query(
             "String(window.getSelection() || '').trim().slice(0, 6000)",
             move |id, generation, v| {
@@ -486,13 +564,28 @@ impl Page {
                 } else {
                     String::new()
                 };
-                Wake::Selection(id, generation, rev, s)
+                Wake::Selection(id, generation, rev, now_ns, s)
             },
         )
     }
-    pub fn begin_pip(&self, hit: u64, ticket: u64) {
+    pub fn begin_pip(&self, hit: u64, ticket: u64, pedido_ns: u64) {
+        // Uma aba privada não pede vídeo flutuante ao motor: o delegate
+        // recusa antes de qualquer script — a decisão é da regra (tipo PIP,
+        // consultada pelo host), aplicada também aqui na página.
+        if self.delegate.private {
+            return;
+        }
+        // A hora é a do pedido (a escolha do menu), não da resposta: o
+        // carimbo viaja junto do ticket e a janela de validação mede a
+        // demora real no gate.
         self.query(media::float(hit, ticket), move |id, generation, v| {
-            Wake::Float(id, generation, ticket, matches!(v, JSValue::Boolean(true)))
+            Wake::Float(
+                id,
+                generation,
+                ticket,
+                pedido_ns,
+                matches!(v, JSValue::Boolean(true)),
+            )
         });
     }
 
@@ -515,7 +608,7 @@ impl Page {
         mask_title: bool,
         occupied: &[Area],
     ) -> Result<()> {
-        if self.pip.is_some() {
+        if self.pip.is_some() || self.delegate.private {
             return Ok(());
         }
         let title = if mask_title {

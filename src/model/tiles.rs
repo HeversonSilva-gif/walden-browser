@@ -17,6 +17,7 @@ pub fn decide(
     other: &[Tile],
 ) -> Result<Plan, String> {
     let mut text = [0; 128];
+
     // SAFETY: disjoint, initialized slices. Only the plan may set target
     // bounds. Native observations and history are always read-only.
     let result = checked(unsafe {

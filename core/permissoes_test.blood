@@ -1,0 +1,32 @@
+namespace walden
+
+// Motivos espelham os priv consts de permissoes.blood: 1 classe do pedido
+// desconhecida, 2 feature fora da lista exposta, 3 estado salvo fora do
+// contrato, 4 negação salva, 5 sem decisão (negação padrão). Comandos do
+// painel: 190 alterna a decisão salva, 191 revoga; 192..199 reservados.
+
+test "a saved decision is the only path to allow" {
+    let allowed = permissao_decide(1, 1, 1)
+    assert allowed.allow == 1 && allowed.reason == 0
+    // The grant applies to every exposed feature, not just the first.
+    assert permissao_decide(1, 4, 1).allow == 1
+}
+
+test "a request without a saved decision is denied as the default" {
+    let unknown = permissao_decide(1, 2, 0)
+    assert unknown.allow == 0 && unknown.reason == REASON_UNKNOWN
+    // A saved denial also denies, naming its own motive.
+    let saved = permissao_decide(1, 3, 2)
+    assert saved.allow == 0 && saved.reason == REASON_SAVED
+}
+
+test "an unknown class, feature or saved state fails closed" {
+    assert permissao_decide(0, 1, 1).reason == REASON_CLASS
+    assert permissao_decide(2, 1, 1).reason == REASON_CLASS
+    assert permissao_decide(1, 0, 1).reason == REASON_FEATURE
+    assert permissao_decide(1, 5, 1).reason == REASON_FEATURE
+    assert permissao_decide(1, 4294967295, 1).reason == REASON_FEATURE
+    // A saved state outside the contract never impersonates a decision.
+    assert permissao_decide(1, 1, 3).reason == REASON_STATE
+    assert permissao_decide(1, 1, 4294967295).reason == REASON_STATE
+}

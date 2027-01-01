@@ -414,9 +414,7 @@ pub const RECURSO_PAGINA: u32 = 2;
 /// são servidos, na faixa permitida — nunca um acesso livre do conteúdo.
 pub fn clip_decision(kind: u32, header: &str, size: usize) -> ffi::walden_ClipDecision {
     // SAFETY: a faixa emprestada não é retida; a saída é um valor por cópia.
-    checked(unsafe {
-        ffi::walden_clip_range_v2(kind, header.as_ptr(), header.len(), size as u64)
-    })
+    checked(unsafe { ffi::walden_clip_range_v2(kind, header.as_ptr(), header.len(), size as u64) })
 }
 
 pub fn web_url(url: &Url) -> bool {

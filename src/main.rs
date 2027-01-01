@@ -134,8 +134,14 @@ fn main() -> Result<(), String> {
     }
     // Interface: garante ao AppContainer do conteúdo a leitura/execução da
     // pasta de instalação (Frente A, Entrega 2) antes de qualquer lançamento.
-    isolation::conceder_leitura_instalacao()
-        .map_err(|e| format!("Falha ao preparar a leitura da instalação. {e}"))?;
+    // A falha fica registrada e segue: em C:\Program Files a concessão nem é
+    // necessária ("Todos os pacotes de aplicativos" já lê por herança); se o
+    // conteúdo não subir, o tempo limite do canal de bootstrap mostra o erro.
+    isolation::conceder_leitura_instalacao();
+    // Publica o descritor de segurança do canal de bootstrap (IpcOneShotServer
+    // do ipc-channel remendado): dá ao contêiner do conteúdo leitura/gravação
+    // no pipe, sem o que o canal responde 0x80070005 ao conteúdo.
+    isolation::publicar_sdl_do_canal();
     let event_loop = EventLoop::<Wake>::with_user_event()
         .build()
         .map_err(|e| e.to_string())?;

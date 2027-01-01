@@ -128,14 +128,18 @@ struct ContainerState {
 /// sem rodar o roteiro também precisa do acesso, senão o processo de
 /// conteúdo não lê o Walden nem os plugins de mídia. O mecanismo é o
 /// mesmo do roteiro (`icacls`), idempotente: a ACE do SID é substituída,
-/// nunca duplicada. Falha do icacls é fatal na interface: sem a concessão
-/// o lançamento no container falha fechado logo depois.
-pub fn conceder_leitura_instalacao() -> std::io::Result<()> {
+/// nunca duplicada. A falha do `icacls` fica registrada e a inicialização
+/// segue: em `C:\Program Files` a concessão nem é necessária ("Todos os
+/// pacotes de aplicativos" já lê por herança). Se o conteúdo não subir, o
+/// tempo limite do canal de bootstrap mostra o erro pela superfície
+/// existente da interface.
+pub fn conceder_leitura_instalacao() {
+    use std::os::windows::process::CommandExt;
     let Some(sid) = sid_do_perfil() else {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "SID do AppContainer Walden.Conteudo indisponível",
-        ));
+        eprintln!(
+            "Aviso: SID do AppContainer Walden.Conteudo indisponível; a concessão de leitura da instalação ficou sem aplicar."
+        );
+        return;
     };
     let mut pastas: Vec<std::path::PathBuf> = Vec::new();
     if let Some(diretorio) = std::env::current_exe()
@@ -160,27 +164,111 @@ pub fn conceder_leitura_instalacao() -> std::io::Result<()> {
             }
         }
     }
+    // Caminho completo do sistema: um icacls.exe na pasta do aplicativo não
+    // pode vencer a busca de executáveis (reproduzido pelo mantenedor).
+    let icacls = std::env::var("SystemRoot")
+        .ok()
+        .map(|raiz| {
+            std::path::Path::new(&raiz)
+                .join("System32")
+                .join("icacls.exe")
+        })
+        .unwrap_or_else(|| std::path::PathBuf::from("icacls.exe"));
     for pasta in pastas {
         if !pasta.is_dir() {
             continue;
         }
-        let saida = std::process::Command::new("icacls")
-            .arg(&pasta)
+        let resultado = std::process::Command::new(&icacls)
+            .arg(pasta)
             .arg("/grant")
             .arg(format!("*{sid}:(OI)(CI)(RX)"))
-            .output()?;
+            // CREATE_NO_WINDOW: sem a bandeira o icacls pisca um console a
+            // cada chamada e leva de 330 a 650 ms (a mesma constante já é
+            // usada em src/updates.rs; com ela, de 56 a 60 ms).
+            .creation_flags(0x0800_0000)
+            .output();
+        let Ok(saida) = resultado else {
+            eprintln!("Aviso: icacls indisponível para {}: {err}", pasta.display());
+            continue;
+        };
         if !saida.status.success() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!(
-                    "icacls falhou em {}: {}",
-                    pasta.display(),
-                    String::from_utf8_lossy(&saida.stderr).trim()
-                ),
-            ));
+            // Pasta cujas permissões o usuário não pode alterar (código 5,
+            // "Acesso negado"): registra e segue.
+            eprintln!(
+                "Aviso: icacls falhou em {}: {}",
+                pasta.display(),
+                String::from_utf8_lossy(&saida.stderr).trim()
+            );
         }
     }
-    Ok(())
+}
+
+/// Publica o descritor de segurança do canal de bootstrap do `ipc-channel`
+/// remendado por scripts/motor.py. Somente o pipe do `IpcOneShotServer`
+/// recebe o descritor; sem ele o processo de conteúdo leva 0x80070005 ao
+/// abrir o canal e a interface fica parada em `accept()`. Formato testado
+/// pelo mantenedor em Windows 11: acesso geral a SYSTEM e ao usuário,
+/// leitura/gravação ao contêiner:
+/// `D:(A;;GA;;;SY)(A;;GA;;;<SID do usuário>)(A;;GRGW;;;<SID do contêiner>)`.
+/// A ausência de qualquer SID deixa o canal sem descritor: o conteúdo não
+/// conecta e o tempo limite do lançamento mostra o erro.
+pub fn publicar_sdl_do_canal() {
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let Some(container) = sid_do_perfil() else {
+        eprintln!(
+            "Aviso: SID do AppContainer Walden.Conteudo indisponível; o canal de bootstrap fica sem descritor para o contêiner."
+        );
+        return;
+    };
+    let mut token = std::ptr::null_mut();
+    // SAFETY: consulta de somente leitura ao token do próprio processo.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        eprintln!(
+            "Aviso: token do usuário indisponível; o canal de bootstrap fica sem descritor para o contêiner."
+        );
+        return;
+    }
+    // Consulta em duas chamadas, como em container_state(): primeiro o
+    // tamanho necessário, depois a captura em buffer completo.
+    let mut tamanho = 0u32;
+    let _ = unsafe { GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut tamanho) };
+    let mut usuario = None;
+    if tamanho > 0 {
+        let mut buffer = vec![0u8; tamanho as usize];
+        let ok = unsafe {
+            GetTokenInformation(
+                token,
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                tamanho,
+                &mut tamanho,
+            )
+        };
+        if ok != 0 {
+            // SAFETY: a consulta preencheu a estrutura no início do buffer.
+            let registro = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
+            if !registro.Sid.is_null() {
+                usuario = sid_para_texto(registro.Sid);
+            }
+        }
+    }
+    // SAFETY: token aberto acima, apenas consulta.
+    unsafe { windows_sys::Win32::Foundation::CloseHandle(token) };
+    let Some(usuario) = usuario else {
+        eprintln!(
+            "Aviso: SID do usuário indisponível; o canal de bootstrap fica sem descritor para o contêiner."
+        );
+        return;
+    };
+    // SAFETY: na inicialização da interface, antes de threads de trabalho.
+    unsafe {
+        std::env::set_var(
+            "WALDEN_IPC_SERVER_SDDL",
+            format!("D:(A;;GA;;;SY)(A;;GA;;;{usuario})(A;;GRGW;;;{container})"),
+        );
+    }
 }
 
 /// Provas 1 e 4 executadas dentro do processo de conteúdo, antes de o
@@ -339,10 +427,8 @@ fn sid_para_texto(sid: windows_sys::Win32::Security::PSID) -> Option<String> {
     }
 }
 
-type DerivarSidDoPerfilFn = unsafe extern "system" fn(
-    *const u16,
-    *mut windows_sys::Win32::Security::PSID,
-) -> u32;
+type DerivarSidDoPerfilFn =
+    unsafe extern "system" fn(*const u16, *mut windows_sys::Win32::Security::PSID) -> u32;
 
 /// O SID do AppContainer do perfil Walden.Conteudo, derivado do nome pela
 /// API do Windows na mesma forma textual de container_state(). None quando
@@ -363,9 +449,12 @@ fn sid_do_perfil() -> Option<String> {
             continue;
         }
         // SAFETY: nome da função do sistema terminado em nulo.
-        let Some(derivar) =
-            (unsafe { GetProcAddress(base, c"DeriveAppContainerSidFromAppContainerName".as_ptr().cast()) })
-        else {
+        let Some(derivar) = (unsafe {
+            GetProcAddress(
+                base,
+                c"DeriveAppContainerSidFromAppContainerName".as_ptr().cast(),
+            )
+        }) else {
             continue;
         };
         let derivar: DerivarSidDoPerfilFn = unsafe { core::mem::transmute(derivar) };

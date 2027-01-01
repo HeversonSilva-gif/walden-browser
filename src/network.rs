@@ -262,7 +262,7 @@ mod tests {
     }
     #[test]
     fn clips_can_be_sought_without_invalid_slices() {
-        use crate::model::{clip_decision, RECURSO_MIDIA};
+        use crate::model::{RECURSO_MIDIA, clip_decision};
         let sought = clip_decision(RECURSO_MIDIA, "bytes=3-", 7);
         assert_eq!(slice(7, sought.first, sought.length), Some((3, 6)));
         let clamped = clip_decision(RECURSO_MIDIA, "bytes=1-400", 7);

@@ -194,6 +194,230 @@ IPC_PATCH = {
                 };
                 oob.big_data_receiver_handle = Some((raw_receiver_handle, data.len() as u64));
                 oob.target_process_id = server_pid;"""),
+        # Walden (AppContainer): a pipe created inside an AppContainer must
+        # live in the session-local namespace, so the content process names
+        # its own channels under \\.\pipe\LOCAL\ (reproduced on Windows 11:
+        # without it, creating a channel inside the container returns
+        # 0x80070005). Names rebuilt from a bootstrap id (OsIpcSender::connect)
+        # keep the plain form.
+        (r"""pub fn channel() -> Result<(OsIpcSender, OsIpcReceiver), WinError> {
+    let pipe_id = make_pipe_id();
+    let pipe_name = make_pipe_name(&pipe_id);""",
+         r"""pub fn channel() -> Result<(OsIpcSender, OsIpcReceiver), WinError> {
+    let pipe_id = make_pipe_id();
+    // Walden (AppContainer): a named pipe created inside an AppContainer
+    // must live in the session-local namespace, so the content process
+    // names its own channels under \\.\pipe\LOCAL\. Names rebuilt from a
+    // bootstrap id (OsIpcSender::connect) keep the plain form.
+    let pipe_name = make_pipe_name(&pipe_id, in_appcontainer());"""),
+        (r"""    let receiver = OsIpcReceiver::new_named(&pipe_name)?;
+    let sender = OsIpcSender::connect_named(&pipe_name)?;""",
+         r"""    let receiver = OsIpcReceiver::new_named(&pipe_name, None)?;
+    let sender = OsIpcSender::connect_named(&pipe_name)?;"""),
+        # Walden (AppContainer): only the IpcOneShotServer bootstrap pipe
+        # carries a security descriptor that includes the content container
+        # (D:(A;;GA;;;SY)(A;;GA;;;<user sid>)(A;;GRGW;;;<container sid>),
+        # published by the UI process as WALDEN_IPC_SERVER_SDDL); without it
+        # the content process is denied (0x80070005) and the UI waits in
+        # accept() forever. Every other pipe keeps the default descriptor.
+        (r"""    pub fn new() -> Result<(OsIpcOneShotServer, String), WinError> {
+        let pipe_id = make_pipe_id();
+        let pipe_name = make_pipe_name(&pipe_id);
+        let receiver = OsIpcReceiver::new_named(&pipe_name)?;
+        Ok((OsIpcOneShotServer { receiver }, pipe_id.to_string()))
+    }""",
+         r"""    pub fn new() -> Result<(OsIpcOneShotServer, String), WinError> {
+        let pipe_id = make_pipe_id();
+        // Walden (AppContainer): only this bootstrap pipe carries a security
+        // descriptor that includes the content AppContainer, and only when
+        // the UI process publishes one (WALDEN_IPC_SERVER_SDDL):
+        // D:(A;;GA;;;SY)(A;;GA;;;<user sid>)(A;;GRGW;;;<container sid>).
+        let security_attributes = walden_server_security_attributes()?;
+        let receiver = OsIpcReceiver::new_named(&pipe_name, security_attributes)?;
+        Ok((OsIpcOneShotServer { receiver }, pipe_id.to_string()))
+    }"""),
+        (r"""    fn new_named(pipe_name: &CString) -> Result<OsIpcReceiver, WinError> {
+        unsafe {
+            // create the pipe server
+            let handle = create_duplex(pipe_name)?;""",
+         r"""    fn new_named(
+        pipe_name: &CString,
+        security_attributes: Option<windows::Win32::Security::SECURITY_ATTRIBUTES>,
+    ) -> Result<OsIpcReceiver, WinError> {
+        unsafe {
+            // create the pipe server
+            let handle = create_duplex(pipe_name, security_attributes)?;"""),
+        (r"""    fn connect_named(pipe_name: &CString) -> Result<OsIpcSender, WinError> {
+        unsafe {
+            let handle = create_duplex(pipe_name)?;""",
+         r"""    fn connect_named(pipe_name: &CString) -> Result<OsIpcSender, WinError> {
+        unsafe {
+            let handle = create_duplex(pipe_name, None)?;"""),
+        (r"""unsafe fn create_duplex(pipe_name: &CString) -> Result<HANDLE, WinError> {
+    CreateFileA(
+        PCSTR::from_raw(pipe_name.as_ptr() as *const u8),
+        FILE_GENERIC_WRITE.0 | FILE_GENERIC_READ.0,
+        FILE_SHARE_MODE(0),
+        None, // lpSecurityAttributes
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        None,
+    )
+    .or_else(|_| {
+        CreateNamedPipeA(
+            PCSTR::from_raw(pipe_name.as_ptr() as *const u8),
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
+            // 1 max instance of this pipe
+            1,
+            // out/in buffer sizes
+            0,
+            PIPE_BUFFER_SIZE as u32,
+            0, // default timeout for WaitNamedPipe (0 == 50ms as default)
+            None,
+        )
+    })
+}""",
+         r"""unsafe fn create_duplex(
+    pipe_name: &CString,
+    security_attributes: Option<windows::Win32::Security::SECURITY_ATTRIBUTES>,
+) -> Result<HANDLE, WinError> {
+    CreateFileA(
+        PCSTR::from_raw(pipe_name.as_ptr() as *const u8),
+        FILE_GENERIC_WRITE.0 | FILE_GENERIC_READ.0,
+        FILE_SHARE_MODE(0),
+        None, // lpSecurityAttributes
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        None,
+    )
+    .or_else(|_| {
+        // Walden (AppContainer): the IpcOneShotServer bootstrap pipe is
+        // created with the security descriptor published by the UI process
+        // (WALDEN_IPC_SERVER_SDDL) so the content AppContainer can open it.
+        // Every other pipe keeps the default descriptor.
+        CreateNamedPipeA(
+            PCSTR::from_raw(pipe_name.as_ptr() as *const u8),
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
+            // 1 max instance of this pipe
+            1,
+            // out/in buffer sizes
+            0,
+            PIPE_BUFFER_SIZE as u32,
+            0, // default timeout for WaitNamedPipe (0 == 50ms as default)
+            security_attributes
+                .as_ref()
+                .map(|sa| sa as *const windows::Win32::Security::SECURITY_ATTRIBUTES),
+        )
+    })
+}"""),
+        (r"""fn make_pipe_name(pipe_id: &Uuid) -> CString {
+    CString::new(format!("\\\\.\\pipe\\rust-ipc-{}", pipe_id)).unwrap()
+}""",
+         r"""fn make_pipe_name(pipe_id: &Uuid, local_namespace: bool) -> CString {
+    let prefix = if local_namespace {
+        "\\\\.\\pipe\\LOCAL\\rust-ipc-"
+    } else {
+        "\\\\.\\pipe\\rust-ipc-"
+    };
+    CString::new(format!("{}{}", prefix, pipe_id)).unwrap()
+}
+
+// Walden (AppContainer): does this process run inside an AppContainer? The
+// content process checks its own token (TokenIsAppContainer) instead of an
+// environment flag, so the choice cannot be spoiled by inherited state.
+// Bindings are hand-rolled (advapi32/kernel32): no new dependency and no new
+// windows-crate feature.
+fn in_appcontainer() -> bool {
+    type RawHandle = *mut core::ffi::c_void;
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_IS_APPCONTAINER: i32 = 29;
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn OpenProcessToken(process: RawHandle, access: u32, token: *mut RawHandle) -> i32;
+        fn GetTokenInformation(
+            token: RawHandle,
+            class: i32,
+            info: *mut u8,
+            length: u32,
+            returned: *mut u32,
+        ) -> i32;
+        fn CloseHandle(handle: RawHandle) -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> RawHandle;
+    }
+    unsafe {
+        let mut token: RawHandle = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let mut value: u32 = 0;
+        let mut returned: u32 = 0;
+        let ok = GetTokenInformation(
+            token,
+            TOKEN_IS_APPCONTAINER,
+            (&raw mut value).cast(),
+            std::mem::size_of::<u32>() as u32,
+            &mut returned,
+        );
+        CloseHandle(token);
+        ok != 0 && value != 0
+    }
+}
+
+// Walden (AppContainer): the IpcOneShotServer bootstrap pipe is the only pipe
+// that must be openable by the content AppContainer, and the default ACL
+// denies it (0x80070005). When the UI process publishes an SDDL string
+// (WALDEN_IPC_SERVER_SDDL), build it into SECURITY_ATTRIBUTES so the pipe
+// grants full access to SYSTEM and to the running user and read/write to the
+// content container: D:(A;;GA;;;SY)(A;;GA;;;<user sid>)(A;;GRGW;;;<container
+// sid>). Every other pipe (channel(), connect paths) keeps the default
+// descriptor. The conversion binding is hand-rolled:
+// Win32_Security_Authorization is not in this crate's windows features.
+fn walden_server_security_attributes(
+) -> Result<Option<windows::Win32::Security::SECURITY_ATTRIBUTES>, WinError> {
+    type RawHandle = *mut core::ffi::c_void;
+    const SDDL_REVISION_1: u32 = 1;
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            stringsecuritydescriptor: *const u16,
+            sdrevision: u32,
+            securitydescriptor: *mut RawHandle,
+            descriptorsize: *mut u32,
+        ) -> i32;
+    }
+    let Some(sddl) = std::env::var("WALDEN_IPC_SERVER_SDDL")
+        .ok()
+        .filter(|sddl| !sddl.is_empty() && sddl.len() <= 4096)
+    else {
+        return Ok(None);
+    };
+    let wide: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
+    let mut descriptor: RawHandle = std::ptr::null_mut();
+    unsafe {
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            wide.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        ) == 0
+        {
+            return Err(WinError::from_thread());
+        }
+    }
+    Ok(Some(windows::Win32::Security::SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<windows::Win32::Security::SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor,
+        // Walden: the descriptor memory is intentionally left alive — the
+        // bootstrap server is created once per process and the kernel copies
+        // the descriptor during CreateNamedPipeA (no double free).
+        bInheritHandle: 0,
+    }))
+}"""),
     ],
 }
 
@@ -229,7 +453,29 @@ SPAWN_NEW = """    // Walden: the content process is born inside its AppContaine
         .expect("Failed to start the AppContainer content process!"),
     );
 
-    let (_receiver, sender) = server.accept().expect("Server failed to accept.");
+    let (_receiver, sender) = {
+        // Walden: the content process may fail to reach the bootstrap channel
+        // (for example when the install-folder grant could not be applied and
+        // the AppContainer cannot read the binary). Bound the wait and surface
+        // the failure through the spawn result instead of hanging the UI in
+        // accept() forever.
+        let (accepted_tx, accepted_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = accepted_tx.send(server.accept());
+        });
+        match accepted_rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+        {
+            Ok(Ok(accepted)) => accepted,
+            Ok(Err(error)) => return Err(error),
+            Err(_) => {
+                return Err(ipc_channel::IpcError::Io(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "conteúdo não se conectou ao canal da interface (tempo limite)",
+                )))
+            },
+        }
+    };
     sender.send(content)?;
 
     Ok(process)

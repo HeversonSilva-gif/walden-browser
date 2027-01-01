@@ -451,6 +451,7 @@ impl Browser {
         let Some(info) = self.ui.pages.get_mut(&id) else {
             return;
         };
+        let mut visit = None;
         if signal.blank != 0 {
             *info = Info {
                 url: "about:blank".into(),
@@ -485,11 +486,13 @@ impl Browser {
             // notify_url_changed/notify_load_status_changed notices arrived
             // as document news; this is where the history consults the
             // model with flags and counts only — never the address itself.
+            // The visit is kept here (url and final title — the title block
+            // above already ran) and recorded after the last use of info,
+            // whose borrow would conflict with the &mut Interface call.
             if page.ready
                 && let Some(url) = location.as_ref().filter(|url| model::web_url(url))
             {
-                let space = self.ui.model.tab(id).map_or(0, |tab| tab.space);
-                self.ui.record_visit(space, &info.title, url);
+                visit = Some((url.clone(), info.title.clone()));
             }
         }
         if plan.forget_resume != 0 {
@@ -529,6 +532,10 @@ impl Browser {
                     egui::TextureOptions::LINEAR,
                 ));
             }
+        }
+        if let Some((url, title)) = visit.as_ref() {
+            let space = self.ui.model.tab(id).map_or(0, |tab| tab.space);
+            self.ui.record_visit(space, title, url);
         }
         self.pending.redraw = true;
     }

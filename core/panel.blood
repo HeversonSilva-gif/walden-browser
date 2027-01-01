@@ -139,7 +139,7 @@ priv fn panel_control(panel: u32, row: BoardRow) -> VisualRoute {
         },
         6 => code == 4 && library_space(arg),
         7 => match code {
-            7 => arg == 6 || arg == 8 || arg == 9 || arg == 10 || arg == LOCATE_PANEL,
+            7 => arg == 6 || arg == 8 || arg == 9 || arg == 10 || arg == 11 || arg == LOCATE_PANEL,
             8 | 9 => arg == 0,
             34 => arg == 1 || arg == 2,
             _ => false,
@@ -163,7 +163,7 @@ priv fn panel_control(panel: u32, row: BoardRow) -> VisualRoute {
 
 @export("walden_panel_route_v4")
 pub fn panel_input(state: Session, row: BoardRow, slot: u32, mut target: VisualTarget) -> VisualRoute {
-    let mut route = panel_route(state.panel, row, slot)
+    let route = panel_route(state.panel, row, slot)
     // A clear carries the space whose panel it is: the host retires only
     // the records the panel promises to. The rule above still demands a
     // zero argument, so a cached control cannot inject one.

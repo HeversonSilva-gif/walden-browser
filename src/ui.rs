@@ -213,11 +213,7 @@ impl Interface {
     // to flags and counts, Blood decides what survives, and only survivors
     // gain a record, newest first. A refused visit changes nothing on disk.
     pub(crate) fn record_visit(&mut self, space: u32, title: &str, url: &Url) {
-        if self.historico_sealed
-            || space == 0
-            || url.as_str().len() > 8192
-            || !web_url(url)
-        {
+        if self.historico_sealed || space == 0 || url.as_str().len() > 8192 || !web_url(url) {
             return;
         }
         // A duplicate of the newest record (a reload of the same page) is
@@ -295,14 +291,18 @@ impl Interface {
                     return;
                 }
                 self.historico.entries.retain(|entry| entry.space != arg);
-                // The file leaves with the records: an unreadable archive
-                // must not keep failing every later write. Warn when the
-                // removal fails; the replacement below still carries the
-                // other spaces' records when the file was readable.
-                if self.storage.remove_historico().is_ok() {
-                    self.historico_sealed = false;
-                } else if self.historico_sealed {
-                    self.toast("Não foi possível remover o arquivo do histórico.");
+                // The file is only removed when it is unreadable (sealed):
+                // a readable archive is rewritten in place by the save
+                // below, which keeps the other spaces' records even when
+                // the write fails. A sealed file never opens and must not
+                // keep failing every later write — removing it cures the
+                // state. Warn when the removal fails.
+                if self.historico_sealed {
+                    if self.storage.remove_historico().is_ok() {
+                        self.historico_sealed = false;
+                    } else {
+                        self.toast("Não foi possível remover o arquivo do histórico.");
+                    }
                 }
             }
             crate::model::historico::HIST_TOGGLE => {

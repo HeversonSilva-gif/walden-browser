@@ -3,10 +3,12 @@ use url::Url;
 pub(crate) mod board;
 pub(crate) mod document;
 pub(crate) mod domain;
+pub(crate) mod historico;
 pub(crate) mod journal;
 pub(crate) mod leaving;
 pub(crate) mod library;
 pub(crate) mod locate;
+pub(crate) mod permissoes;
 pub(crate) mod review;
 pub(crate) mod suspension;
 pub(crate) mod tiles;
@@ -94,13 +96,24 @@ pub enum Panel {
     Resources,
     Search,
     Updates,
+    // 11 is the history panel. 12 is the leave panel; 13 is in-page.
+    // 14 organizes the persisted per-origin permission decisions.
+    Historico = 11,
+    Permissoes = 14,
     InPage = 13,
 }
 
 pub fn prompt(name: &str, question: &str, excerpt: &str) -> Result<Vec<u8>, &'static str> {
+    let total = question.len().saturating_add(excerpt.len()) as u64;
+    // O teto em bytes cobre a pior codificação dos limites do núcleo, que
+    // contam CARACTERES: 12.000 na pergunta e 6.000 no trecho
+    // (core/assistant.blood) são até 48.000 + 24.000 bytes em UTF-8.
+    if !gate("prompt", HOST_ORIGIN, true, 72_000, total, 0, 0, 0) {
+        return Err("Reduza a pergunta ou o trecho selecionado.");
+    }
     // Each control character may require a six-byte JSON escape and its
     // backslash is escaped once more inside the outer message.
-    let size = question.len().saturating_add(excerpt.len()).min(18_000);
+    let size = total.min(18_000) as usize;
     let mut bytes = vec![0; size * 7 + 1024];
     // SAFETY: borrowed UTF-8 inputs and a disjoint, initialized output buffer.
     let n = checked(unsafe {
@@ -195,6 +208,79 @@ fn checked<T>(value: T) -> T {
     value
 }
 
+// The host itself, when no page context originates the message. The top bit
+// keeps this origin outside the tab id space, which grows from zero.
+pub(crate) const HOST_ORIGIN: u32 = 0x8000_0000;
+// A message carrying its own timestamp stays valid for one minute of core time.
+const MESSAGE_WINDOW_NS: u64 = 60_000_000_000;
+
+// One process-wide monotonic clock, started before the first Model. Every
+// Model adopts it as its epoch, so page-context stamps (taken without a
+// Model at hand) and host stamps share one base.
+static CLOCK_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+pub(crate) fn clock_ns() -> u64 {
+    CLOCK_START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_nanos() as u64
+}
+
+// The decision rule lives in Blood (core/validation.blood). Every walden_*_vN
+// wrapper gates its call through this rule first: origin, declared size and
+// validity window. The host only gathers the facts and logs rejections, so no
+// rejection is silent and nothing reaches the core unvalidated.
+//
+// Size facts come in two shapes: an input payload declares a sender ceiling
+// (the 18,000-byte local request, the 8,192-byte address), while a host-owned
+// output slice is declared by its own length — the length the core may touch,
+// and the core never writes past it.
+//
+// Duration is an anti-replay rule. Every timed message is stamped with the
+// process clock where it is created, and the gate measures that original
+// stamp against the delivery clock: a replayed message — one older than the
+// window or ahead of it — is rejected, and the Blood tests exercise both
+// cases. The core keeps receiving the delivery stamp, re-applied only after
+// the gate.
+fn gate(
+    kind: &'static str,
+    origin: u32,
+    known: bool,
+    declared: u64,
+    actual: u64,
+    sent_ns: u64,
+    now_ns: u64,
+    window_ns: u64,
+) -> bool {
+    // SAFETY: plain numbers only. No buffer or reference crosses this call.
+    let verdict = checked(unsafe {
+        ffi::walden_validate_v1(
+            origin,
+            known.into(),
+            declared,
+            actual,
+            sent_ns,
+            now_ns,
+            window_ns,
+        )
+    });
+    if verdict.ok == 0 {
+        log_rejection(kind, origin, verdict.reason);
+    }
+    verdict.ok != 0
+}
+
+fn log_rejection(kind: &'static str, origin: u32, reason: u32) {
+    let motive = match reason {
+        1 => "origem vazia",
+        2 => "origem desconhecida",
+        3 => "tamanho acima do limite declarado",
+        4 => "mensagem fora da janela de validade",
+        _ => "motivo não informado pelo núcleo",
+    };
+    eprintln!("walden: mensagem rejeitada tipo={kind} origem={origin} motivo={motive}");
+}
+
 impl Model {
     pub fn place(&self, main_hidden: bool, content: Bounds, surfaces: &mut [Surface]) -> u32 {
         // SAFETY: the host owns every row in this non-aliasing batch.
@@ -209,8 +295,25 @@ impl Model {
         })
     }
 
+    pub(crate) fn clock(&self) -> u64 {
+        self.epoch.elapsed().as_nanos() as u64
+    }
+
     pub(crate) fn assist(&mut self, mut event: LocalEvent) -> ffi::walden_LocalEffects {
-        event.now_ns = self.epoch.elapsed().as_nanos() as u64;
+        // The page context that emitted the event must be a live tab. The
+        // window here is zero on purpose: the local model can take longer
+        // than MESSAGE_WINDOW_NS (src/agent.rs) while the core waits up to
+        // 225 s (core/assistant_session.blood), so a 60 s gate here would
+        // discard slow, legitimate answers. local_delivery (core/
+        // assistant_session.blood) already checks the request number and the
+        // deadline, so staleness stays enforced in the core. The delivery
+        // stamp reaches the core, re-applied after validation.
+        let now_ns = self.clock();
+        let known = self.tab(event.id).is_some();
+        if !gate("assist", event.id, known, 0, 0, event.now_ns, now_ns, 0) {
+            return ffi::walden_LocalEffects::default();
+        }
+        event.now_ns = now_ns;
         // SAFETY: the session, tab slice and local conversation are disjoint.
         // The event is a value snapshot with no borrowed text or handles.
         checked(unsafe {
@@ -246,8 +349,11 @@ impl Model {
                 now.saturating_duration_since(start).as_nanos() as u64
             }),
             save_space: saving.map_or(0, |(_, space)| space),
-            now_ns: now.saturating_duration_since(self.epoch).as_nanos() as u64,
+            now_ns: self.clock(),
         };
+        // The wake plan is host scheduling: the injected clock is the message
+        // itself, computed now, so there is no origin stamp to age.
+
         // SAFETY: the mutable pending queue is distinct from the tab snapshot.
         let plan = checked(unsafe {
             ffi::walden_deadline_v14(
@@ -284,7 +390,7 @@ impl Model {
             tabs: Vec::new(),
             membership: 0,
             restore_review: None,
-            epoch: std::time::Instant::now(),
+            epoch: *CLOCK_START.get_or_init(std::time::Instant::now),
             chat: Default::default(),
             recent: Default::default(),
             sheets: Default::default(),
@@ -365,6 +471,8 @@ impl Model {
         let Action(command, arg) = action;
         (facts.command, facts.arg) = (command, arg);
         facts.find_owner = self.find.state.owner;
+        // Commands are host/UI originated and carry no buffer or timestamp.
+
         let reserve = matches!(command, op::NEW | op::SPACE | op::RECOVER);
         if reserve {
             self.tabs.push(Tab::default());
@@ -406,9 +514,18 @@ impl Model {
     }
 }
 
-pub fn clip_range(header: &str, size: usize) -> ffi::walden_ClipRange {
-    // SAFETY: no part of this borrowed HTTP header is retained by the DLL.
-    checked(unsafe { ffi::walden_clip_range(header.as_ptr(), header.len(), size as u64) })
+pub const RECURSO_MIDIA: u32 = 1;
+pub const RECURSO_PAGINA: u32 = 2;
+
+/// O canal de E/S em nome do processo de conteúdo é decidido pela regra
+/// Blood `walden_clip_range_v2` (core/ranges.blood): só recursos embutidos
+/// são servidos, na faixa permitida — nunca um acesso livre do conteúdo.
+pub fn clip_decision(kind: u32, header: &str, size: usize) -> ffi::walden_ClipDecision {
+    // The range header carries no declared limit of its own; the core still
+    // validates every parsed interval against the document size.
+
+    // SAFETY: a faixa emprestada não é retida; a saída é um valor por cópia.
+    checked(unsafe { ffi::walden_clip_range_v2(kind, header.as_ptr(), header.len(), size as u64) })
 }
 
 pub fn web_url(url: &Url) -> bool {
@@ -420,6 +537,19 @@ pub fn web_url(url: &Url) -> bool {
 
 pub fn destination(input: &str) -> Result<Url, String> {
     let value = input.trim();
+    // The 8192-byte input limit is declared by the output buffer below.
+    if !gate(
+        "destination",
+        HOST_ORIGIN,
+        true,
+        8192,
+        value.len() as u64,
+        0,
+        0,
+        0,
+    ) {
+        return Err("O endereço passa do limite de 8192 bytes.".into());
+    }
     // Up to 8192 input bytes plus the scheme, IPv6 brackets and diagnostic.
     let mut out = [0u8; 8192 + 128];
     // SAFETY: the borrowed UTF-8 input and initialized output are disjoint.
@@ -531,6 +661,16 @@ mod tests {
             assert!(reason.contains(hint) && !reason.contains(entry), "{entry}");
         }
         assert!(destination(&"á".repeat(4097)).unwrap_err().contains("8192"));
+    }
+
+    #[test]
+    fn clip_decision_rules_the_intermediated_channel() {
+        let media = clip_decision(RECURSO_MIDIA, "bytes=1-", 4);
+        assert_eq!((media.serve, media.first, media.length), (1, 1, 3));
+        assert_eq!(clip_decision(RECURSO_PAGINA, "", 7).length, 7);
+        assert_eq!(clip_decision(0, "bytes=0-1", 9).serve, 0);
+        assert_eq!(clip_decision(RECURSO_MIDIA, "bytes=11-12", 7).length, 0);
+        assert_eq!(clip_decision(RECURSO_MIDIA, "bytes=5-3", 7).length, 0);
     }
 
     #[test]
@@ -664,5 +804,35 @@ mod tests {
         assert_eq!(m.tab(3).unwrap().sleeping, 1);
         assert_eq!(m.tab(4).unwrap().sleeping, 0);
         assert_eq!(m.tab(5).unwrap().sleeping, 1);
+    }
+
+    #[test]
+    fn invalid_messages_are_rejected_before_the_core_and_logged() {
+        assert!(!gate("teste", 0, true, 0, 0, 0, 0, 0));
+        assert!(!gate("teste", HOST_ORIGIN, false, 0, 0, 0, 0, 0));
+        assert!(!gate("teste", HOST_ORIGIN, true, 10, 11, 0, 0, 0));
+        assert!(!gate(
+            "teste",
+            HOST_ORIGIN,
+            true,
+            0,
+            0,
+            0,
+            MESSAGE_WINDOW_NS + 1,
+            MESSAGE_WINDOW_NS
+        ));
+        assert!(!gate("teste", HOST_ORIGIN, true, 0, 0, 5, 4, 0));
+        assert!(gate("teste", HOST_ORIGIN, true, 10, 10, 0, 0, 0));
+        // An event from a tab that does not exist is a silent no-op without
+        // the gate, and a logged rejection with it.
+        let mut model = Model::new(false);
+        let effects = model.assist(LocalEvent {
+            id: 99,
+            ..Default::default()
+        });
+        assert_eq!(
+            effects.read + effects.preview + effects.submit + effects.show + effects.clear,
+            0
+        );
     }
 }

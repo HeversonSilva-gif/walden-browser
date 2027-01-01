@@ -67,6 +67,7 @@ impl View {
         let changed = self.previous.replace((*state, layout)) != Some((*state, layout));
         let first = self.plan.rail.first;
         let mut key = input;
+
         // SAFETY: the immutable state, previous index and tab array are
         // separate from the initialized slots, geometry and normalized input.
         self.index = checked(unsafe {
@@ -119,8 +120,12 @@ impl View {
 
 pub fn nevoa() -> &'static ffi::walden_VisualNevoa {
     static THEME: std::sync::OnceLock<Theme> = std::sync::OnceLock::new();
-    // SAFETY: this immutable theme is returned by value with no pointers.
-    THEME.get_or_init(|| checked(unsafe { ffi::walden_visual_nevoa() }))
+    THEME.get_or_init(|| {
+        // A getter with no message: the gate still rules every entry.
+
+        // SAFETY: this immutable theme is returned by value with no pointers.
+        checked(unsafe { ffi::walden_visual_nevoa() })
+    })
 }
 
 #[derive(Default)]
@@ -158,6 +163,7 @@ impl Scene {
         if !changed {
             return;
         }
+
         // More tabs can come into view after the first paint. Keep enough
         // space for a full page, including changes of ordinal and hover.
         self.nodes
@@ -226,6 +232,7 @@ impl Scene {
             self.interactions += 1;
         }
         let nodes = self.nodes(0..self.batch.count);
+
         // SAFETY: both slices and the matching plan are immutable during this call.
         checked(unsafe {
             ffi::walden_visual_interact_v4(

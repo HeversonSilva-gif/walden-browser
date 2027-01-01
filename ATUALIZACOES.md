@@ -12,6 +12,18 @@ Quando o pacote fica pronto, termine seu trabalho e feche o navegador normalment
 
 A versão 0.1.0 não tinha iniciador. Para migrar dela, feche o programa e extraia o novo portátil em outra pasta, sem mesclar as DLLs. O perfil do Windows fica em local separado.
 
+### Isolamento do conteúdo
+
+O desenho desta versão é que os processos que renderizam páginas nasçam dentro de um AppContainer do Windows: não ler o perfil (protegido pela DPAPI), não gravar na pasta de instalação e não iniciar programas; o que a interface serve em nome deles é decisão do núcleo Blood. A execução em Windows x64 ainda não confirmou o comportamento: o resultado segue **não confirmado**, e os passos de reprodução estão em [VALIDACAO.md](VALIDACAO.md).
+
+### Histórico com retenção
+
+O painel **⋯ → Histórico** passa a registrar os endereços visitados por espaço, sem consultas nem fragmentos, em `historico-v1.dat` — a mesma pasta, a mesma proteção DPAPI e o mesmo bloqueio de instância do perfil. A política de retenção (90 dias e 5.000 registros por padrão, com opt-out no painel) é regra em Blood; a interface só aplica. A decisão de revisar e mesclar continua do mantenedor.
+
+### Permissões por origem
+
+As quatro permissões expostas — câmera, microfone, notificações e geolocalização — passam a ter decisão persistida por origem (`esquema://host:porta`), decidida pela regra Blood `walden_permissao_v1` (`core/permissoes.blood`): sem decisão salva, a resposta é não. A primeira negação de uma origem aparece no painel **⋯ → Opções → Permissões**, onde é possível permitir, negar de novo ou revogar; a decisão vive no perfil protegido pela DPAPI. As demais features do motor seguem com negação incondicional. Mudanças de decisão de permissão exigem revisão específica do mantenedor, declarada como pré-condição no PR. A decisão de revisar e mesclar continua do mantenedor.
+
 ### De onde vêm os pacotes
 
 | Configuração do portátil | Comportamento |

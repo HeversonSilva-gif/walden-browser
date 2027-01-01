@@ -5,6 +5,7 @@ use crate::{
     model::{self, Action, Id, Panel, domain, op, suspension, timing},
     network::Shield,
     page::{Capture, Page},
+    permissions::Permissions,
     smoke::Smoke,
     store::{Link, Research, Storage},
     ui::{Command, Info, Interface},
@@ -62,6 +63,7 @@ pub struct Browser {
     pub ui: Interface,
     pub shell: Shell,
     shield: Rc<Shield>,
+    permissions: Rc<Permissions>,
     waker: Waker,
     area: Area,
     modifiers: ModifiersState,
@@ -95,6 +97,7 @@ impl Browser {
         };
         let storage = Storage::open(folder);
         let shield = Shield::new(storage.profile.exceptions.clone());
+        let permissions = Permissions::new(storage.profile.permissions.clone());
         let mut shell = Shell::new(events, proxy.clone(), test.is_some())?;
         let mut ui = Interface::new(&shell.gui, storage);
         if test.as_ref().is_some_and(|t| !t.install) {
@@ -118,6 +121,7 @@ impl Browser {
             shell,
             ui,
             shield,
+            permissions,
             waker: Waker(proxy, Arc::new(AtomicBool::new(false))),
             area,
             modifiers: Default::default(),
@@ -389,6 +393,7 @@ impl Browser {
                 url,
                 self.area,
                 self.shield.clone(),
+                self.permissions.clone(),
                 self.testing,
                 shared,
             ) {
@@ -418,8 +423,12 @@ impl Browser {
         let (Some(page), Some(previous)) = (self.views.get(&id), self.ui.pages.get(&id)) else {
             return;
         };
-        let Some((plan, location)) = page.updates(instance, &previous.url, previous.icon.is_some())
-        else {
+        let Some((plan, location)) = page.updates(
+            instance,
+            &previous.url,
+            previous.icon.is_some(),
+            self.ui.model.tab(id).is_some(),
+        ) else {
             return;
         };
         let signal = plan.signal;
@@ -447,19 +456,20 @@ impl Browser {
         let Some(info) = self.ui.pages.get_mut(&id) else {
             return;
         };
+        let mut visit = None;
         if signal.blank != 0 {
             *info = Info {
                 url: "about:blank".into(),
                 ..Default::default()
             };
         } else if plan.url != 0
-            && let Some(url) = location
+            && let Some(url) = location.as_ref()
         {
             if plan.reset_position != 0 {
                 info.title.clear();
                 (info.position, info.seconds, info.video) = (0, None, None);
             }
-            info.url = url.into();
+            info.url = url.as_str().to_owned();
         }
         if plan.title != 0
             && let Some(title) = page.view.page_title()
@@ -476,6 +486,18 @@ impl Browser {
             info.loading = !page.ready;
             if info.loading && info.background.is_some() {
                 info.background = Some(Instant::now());
+            }
+            // A visit is a completed load. The delegate's
+            // notify_url_changed/notify_load_status_changed notices arrived
+            // as document news; this is where the history consults the
+            // model with flags and counts only — never the address itself.
+            // The visit is kept here (url and final title — the title block
+            // above already ran) and recorded after the last use of info,
+            // whose borrow would conflict with the &mut Interface call.
+            if page.ready
+                && let Some(url) = location.as_ref().filter(|url| model::web_url(url))
+            {
+                visit = Some((url.clone(), info.title.clone()));
             }
         }
         if plan.forget_resume != 0 {
@@ -515,6 +537,10 @@ impl Browser {
                     egui::TextureOptions::LINEAR,
                 ));
             }
+        }
+        if let Some((url, title)) = visit.as_ref() {
+            let space = self.ui.model.tab(id).map_or(0, |tab| tab.space);
+            self.ui.record_visit(space, title, url);
         }
         self.pending.redraw = true;
     }

@@ -1930,7 +1930,14 @@ fn a_local_arrow_keeps_the_idle_geometry_and_does_not_replay_on_release() {
         .collect();
     let doc =
         h.ui.board
-            .collection(&h.ui.model, &h.ui.storage.profile, "", std::iter::empty())
+            .collection(
+                &h.ui.model,
+                &h.ui.storage.profile,
+                "",
+                std::iter::empty(),
+                &[],
+                &[],
+            )
             .unwrap();
     let start = doc.rows.iter().position(|r| r.run != 0).unwrap();
     let range = start..start + doc.rows[start].run as usize;
@@ -2138,7 +2145,14 @@ fn alternating_session_heights_share_a_plan_and_skip_unavailable_actions() {
     h.ui.model.apply(Action::panel(Panel::Sessions));
     let doc =
         h.ui.board
-            .collection(&h.ui.model, &h.ui.storage.profile, "", std::iter::empty())
+            .collection(
+                &h.ui.model,
+                &h.ui.storage.profile,
+                "",
+                std::iter::empty(),
+                &[],
+                &[],
+            )
             .unwrap();
     assert_eq!(
         doc.rows
@@ -2302,7 +2316,14 @@ fn global_search_shares_one_view_but_keeps_source_boundaries_and_stable_tab_stop
     h.ui.model.apply(Action::panel(Panel::Search));
     let doc =
         h.ui.board
-            .collection(&h.ui.model, &h.ui.storage.profile, "", std::iter::empty())
+            .collection(
+                &h.ui.model,
+                &h.ui.storage.profile,
+                "",
+                std::iter::empty(),
+                &[],
+                &[],
+            )
             .unwrap();
     assert_eq!(doc.rows[0].run as usize, doc.rows.len());
     assert_eq!(doc.rows.iter().filter(|row| row.run != 0).count(), 1);

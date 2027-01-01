@@ -318,6 +318,9 @@ test "keyboard command coverage includes tab actions, zoom and panel actions" {
     assert domain_shortcut(state, ctrl, std.bytes.of_str("=")).arg == 1
     assert domain_shortcut(state, ctrl, std.bytes.of_str("-")).arg == 2
     assert domain_shortcut(state, ctrl, std.bytes.of_str("0")).code == KEY_ZOOM
+    // Sem Shift, Ctrl+N abre uma aba privada (opcodes 200..209); com Shift,
+    // o atalho continua abrindo o painel das notas.
+    assert domain_shortcut(state, ctrl, std.bytes.of_str("N")).code == KEY_PRIVATE
     assert domain_shortcut(state, ctrl, std.bytes.of_str("Z")).code == 0
     assert domain_shortcut(state, DomainKey {}, std.bytes.of_str("F5")).code == LEAVE_RELOAD
     assert domain_shortcut(state, DomainKey {}, std.bytes.of_str("F11")).code == 8

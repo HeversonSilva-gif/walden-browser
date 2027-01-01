@@ -14,6 +14,7 @@ pub(crate) enum Event {
 
 pub(crate) fn plan(state: &Session, event: Event, mut input: Input, status: &str) -> Decision {
     input.event = event as u32;
+
     // SAFETY: both records and the status bytes are immutable and live for
     // the complete call. The result is returned by value.
     checked(unsafe { ffi::walden_update_v2(state, &input, status.as_ptr(), status.len()) })

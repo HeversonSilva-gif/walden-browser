@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     model::library::{self, Facts},
-    store::{Edit, Profile},
+    store::{Edit, MAX_PERMISSIONS, PermissionRule, Profile},
 };
 
 const LIBRARY_ERROR: &str = "Não foi possível gravar no perfil local.";
@@ -59,7 +59,7 @@ impl Browser {
             ..Default::default()
         };
         match kind {
-            Capture::Inspect(ticket, risk) => {
+            Capture::Inspect(ticket, risk, pedido_ns) => {
                 self.inspect(
                     events,
                     model::leaving::Event {
@@ -68,6 +68,9 @@ impl Browser {
                         generation,
                         ticket,
                         risk: if stable { risk } else { 8 },
+                        // A hora veio do pedido (a chamada do probe), não da
+                        // chegada: a janela do gate mede a demora real.
+                        now_ns: pedido_ns,
                         ..Default::default()
                     },
                     Some(link),
@@ -121,7 +124,14 @@ impl Browser {
                 session_page = save.pages.get_mut(index);
             }
         }
-        let result = domain::capture(&model.session, reply, facts, plan, rows);
+        let result = domain::capture(
+            &model.session,
+            reply,
+            facts,
+            plan,
+            rows,
+            model.tab(reply.id).is_some(),
+        );
         if result.update_position != 0 {
             if let Some(page) = session_page {
                 (page.scroll, page.seconds, page.video) = (link.scroll, link.seconds, link.video);
@@ -331,6 +341,14 @@ impl Browser {
                     .current()
                     .take_while(|_| !pending)
                     .filter_map(|tab| {
+                        // A aba privada não entra em sessão salva: a decisão
+                        // é da regra, aplicada aqui — nada do passeio vira
+                        // registro em disco.
+                        if model.privado.is(tab.id)
+                            && privado::decide(privado::KIND_SESSION, true).allow == 0
+                        {
+                            return None;
+                        }
                         let page = self.link_in_space(tab.id, tab.space)?;
                         let row = domain::SessionRow {
                             id: tab.id,
@@ -464,6 +482,89 @@ impl Browser {
         true
     }
 
+    // Uma primeira negação chegou do delegate: registra a decisão (2,
+    // negado) para a origem exata, sem duplicar o que já está salvo. O
+    // teto protege o perfil de origens que pedem permissão em excesso; o
+    // espelho para os delegates é substituído junto.
+    pub(super) fn record_permission_denial(
+        &mut self,
+        id: Id,
+        instance: u64,
+        feature: u32,
+        origin: String,
+    ) {
+        if self
+            .views
+            .get(&id)
+            .is_none_or(|page| page.instance() != instance)
+            || self.ui.model.tab(id).is_none()
+            || feature != u32::from(feature as u8)
+            || feature == 0
+            || origin.is_empty()
+        {
+            return;
+        }
+        let profile = &self.ui.storage.profile;
+        let known = profile
+            .permissions
+            .iter()
+            .any(|rule| rule.feature as u32 == feature && rule.origin == origin);
+        if known || profile.permissions.len() >= MAX_PERMISSIONS {
+            return;
+        }
+        let record = PermissionRule {
+            origin,
+            feature: feature as u8,
+            state: 2,
+        };
+        if !self.commit(|p| &mut p.permissions, Edit::Append { record }) {
+            return;
+        }
+        self.permissions
+            .replace(self.ui.storage.profile.permissions.clone());
+    }
+
+    // Painel Permissões: 190 alterna a decisão salva (permitir/negar),
+    // 191 revoga — o registro some e a origem volta à negação padrão.
+    pub(super) fn permission_action(&mut self, code: u32, index: usize) {
+        let Some(rule) = self.ui.storage.profile.permissions.get(index).cloned() else {
+            return;
+        };
+        let edit = match code {
+            190 => match rule.state {
+                // Estado fora do contrato (ex.: registro corrompido com
+                // state=7) não pode virar permitido com um toque: trata
+                // como revogação — a origem volta à negação padrão.
+                1 | 2 => Edit::Replace {
+                    index,
+                    record: PermissionRule {
+                        state: if rule.state == 1 { 2 } else { 1 },
+                        ..rule
+                    },
+                },
+                _ => Edit::Remove {
+                    indices: vec![index],
+                },
+            },
+            191 => Edit::Remove {
+                indices: vec![index],
+            },
+            _ => return,
+        };
+        if !self.commit(|p| &mut p.permissions, edit) {
+            return;
+        }
+        self.permissions
+            .replace(self.ui.storage.profile.permissions.clone());
+        if code == 191 {
+            // O motor guarda a resposta no documento aberto e não pergunta
+            // de novo: a revogação alcança as páginas da origem quando a
+            // aba recarrega — o painel não recarrega nada por conta própria.
+            self.ui
+                .toast("A revogação vale depois de recarregar as abas da origem.");
+        }
+    }
+
     pub(super) fn panel_action(&mut self, events: &ActiveEventLoop, cmd: Command) {
         let id = self.ui.model.active();
         match cmd {
@@ -483,6 +584,12 @@ impl Browser {
                     self.ui.save();
                 }
             }
+            Command::Control(code @ 180..=182, arg) => {
+                self.ui.history_action(code, arg);
+            }
+            Command::Control(code @ 190..=191, arg) => {
+                self.permission_action(code, arg as usize);
+            }
             Command::Control(op::RESTART, _) => self.before_leaving(events, 98, id, None),
             Command::Control(kind @ 43..=48, index) => self.note_action(kind, index as usize),
             Command::Control(kind @ (op::READ | op::STOP | op::ASK), _) => {
@@ -500,6 +607,7 @@ impl Browser {
                             .as_ref()
                             .is_some_and(|job| Arc::strong_count(job) > 1)
                             .into(),
+                        now_ns: self.ui.model.clock(),
                         ..Default::default()
                     },
                     None,
@@ -547,19 +655,23 @@ impl Browser {
             let proxy = self.waker.0.clone();
             let cancel = Arc::new(AtomicBool::new(false));
             self.ui.local_job = Some(cancel.clone());
+            // A resposta leva a hora do pedido (o evento que a abriu), não
+            // a da chegada: a janela do gate mede a demora real.
+            let pedido_ns = event.now_ns;
             let started = std::thread::Builder::new()
                 .name("walden-local".into())
                 .spawn(move || {
                     let answer = agent::ask(&model, &query, &excerpt, &cancel);
                     if !cancel.load(Ordering::Acquire) {
                         drop(cancel);
-                        let _ = proxy.send_event(Wake::Answer(id, ticket, answer));
+                        let _ = proxy.send_event(Wake::Answer(id, ticket, pedido_ns, answer));
                     }
                 });
             if started.is_err() {
                 self.ui.model.assist(model::LocalEvent {
                     kind: 2,
                     failed: 1,
+                    now_ns: self.ui.model.clock(),
                     ..event
                 });
                 self.ui.stop_job();
@@ -587,8 +699,17 @@ impl Browser {
         id: Id,
         generation: u64,
         ticket: u64,
+        pedido_ns: u64,
         ok: bool,
     ) {
+        // Uma resposta de vídeo para uma aba privada não abre janela: a
+        // decisão é da regra; o host devolve o vídeo à aba e nada flutua.
+        if self.ui.model.privado.is(id) && privado::decide(privado::KIND_PIP, true).allow == 0 {
+            if let Some(p) = self.views.get(&id) {
+                p.script(media::restore(ticket));
+            }
+            return;
+        }
         let plan = self
             .ui
             .model
@@ -597,6 +718,9 @@ impl Browser {
                 reply: self.reply(id, generation),
                 ticket,
                 compatible: ok.into(),
+                // A hora veio do pedido (a escolha do menu), não da chegada:
+                // a janela do gate mede a demora real.
+                now_ns: pedido_ns,
                 ..Default::default()
             })
             .player;
@@ -661,9 +785,11 @@ impl Browser {
         let Some(chosen) = chosen else { return };
         let hit = index.map(|_| hit);
         let ticket = model::document::token();
+        let pedido_ns = self.ui.model.clock();
         let decision = self.ui.model.player_event(domain::PlayerEvent {
             kind: 2,
             ticket,
+            now_ns: pedido_ns,
             reply: self.reply(id, page.generation()),
             menu: domain::Context {
                 chosen,
@@ -682,10 +808,18 @@ impl Browser {
         if plan.pip_full != 0 {
             self.ui.toast("Já há 25 vídeos flutuantes.");
         }
-        if plan.begin_pip != 0
-            && let Some(hit) = hit
-        {
-            page.begin_pip(hit, ticket);
+        if plan.begin_pip != 0 {
+            // PiP é desabilitado em aba privada: a decisão é da regra e a
+            // aplicação é do host — a recusa fica visível, sem janela nova.
+            let private = self.ui.model.privado.is(id);
+            if privado::decide(privado::KIND_PIP, private).allow != 0
+                && let Some(hit) = hit
+            {
+                page.begin_pip(hit, ticket, pedido_ns);
+            } else if private {
+                self.ui.toast("O modo privado não abre vídeo flutuante.");
+                return;
+            }
         }
         if (plan.play != 0 || plan.mute != 0) && hit.is_some() {
             page.script(media::control(hit, plan.mute != 0));

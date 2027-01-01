@@ -17,6 +17,9 @@ pub struct VisualTab {
     home: u32 = 0
     video: u32 = 0
     favicon: u32 = 0
+    // Aba privada: nunca guarda favicon, sempre mostra o ícone de
+    // privacidade e anuncia o status "Privada" para o leitor de tela.
+    privacy: u32 = 0
     hovered: u32 = 0
     focused: u32 = 0
 }
@@ -73,6 +76,7 @@ priv struct VisualPen {
     tab_key: VisualText = VisualText {}
     close_label: VisualText = VisualText {}
     pinned_label: VisualText = VisualText {}
+    private_label: VisualText = VisualText {}
 }
 
 priv fn VisualPen.span(mut pen: VisualPen, text: str) -> VisualText {
@@ -314,13 +318,13 @@ priv fn visual_tab_scene(mut pen: VisualPen, rail: VisualRail, tab: VisualTab, i
     let color: u32 = if tab.sleeping != 0 { c.faded } else if active { c.foreground } else { c.muted }
     let address = VisualRoute { arg: tab.id }
     let anonymous = state.presentation != 0
-    if !anonymous && tab.favicon != 0 {
+    if !anonymous && tab.favicon != 0 && tab.privacy == 0 {
         pen.nodes.push(VisualNode {
             kind: 18, bounds: visual_rect(r.x + 9.0, cy - 8.0, 16.0, 16.0),
             ink: if tab.sleeping == 0 { c.white } else { c.faded }, route: address
         })
     } else {
-        let name = if anonymous { "privacy" } else if tab.home != 0 { "W" }
+        let name = if anonymous || tab.privacy != 0 { "privacy" } else if tab.home != 0 { "W" }
             else if tab.video != 0 { "play" } else { "globe" }
         pen.icon(name, r.x + 17.0, cy, 17.0, if active { c.accent } else { color })
     }
@@ -332,6 +336,15 @@ priv fn visual_tab_scene(mut pen: VisualPen, rail: VisualRail, tab: VisualTab, i
             pen.pinned_label = pinned
         }
         status = pen.pinned_label
+    }
+    // O status da aba privada substitui o da fixação: é o que o leitor de
+    // tela precisa anunciar primeiro.
+    if tab.privacy != 0 {
+        if pen.private_label.end == 0 {
+            let private = pen.span("Privada")
+            pen.private_label = private
+        }
+        status = pen.private_label
     }
     // Both the line and the tooltip refer to the exact same title.
     let ordinal = rail.first + index + 1

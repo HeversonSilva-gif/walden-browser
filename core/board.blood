@@ -64,6 +64,7 @@ pub struct BoardState {
     journal: Journal = Journal {}
     trend: MeterChange = MeterChange {}
     baseline: Measurement = Measurement {}
+    history_days: u32 = 0
 }
 
 priv struct Document {
@@ -138,6 +139,8 @@ priv fn options_board(mut doc: Document, state: BoardState, version: str) {
     }
     choice(mut doc, visual_open_panel(6), "profile", "Trocar de espaço", 35.0, false)
     choice(mut doc, visual_open_panel(8), "meter", "Recursos e abas  ·  Shift+Esc", 35.0, false)
+    choice(mut doc, visual_open_panel(11), "clock", "Histórico", 35.0, false)
+    choice(mut doc, visual_open_panel(14), "privacy", "Permissões", 35.0, false)
     let status = if state.update.ready != 0 { "Atualização pronta" } else { "Atualizações" }
     choice(mut doc, visual_open_panel(10), "download", status, 35.0, false)
     choice(mut doc, domain_bind(8), "focus", "Modo foco  ·  F11", 35.0, false)
@@ -258,6 +261,53 @@ priv fn notes_board(mut doc: Document, state: BoardState) {
     doc.rows.push(BoardRow { widget: 12, action: 1 })
 }
 
+// Retenção declarada em Blood e aplicada pelo host. A lista de visitas
+// chega pelo acervo (widget 12); o teto de registros é o da regra
+// walden_historico_v1 (5.000 nesta versão) e não tem controle aqui.
+priv fn historico_board(mut doc: Document, state: BoardState) {
+    heading(mut doc, "Histórico", "clock")
+    if state.presentation != 0 {
+        paragraph(mut doc, "Saia do modo apresentação para ver o histórico.")
+        return
+    }
+    let days = state.history_days
+    paragraph(mut doc, "O histórico guarda os endereços que você visitou neste espaço, sem consultas nem fragmentos. Fica só neste computador, protegido pela sua conta do Windows, e some quando expira ou quando você limpa.")
+    // The label names what the box does in both states; the state shows in
+    // the check itself. With the record off, the window row has nothing to
+    // say and stays out of the panel.
+    let toggle = store_label(mut doc, "Registrar páginas visitadas")
+    doc.rows.push(BoardRow { widget: 11, label: toggle, style: visual_flag(days != 0) })
+    if days != 0 {
+        let window_label = match days {
+            7 => "Manter por 7 dias",
+            30 => "Manter por 30 dias",
+            90 => "Manter por 90 dias",
+            _ => "Manter por 365 dias",
+        }
+        let next_days = match days { 7 => 30, 30 => 90, 90 => 365, _ => 7 }
+        let window = store_label(mut doc, window_label)
+        doc.rows.push(BoardRow { widget: 10, action: HIST_WINDOW, argument: next_days, label: window })
+    }
+    button(mut doc, HIST_CLEAR, "Limpar agora")
+    rule(mut doc)
+    doc.rows.push(BoardRow { widget: 12, action: 11 })
+}
+
+// A negação é o padrão do Walden; este painel só organiza as decisões que
+// o host persistiu por origem. A lista chega pelo acervo (widget 12), como
+// no histórico: tocar a decisão alterna permitir/negar, a ferramenta Revogar
+// apaga o registro e devolve a origem à negação padrão.
+priv fn permissoes_board(mut doc: Document, state: BoardState) {
+    heading(mut doc, "Permissões", "privacy")
+    if state.presentation != 0 {
+        paragraph(mut doc, "Saia do modo apresentação para ver as permissões.")
+        return
+    }
+    paragraph(mut doc, "Câmera, microfone, notificações e localização começam negados para toda página. Toque em uma decisão para permitir ou negar de novo; Revogar apaga a decisão e volta à negação padrão.")
+    rule(mut doc)
+    doc.rows.push(BoardRow { widget: 12, action: 14 })
+}
+
 @derive(Copy)
 priv struct AgentOffer {
     selection: u32 = 0
@@ -323,7 +373,7 @@ priv fn shield_board(mut doc: Document, state: BoardState) {
     button(mut doc, 41, action)
     paragraph(mut doc, "O ajuste recarrega esta página. O filtro de rede usa a biblioteca do Brave com uma lista local reduzida.")
     rule(mut doc)
-    paragraph(mut doc, "Câmera, microfone e localização ficam bloqueados nesta versão.")
+    paragraph(mut doc, "Câmera, microfone, notificações e localização começam negados. Exceções por origem ficam em Opções → Permissões, revogáveis.")
 }
 
 priv fn library_board(mut doc: Document, state: BoardState) {
@@ -367,7 +417,7 @@ pub fn publish_board(state: BoardState, version: [u8], report: [u8], next: [u8],
 }
 
 priv fn build_board(state: BoardState, version: [u8], report: [u8], next: [u8], tasks: [BoardTask], mut rows: [BoardRow], mut text: [u8]) -> BoardPublication {
-    if state.panel == 0 || (state.panel > 10 && state.panel != LEAVE_PANEL && state.panel != LOCATE_PANEL) || version.len() > 128 || report.len() > 4096 || next.len() > 4096 {
+    if state.panel == 0 || (state.panel > 14 && state.panel != LEAVE_PANEL && state.panel != LOCATE_PANEL) || version.len() > 128 || report.len() > 4096 || next.len() > 4096 {
         return BoardPublication {}
     }
     let doc = Document {
@@ -386,6 +436,8 @@ priv fn build_board(state: BoardState, version: [u8], report: [u8], next: [u8], 
         LOCATE_PANEL => locate_board(mut doc, state),
         8 => resources_board(mut doc, state, tasks),
         10 => updates_board(mut doc, state, std.bytes.to_str(version) ?? "", std.bytes.to_str(report) ?? "", std.bytes.to_str(next) ?? ""),
+        11 => historico_board(mut doc, state),
+        14 => permissoes_board(mut doc, state),
         _ => return BoardPublication {},
     }
     let result = BoardPublication { needed_rows: doc.rows.len(), needed_bytes: doc.text.len() }

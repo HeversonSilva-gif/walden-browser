@@ -57,6 +57,9 @@ struct Delegate {
     events: EventLoopProxy<Wake>,
     shield: Rc<Shield>,
     permissions: Rc<Permissions>,
+    // Dispensas de segunda tentativa de download, compartilhadas com o
+    // display (src/app.rs): valem até o Walden fechar.
+    waivers: Rc<model::download::Waivers>,
     blocked: Cell<u32>,
     frames: Cell<u64>,
     frame_generation: Cell<u64>,
@@ -194,10 +197,11 @@ impl WebViewDelegate for Delegate {
         {
             // A segunda tentativa do mesmo endereço é a saída do deny por
             // padrão: a dispensa foi registrada na primeira recusa, e o
-            // aviso na tela acompanha o carregamento que passa. O Walden
+            // aviso na tela acompanha o carregamento que passa. A dispensa
+            // NÃO é consumida — vale até o Walden fechar, para que o
+            // recarregar do endereço liberado volte a passar. O Walden
             // segue sem ler ou salvar byte nenhum.
             if self.waivers.pending(url.as_str()) {
-                self.waivers.take(url.as_str());
                 let _ = self.events.send_event(Wake::Refused(
                     self.id,
                     self.instance,
@@ -212,8 +216,8 @@ impl WebViewDelegate for Delegate {
                 // enquanto houver uma pendente. O cancel() não encerrava a
                 // navegação dentro do motor: a aba deixava de navegar depois da
                 // primeira recusa. Nenhum byte é lido ou salvo.
-                let response = WebResourceResponse::new(url.clone());
-                response.status_code = StatusCode::NO_CONTENT;
+                let mut response = WebResourceResponse::new(url.clone());
+                response.status_code = http::StatusCode::NO_CONTENT;
                 load.intercept(response).finish();
                 let _ = self.events.send_event(Wake::Refused(
                     self.id,

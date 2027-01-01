@@ -45,8 +45,9 @@ pub(crate) struct Decision {
 // recusa de endereço digitado numa aba nova passa por uma aba que ainda
 // não existia na primeira tentativa). Compartilhado entre o display (que
 // decide antes de trocar a interface) e o delegate das páginas (que
-// recusa no motor): o consumo acontece só no carregamento que
-// efetivamente passou.
+// recusa no motor). A dispensa NÃO é consumida: uma vez registrada,
+// vale até o Walden fechar — recarregar o endereço liberado volta a
+// passar (uma consuma singular deixaria o recarregar recusar de novo).
 #[derive(Default)]
 pub(crate) struct Waivers(std::cell::RefCell<Vec<String>>);
 
@@ -54,16 +55,10 @@ impl Waivers {
     pub(crate) fn record(&self, url: &str) {
         self.0.borrow_mut().push(url.to_owned());
     }
-    // Consulta sem consumir: o display decide a segunda tentativa por ela.
+    // Consulta sem consumir: o display decide a segunda tentativa por ela,
+    // e o delegate deixa o carregamento passar sem remover a dispensa.
     pub(crate) fn pending(&self, url: &str) -> bool {
         self.0.borrow().iter().any(|end| end == url)
-    }
-    // Consumo no único ponto que deixa o carregamento passar.
-    pub(crate) fn take(&self, url: &str) {
-        let mut map = self.0.borrow_mut();
-        if let Some(pos) = map.iter().position(|end| end == url) {
-            map.remove(pos);
-        }
     }
 }
 

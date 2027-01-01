@@ -143,7 +143,7 @@ priv fn panel_control(panel: u32, row: BoardRow) -> VisualRoute {
         },
         6 => code == 4 && library_space(arg),
         7 => match code {
-            7 => arg == 6 || arg == 8 || arg == 9 || arg == 10 || arg == 11 || arg == LOCATE_PANEL,
+            7 => arg == 6 || arg == 8 || arg == 9 || arg == 10 || arg == 11 || arg == 14 || arg == LOCATE_PANEL,
             8 | 9 => arg == 0,
             34 => arg == 1 || arg == 2,
             _ => false,

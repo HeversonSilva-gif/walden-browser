@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     model::library::{self, Facts},
-    store::{Edit, PermissionRule, Profile, MAX_PERMISSIONS},
+    store::{Edit, MAX_PERMISSIONS, PermissionRule, Profile},
 };
 
 const LIBRARY_ERROR: &str = "Não foi possível gravar no perfil local.";
@@ -485,7 +485,10 @@ impl Browser {
         feature: u32,
         origin: String,
     ) {
-        if self.views.get(&id).is_none_or(|page| page.instance() != instance)
+        if self
+            .views
+            .get(&id)
+            .is_none_or(|page| page.instance() != instance)
             || self.ui.model.tab(id).is_none()
             || feature != u32::from(feature as u8)
             || feature == 0

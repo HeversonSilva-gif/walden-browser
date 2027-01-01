@@ -130,9 +130,12 @@ impl WebViewDelegate for Delegate {
                 // A primeira negação fica registrada para o painel
                 // Permissões: o host persiste a decisão e espelha de
                 // volta neste handle.
-                let _ = self
-                    .events
-                    .send_event(Wake::Permission(self.id, self.instance, feature, origin));
+                let _ = self.events.send_event(Wake::Permission(
+                    self.id,
+                    self.instance,
+                    feature,
+                    origin,
+                ));
             }
             permissions::Plan::Deny | permissions::Plan::DenyUnexposed => request.deny(),
         }

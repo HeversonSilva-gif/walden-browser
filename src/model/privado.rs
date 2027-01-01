@@ -101,6 +101,64 @@ mod tests {
         assert_eq!(decide(4294967295, true).reason, 1);
     }
 
+    // A exigência do review: a cadeia inteira do host contra a marca. Navegar,
+    // suspender e a queda da página devolvem o documento sem tocar na marca —
+    // o núcleo só preenche drop_page no fechamento da aba (core/domain.blood:72),
+    // e só esse campo aciona privado::release_discard no release_document.
+    #[test]
+    fn navigation_and_suspension_keep_the_mark_and_close_removes_it() {
+        use crate::model::{Action, Model, domain, op};
+
+        let mut model = Model::new(false);
+        assert!(model.apply(Action(op::NEW, 0)));
+        assert!(model.apply(Action(op::NEW, 0)));
+        model.privado.mark(1);
+        model.privado.mark(2);
+
+        // Navegar é revoke da página anterior (app.rs revoke(id, false));
+        // a queda da página é o mesmo comando com crash. O núcleo aposenta
+        // o documento, não a aba.
+        let travel = model.dispatch(
+            Action(op::REVOKE, 2),
+            domain::ActionFacts {
+                model_only: 1,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            (travel.retired, travel.drop_view, travel.drop_page),
+            (2, 0, 0)
+        );
+        assert_eq!(release_discard(&travel), None);
+        let fall = model.dispatch(
+            Action(op::REVOKE, 2),
+            domain::ActionFacts {
+                model_only: 1,
+                crash: 1,
+                ..Default::default()
+            },
+        );
+        assert_eq!((fall.retired, fall.drop_view, fall.drop_page), (2, 2, 0));
+        assert_eq!(release_discard(&fall), None);
+        assert!(model.privado.is(1) && model.privado.is(2));
+
+        // Suspender pelo gesto real (ui.rs act) enche só drop_view.
+        assert!(model.apply(Action(op::SELECT, 1)));
+        let sleep = model.dispatch(Action(op::SLEEP, 2), domain::ActionFacts::default());
+        assert_eq!((sleep.retired, sleep.drop_view, sleep.drop_page), (2, 2, 0));
+        assert_eq!(release_discard(&sleep), None);
+        assert!(model.privado.is(2));
+
+        // Fechar é o único caminho com drop_page: é aí que a marca sai,
+        // e só a da aba fechada.
+        let close = model.dispatch(Action(op::CLOSE, 2), domain::ActionFacts::default());
+        assert_eq!((close.retired, close.drop_page), (2, 2));
+        if let Some(id) = release_discard(&close) {
+            model.privado.discard(id);
+        }
+        assert!(!model.privado.is(2) && model.privado.is(1));
+    }
+
     #[test]
     fn a_public_tab_keeps_every_behavior_and_closing_discards() {
         for kind in 1..=KIND_OPEN {

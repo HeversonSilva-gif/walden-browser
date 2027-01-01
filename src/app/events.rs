@@ -297,7 +297,10 @@ impl Browser {
                         kind: 1,
                         reply: self.reply(id, generation),
                         elapsed_ns,
-                        now_ns,
+                        // A hora veio do pedido (o menu guarda o Instant da
+                        // abertura; take_context devolve o decorrido): a
+                        // janela do gate mede a demora real.
+                        now_ns: now_ns.saturating_sub(elapsed_ns),
                         ..Default::default()
                     })
                     .menu
@@ -307,7 +310,9 @@ impl Browser {
                 }
                 self.show_context(events, id, p, ix, ticket);
             }
-            Wake::Float(id, g, ticket, ok) => self.float(events, id, g, ticket, ok),
+            Wake::Float(id, g, ticket, pedido_ns, ok) => {
+                self.float(events, id, g, ticket, pedido_ns, ok)
+            }
             Wake::Located(event, text) => self.locate_event(event, text),
             Wake::Captured(id, g, kind, link) => self.captured(events, id, g, kind, link),
             Wake::Selection(id, generation, ticket, pedido_ns, text) => self.exchange(

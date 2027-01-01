@@ -114,7 +114,12 @@ impl Browser {
             self.act(events, Action(op::SLEEP, step.pause))
         }
         if step.probe != 0 {
-            self.capture(step.probe, Capture::Inspect(step.ticket, 8));
+            self.capture(
+                step.probe,
+                // A hora do pedido do probe viaja com o ticket: a resposta
+                // da captura é validada contra ela, não contra a chegada.
+                Capture::Inspect(step.ticket, 8, self.ui.model.clock()),
+            );
             self.pending.spin = true;
         }
         if step.resources != 0 {

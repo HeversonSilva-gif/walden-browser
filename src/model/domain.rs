@@ -14,14 +14,12 @@ use super::{Model, Session, checked, ffi};
 // Output buffers and pending captures are exclusively borrowed. checked reads the
 // thread-local trap code immediately, before any other entry into the DLL.
 pub(crate) fn activate(model: &Model, view: Activation) -> ffi::walden_DomainPlacement {
-
     checked(unsafe {
         ffi::walden_domain_activate_v4(&model.session, model.tabs.as_ptr(), model.tabs.len(), &view)
     })
 }
 
 pub(crate) fn zoom(current: f32, direction: u32) -> f32 {
-
     checked(unsafe { ffi::walden_domain_zoom_v2(current, direction) })
 }
 
@@ -112,7 +110,6 @@ impl Model {
 pub(crate) type WindowPlan = ffi::walden_DomainRoute;
 
 pub(crate) fn window(state: &Session, facts: WindowFacts, name: &[u8]) -> WindowPlan {
-
     checked(unsafe { ffi::walden_window_input_v2(state, &facts, name.as_ptr(), name.len()) })
 }
 

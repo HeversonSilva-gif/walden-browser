@@ -59,7 +59,7 @@ impl Browser {
             ..Default::default()
         };
         match kind {
-            Capture::Inspect(ticket, risk) => {
+            Capture::Inspect(ticket, risk, pedido_ns) => {
                 self.inspect(
                     events,
                     model::leaving::Event {
@@ -68,6 +68,9 @@ impl Browser {
                         generation,
                         ticket,
                         risk: if stable { risk } else { 8 },
+                        // A hora veio do pedido (a chamada do probe), não da
+                        // chegada: a janela do gate mede a demora real.
+                        now_ns: pedido_ns,
                         ..Default::default()
                     },
                     Some(link),
@@ -121,7 +124,14 @@ impl Browser {
                 session_page = save.pages.get_mut(index);
             }
         }
-        let result = domain::capture(&model.session, reply, facts, plan, rows);
+        let result = domain::capture(
+            &model.session,
+            reply,
+            facts,
+            plan,
+            rows,
+            model.tab(reply.id).is_some(),
+        );
         if result.update_position != 0 {
             if let Some(page) = session_page {
                 (page.scroll, page.seconds, page.video) = (link.scroll, link.seconds, link.video);
@@ -483,6 +493,9 @@ impl Browser {
                     self.ui.save();
                 }
             }
+            Command::Control(code @ 180..=182, arg) => {
+                self.ui.history_action(code, arg);
+            }
             Command::Control(op::RESTART, _) => self.before_leaving(events, 98, id, None),
             Command::Control(kind @ 43..=48, index) => self.note_action(kind, index as usize),
             Command::Control(kind @ (op::READ | op::STOP | op::ASK), _) => {
@@ -500,6 +513,7 @@ impl Browser {
                             .as_ref()
                             .is_some_and(|job| Arc::strong_count(job) > 1)
                             .into(),
+                        now_ns: self.ui.model.clock(),
                         ..Default::default()
                     },
                     None,
@@ -547,19 +561,23 @@ impl Browser {
             let proxy = self.waker.0.clone();
             let cancel = Arc::new(AtomicBool::new(false));
             self.ui.local_job = Some(cancel.clone());
+            // A resposta leva a hora do pedido (o evento que a abriu), não
+            // a da chegada: a janela do gate mede a demora real.
+            let pedido_ns = event.now_ns;
             let started = std::thread::Builder::new()
                 .name("walden-local".into())
                 .spawn(move || {
                     let answer = agent::ask(&model, &query, &excerpt, &cancel);
                     if !cancel.load(Ordering::Acquire) {
                         drop(cancel);
-                        let _ = proxy.send_event(Wake::Answer(id, ticket, answer));
+                        let _ = proxy.send_event(Wake::Answer(id, ticket, pedido_ns, answer));
                     }
                 });
             if started.is_err() {
                 self.ui.model.assist(model::LocalEvent {
                     kind: 2,
                     failed: 1,
+                    now_ns: self.ui.model.clock(),
                     ..event
                 });
                 self.ui.stop_job();
@@ -587,6 +605,7 @@ impl Browser {
         id: Id,
         generation: u64,
         ticket: u64,
+        pedido_ns: u64,
         ok: bool,
     ) {
         let plan = self
@@ -597,6 +616,9 @@ impl Browser {
                 reply: self.reply(id, generation),
                 ticket,
                 compatible: ok.into(),
+                // A hora veio do pedido (a escolha do menu), não da chegada:
+                // a janela do gate mede a demora real.
+                now_ns: pedido_ns,
                 ..Default::default()
             })
             .player;
@@ -661,9 +683,11 @@ impl Browser {
         let Some(chosen) = chosen else { return };
         let hit = index.map(|_| hit);
         let ticket = model::document::token();
+        let pedido_ns = self.ui.model.clock();
         let decision = self.ui.model.player_event(domain::PlayerEvent {
             kind: 2,
             ticket,
+            now_ns: pedido_ns,
             reply: self.reply(id, page.generation()),
             menu: domain::Context {
                 chosen,
@@ -685,7 +709,7 @@ impl Browser {
         if plan.begin_pip != 0
             && let Some(hit) = hit
         {
-            page.begin_pip(hit, ticket);
+            page.begin_pip(hit, ticket, pedido_ns);
         }
         if (plan.play != 0 || plan.mute != 0) && hit.is_some() {
             page.script(media::control(hit, plan.mute != 0));

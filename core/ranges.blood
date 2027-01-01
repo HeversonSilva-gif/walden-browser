@@ -1,9 +1,21 @@
 namespace walden
 
-// Only the bundled clips use a single inclusive range. A rejected request
-// falls back to the whole local clip, as in the original responder.
+// O canal de E/S em nome do conteúdo (Entrega 2, Frente A): a interface serve
+// em nome do processo de conteúdo apenas recursos embutidos, e a decisão —
+// o que pode ser servido e em qual faixa — é regra de Blood, nunca um acesso
+// livre ou um buraco no container. Tipos de recurso: 1 é mídia embutida, que
+// aceita faixas; 2 é página embutida, servida inteira; qualquer outro valor é
+// negado, e a interface cancela o pedido em vez de responder com um corpo
+// vazio.
+
 @repr(C) @derive(Copy)
-pub struct ClipRange {
+pub struct ClipDecision {
+    serve: u32 = 0
+    first: u64 = 0
+    length: u64 = 0
+}
+
+priv struct ClipSpan {
     first: u64 = 0
     length: u64 = 0
 }
@@ -23,41 +35,57 @@ priv fn decimal(bytes: [u8]) -> Option<u64> {
     .Some(n)
 }
 
-@export("walden_clip_range")
-pub fn clip_range(header: [u8], size: u64) -> ClipRange {
-    if size == 0 || header.len() < 8 { return ClipRange {} }
+priv fn range_of(header: [u8], size: u64) -> ClipSpan {
+    if size == 0 || header.len() < 8 { return ClipSpan {} }
     let prefix = "bytes="
     for i in 0..prefix.len() {
-        if header[i] != prefix.byte(i) { return ClipRange {} }
+        if header[i] != prefix.byte(i) { return ClipSpan {} }
     }
     for i in prefix.len()..header.len() {
         if header[i] != 45 { continue }
         let first = match decimal(header[prefix.len()..i]) {
             .Some(value) => value
-            .None => return ClipRange {}
+            .None => return ClipSpan {}
         }
-        if first >= size { return ClipRange {} }
+        if first >= size { return ClipSpan {} }
         let end = size - 1
         if i + 1 < header.len() {
             match decimal(header[i + 1..header.len()]) {
                 .Some(value) => if value < end { end = value }
-                .None => return ClipRange {}
+                .None => return ClipSpan {}
             }
         }
-        if end < first { return ClipRange {} }
-        return ClipRange { first, length: end - first + 1 }
+        if end < first { return ClipSpan {} }
+        return ClipSpan { first, length: end - first + 1 }
     }
-    ClipRange {}
+    ClipSpan {}
+}
+
+@export("walden_clip_range_v2")
+pub fn clip_decision(kind: u32, header: [u8], size: u64) -> ClipDecision {
+    if kind != 1 && kind != 2 { return ClipDecision {} }
+    if kind == 2 { return ClipDecision { serve: 1, length: size } }
+    let range = range_of(header, size)
+    ClipDecision { serve: 1, first: range.first, length: range.length }
 }
 
 test "only a single representable interval may seek the embedded video" {
-    let clipped = clip_range(std.bytes.of_str("bytes=2-18446744073709551615"), 10)
-    assert clipped.first == 2 && clipped.length == 8
-    assert clip_range(std.bytes.of_str("bytes=0-18446744073709551616"), 4).length == 0
-    assert clip_range(std.bytes.of_str("bytes=5-3"), 9).length == 0
-    assert clip_range(std.bytes.of_str("bytes=1-"), 4).length == 3
-    assert clip_range(std.bytes.of_str("bytes=01-2"), 4).length == 2
-    assert clip_range(std.bytes.of_str("bytes=-2"), 4).length == 0
-    assert clip_range(std.bytes.of_str("bytes=1-2,3-4"), 4).length == 0
-    assert clip_range(std.bytes.of_str("bytes=1-2"), 0).length == 0
+    let media = clip_decision(1, std.bytes.of_str("bytes=2-18446744073709551615"), 10)
+    assert media.serve == 1 && media.first == 2 && media.length == 8
+    assert clip_decision(1, std.bytes.of_str("bytes=0-18446744073709551616"), 4).length == 0
+    assert clip_decision(1, std.bytes.of_str("bytes=5-3"), 9).length == 0
+    assert clip_decision(1, std.bytes.of_str("bytes=1-"), 4).length == 3
+    assert clip_decision(1, std.bytes.of_str("bytes=01-2"), 4).length == 2
+    assert clip_decision(1, std.bytes.of_str("bytes=-2"), 4).length == 0
+    assert clip_decision(1, std.bytes.of_str("bytes=1-2,3-4"), 4).length == 0
+    assert clip_decision(1, std.bytes.of_str("bytes=1-2"), 0).length == 0
+    assert clip_decision(1, std.bytes.of_str(""), 4).serve == 1
+    assert clip_decision(1, std.bytes.of_str(""), 4).length == 0
+}
+
+test "the intermediated channel never serves an unknown resource kind" {
+    assert clip_decision(0, std.bytes.of_str("bytes=0-1"), 9).serve == 0
+    assert clip_decision(3, std.bytes.of_str("bytes=0-1"), 9).serve == 0
+    let page = clip_decision(2, std.bytes.of_str(""), 7)
+    assert page.serve == 1 && page.first == 0 && page.length == 7
 }

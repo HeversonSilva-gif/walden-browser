@@ -65,6 +65,7 @@ pub fn route(
     pending: &mut Option<visual::Target>,
 ) -> visual::Route {
     let mut target = pending.unwrap_or_default();
+
     // SAFETY: a private, initialized target is the only writable record.
     let route = checked(unsafe { ffi::walden_panel_route_v4(state, row, slot, &mut target) });
     *pending = (target.panel != 0).then_some(target);
@@ -162,6 +163,7 @@ impl Document {
                 return plan;
             }
         }
+
         // SAFETY: a single read-only slice of the current document. All
         // geometry and navigation results are returned by value.
         let plan = checked(unsafe { ffi::walden_panel_list_v3(&view, rows.as_ptr(), rows.len()) });
@@ -258,6 +260,8 @@ impl SearchCache {
         // One byte beyond the upper bound is enough to reject oversized
         // input. Blood checks the length before interpreting UTF-8.
         let raw = &raw[..raw.len().min(MAX_QUERY + 1)];
+        // Blood keeps the user-visible diagnostic for an oversized query.
+
         // SAFETY: the session and UTF-8 query are disjoint from the fixed
         // clause array, which stays initialized across calls.
         let mut plan = checked(unsafe {
@@ -431,6 +435,7 @@ impl Snapshot<'_> {
         tabs: impl Iterator<Item = (u32, &'a str, &'a str)>,
         profile: &Profile,
         recent: &[ffi::walden_ClosedTab],
+        history: &[crate::store::historico::Entry],
     ) -> Option<()> {
         let plan = self.cache.plan;
         let space = plan.space;
@@ -514,6 +519,21 @@ impl Snapshot<'_> {
                     pages: saved.pages.len().try_into().ok()?,
                     selected: saved.selected.try_into().unwrap_or(u32::MAX),
                     pinned: saved.pinned.try_into().unwrap_or(u32::MAX),
+                    ..Default::default()
+                })?;
+            }
+        }
+        if plan.history != 0 {
+            // History rows get their text from the host at paint time, like
+            // notes and saved sessions; Blood never needs the label bytes.
+            for (i, _) in history
+                .iter()
+                .enumerate()
+                .filter(|(_, visit)| visit.space == space)
+            {
+                self.item(Entry {
+                    kind: 12,
+                    index: i.try_into().ok()?,
                     ..Default::default()
                 })?;
             }
@@ -610,6 +630,7 @@ impl Cache {
         for _ in 0..2 {
             loan(&mut rows, size.0)?;
             loan(&mut text, size.1)?;
+
             // SAFETY: Task slots and both outputs are initialized and disjoint. A short loan
             // returns exact sizes; validate them before the single retry.
             let result = checked(unsafe {
@@ -658,6 +679,7 @@ impl Cache {
         tabs: impl Iterator<Item = (u32, &'a str, &'a str)>,
         profile: &Profile,
         recent: &[ffi::walden_ClosedTab],
+        history: &[crate::store::historico::Entry],
     ) -> Option<Rc<Document>> {
         let query = if matches!(state.panel, 4 | 9) {
             query.trim()
@@ -672,7 +694,7 @@ impl Cache {
             items: 0,
             fields: 0,
         };
-        let overflow = snapshot.collect(tabs, profile, recent).is_none();
+        let overflow = snapshot.collect(tabs, profile, recent, history).is_none();
         let changed = snapshot.finish(overflow);
         if !changed && let Some(document) = &cache.document {
             return Some(document.clone());
@@ -697,6 +719,7 @@ impl Cache {
         } else {
             cache.prepared.as_deref().unwrap_or(&cache.query)
         };
+
         // SAFETY: both immutable UTF-8 arenas, descriptors and initialized,
         // disjoint output buffers live for this single synchronous call.
         let head = checked(unsafe {
@@ -730,8 +753,9 @@ impl Cache {
         profile: &Profile,
         query: &str,
         tabs: impl Iterator<Item = (u32, &'a str, &'a str)>,
+        history: &[crate::store::historico::Entry],
     ) -> Option<Rc<Document>> {
-        self.catalog(&model.session, query, tabs, profile, &model.recent)
+        self.catalog(&model.session, query, tabs, profile, &model.recent, history)
     }
 }
 
@@ -740,7 +764,6 @@ pub fn seconds(value: Option<f64>) -> u64 {
         .filter(|s| crate::media::valid_time(*s))
         .map_or(u64::MAX, |s| s as u64)
 }
-
 #[cfg(test)]
 mod search_tests {
     use super::*;
@@ -863,7 +886,7 @@ mod search_tests {
             page: None,
         });
         let first = cache
-            .catalog(&state, "nevoa", std::iter::empty(), &profile, &[])
+            .catalog(&state, "nevoa", std::iter::empty(), &profile, &[], &[])
             .unwrap();
         assert_eq!(cache.search.source, "Névoa");
         assert_eq!(
@@ -878,26 +901,26 @@ mod search_tests {
         hidden.presentation = 1;
         assert!(
             cache
-                .catalog(&hidden, "nevoa", std::iter::empty(), &profile, &[])
+                .catalog(&hidden, "nevoa", std::iter::empty(), &profile, &[], &[])
                 .is_none()
         );
         let same = cache
-            .catalog(&state, " nevoa ", std::iter::empty(), &profile, &[])
+            .catalog(&state, " nevoa ", std::iter::empty(), &profile, &[], &[])
             .unwrap();
         assert!(Rc::ptr_eq(&first, &same));
 
         profile.notes[1].text.replace_range(.., "Pátio");
         let edited = cache
-            .catalog(&state, "nevoa", std::iter::empty(), &profile, &[])
+            .catalog(&state, "nevoa", std::iter::empty(), &profile, &[], &[])
             .unwrap();
         assert!(edited.rows.iter().all(|r| r.widget != 18));
         let hit = cache
-            .catalog(&state, "patio", std::iter::empty(), &profile, &[])
+            .catalog(&state, "patio", std::iter::empty(), &profile, &[], &[])
             .unwrap();
         assert_eq!(hit.rows[2].action, 1);
         profile.notes.truncate(1);
         let removed = cache
-            .catalog(&state, "patio", std::iter::empty(), &profile, &[])
+            .catalog(&state, "patio", std::iter::empty(), &profile, &[], &[])
             .unwrap();
         assert!(removed.rows.iter().all(|r| r.widget != 18));
         assert!(cache.search.source.is_empty());
@@ -928,22 +951,29 @@ mod search_tests {
             selected: 0,
         });
         let hit = cache
-            .catalog(&state, "РАДУГА trilha", std::iter::empty(), &profile, &[])
+            .catalog(
+                &state,
+                "РАДУГА trilha",
+                std::iter::empty(),
+                &profile,
+                &[],
+                &[],
+            )
             .unwrap();
         assert_eq!((hit.rows[4].style, hit.rows[4].action), (5, 0));
         profile.sessions[0].pinned = 2;
         let corrupt = cache
-            .catalog(&state, "Estudos", std::iter::empty(), &profile, &[])
+            .catalog(&state, "Estudos", std::iter::empty(), &profile, &[], &[])
             .unwrap();
         assert!(corrupt.rows.iter().all(|r| r.widget != 18));
         profile.sessions[0].pinned = 1;
         let valid = cache
-            .catalog(&state, "Estudos", std::iter::empty(), &profile, &[])
+            .catalog(&state, "Estudos", std::iter::empty(), &profile, &[], &[])
             .unwrap();
         assert!(valid.rows.iter().any(|r| r.widget == 18 && r.style == 5));
         profile.sessions[0].pages[0].space = 2;
         let mixed = cache
-            .catalog(&state, "Estudos", std::iter::empty(), &profile, &[])
+            .catalog(&state, "Estudos", std::iter::empty(), &profile, &[], &[])
             .unwrap();
         assert!(mixed.rows.iter().all(|r| r.widget != 18));
         assert!(cache.search.source.is_empty());
@@ -968,7 +998,7 @@ mod search_tests {
         profile.sessions[1].pages[0].space = 1;
         let tabs = [(93, "Estudos", "https://aba.invalid/")];
         let bookmarks = cache
-            .catalog(&state, "Estudos", tabs.into_iter(), &profile, &[])
+            .catalog(&state, "Estudos", tabs.into_iter(), &profile, &[], &[])
             .unwrap();
         assert_eq!(bookmarks.rows[0].widget, 2);
         assert!(cache.search.source.is_empty());
@@ -987,7 +1017,7 @@ mod search_tests {
 
     fn results(cache: &mut Cache, state: &Session, query: &str, profile: &Profile) -> Rc<Document> {
         cache
-            .catalog(state, query, std::iter::empty(), profile, &[])
+            .catalog(state, query, std::iter::empty(), profile, &[], &[])
             .unwrap()
     }
 
@@ -1122,7 +1152,7 @@ mod search_tests {
         let id = u32::MAX;
         let tabs = [(id, "CAFÉ", "https://rio.invalid/")];
         let doc = cache
-            .catalog(&state, q, tabs.into_iter(), &profile, &[])
+            .catalog(&state, q, tabs.into_iter(), &profile, &[], &[])
             .unwrap();
         assert_eq!(hits(&doc), [(9, id)]);
         assert_eq!(
@@ -1178,7 +1208,7 @@ mod search_tests {
         let profile = Profile::default();
         let tabs = (0..=MAX_ITEMS).map(|i| (i as u32 + 1, "Aba", "https://rio.invalid/"));
         let limit = cache
-            .catalog(&state, "tipo:aba", tabs, &profile, &[])
+            .catalog(&state, "tipo:aba", tabs, &profile, &[], &[])
             .unwrap();
         assert_eq!(limit.rows.len(), 1);
         assert!(limit.text(limit.rows[0].label).contains("dados demais"));
@@ -1195,6 +1225,7 @@ mod search_tests {
                 "tipo:a",
                 [(7, "Aba", "")].into_iter(),
                 &profile,
+                &[],
                 &[],
             )
             .unwrap();

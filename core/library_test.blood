@@ -230,3 +230,31 @@ test "a second save cannot steal a serial while page captures are pending" {
     let retry = library_save(Session {}, input, [], mut out)
     assert std.bytes.to_str(out[0..retry.bytes.to_u64()])? == "A sessão anterior ainda está sendo salva."
 }
+
+test "panel removal requires the same space and an existing bookmark" {
+    let state = Session { space: 2 }
+    let rows = Vec.new<DomainSessionRow>()
+    let out = Vec.new<u8>()
+    let facts = LibraryFacts { kind: REMOVE_FAVORITE, owner: 2, index: 1, count: 3 }
+    assert library(state, facts, rows, mut out).accepted == 1
+    // A bookmark of another space is refused by name: favorites are per space.
+    facts.owner = 1
+    assert library(state, facts, rows, mut out).accepted == 0
+    facts.owner = 0
+    assert library(state, facts, rows, mut out).accepted == 0
+    // A nonexistent bookmark (beyond the list the host counted) never passes.
+    facts.owner = 2
+    facts.index = 3
+    assert library(state, facts, rows, mut out).accepted == 0
+    // Generation and readiness belong to the capture (domain_capture), not
+    // to the removal: page facts do not change this decision.
+    facts.index = 1
+    facts.live = 1
+    facts.ready = 1
+    assert library(state, facts, rows, mut out).accepted == 1
+    // Unknown edit codes keep failing closed with the favorites facts.
+    facts.kind = 221
+    assert library(state, facts, rows, mut out).accepted == 0
+    assert library(Session { space: 0 }, facts, rows, mut out).accepted == 0
+    assert out.len() == 0
+}

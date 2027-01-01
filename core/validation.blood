@@ -1,0 +1,37 @@
+namespace walden
+
+// Every host entry into the core passes through this rule first. The host
+// gathers the facts — which page context sent the message, the declared
+// buffer limit against the real length, and the message timestamp against
+// the clock it injected — and logs every rejection. Nothing reaches a policy
+// function unvalidated and no rejection is silent.
+
+// Reason numbers are part of the host log contract (model.rs log_rejection).
+priv const REASON_ORIGIN_EMPTY: u32 = 1
+priv const REASON_ORIGIN_UNKNOWN: u32 = 2
+priv const REASON_SIZE_LIMIT: u32 = 3
+priv const REASON_EXPIRED: u32 = 4
+
+@repr(C) @derive(Copy)
+pub struct Verdict {
+    ok: u32 = 0
+    reason: u32 = 0
+}
+
+// A message is accepted only when its origin names a known page context, its
+// buffers stay inside the declared limits and its timestamp still falls
+// inside the validity window. A timestamp ahead of the injected clock is
+// expired too, never trusted. window_ns == 0 declares that the call carries
+// no timed message, and declared == actual that it carries no buffer.
+@export("walden_validate_v1")
+pub fn validate(origin: u32, known: u32, declared: u64, actual: u64,
+                sent_ns: u64, now_ns: u64, window_ns: u64) -> Verdict {
+    if origin == 0 { return Verdict { reason: REASON_ORIGIN_EMPTY } }
+    if known == 0 { return Verdict { reason: REASON_ORIGIN_UNKNOWN } }
+    if actual > declared { return Verdict { reason: REASON_SIZE_LIMIT } }
+    if sent_ns > now_ns { return Verdict { reason: REASON_EXPIRED } }
+    if window_ns != 0 && now_ns - sent_ns > window_ns {
+        return Verdict { reason: REASON_EXPIRED }
+    }
+    Verdict { ok: 1 }
+}

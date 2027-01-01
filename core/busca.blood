@@ -1,0 +1,39 @@
+namespace walden
+
+// A escolha do mecanismo de busca é decisão de produto em Blood. O host
+// guarda a tabela id→modelo de URL (strings nunca cruzam a fronteira) e
+// passa só o id configurado; a regra valida o id e nomeia o mecanismo.
+// A classificação endereço/busca continua sendo decisão exclusiva de
+// walden_intent_v2 — esta regra não julga o que o usuário digitou.
+//
+// Opcodes 230..239 belong to the search engine. 230 is the panel command
+// the interface emits from the Options choices; 231..239 stay reserved.
+// The configured id 0 is the current default (DuckDuckGo HTML).
+priv const BUSCA_ENGINE: u32 = 230
+
+priv const ENGINE_HTML: u32 = 1
+priv const ENGINE_LITE: u32 = 2
+
+@repr(C) @derive(Copy)
+pub struct BuscaPlan {
+    accepted: u32 = 0
+    engine: u32 = 0
+}
+
+priv fn known(id: u32) -> u32 {
+    match id {
+        0 => ENGINE_HTML,
+        1 => ENGINE_HTML,
+        2 => ENGINE_LITE,
+        _ => 0,
+    }
+}
+
+// Falha fechada: um id desconhecido não é trocado em silêncio — a recusa
+// volta ao host, que mantém o padrão e registra a omissão de forma audível.
+@export("walden_busca_v1")
+pub fn busca(id: u32) -> BuscaPlan {
+    let engine = known(id)
+    if engine == 0 { return BuscaPlan {} }
+    BuscaPlan { accepted: 1, engine }
+}

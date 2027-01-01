@@ -20,6 +20,7 @@ impl Browser {
                 kind,
                 id,
                 generation,
+                now_ns: self.ui.model.clock(),
                 ..Default::default()
             },
             String::new(),

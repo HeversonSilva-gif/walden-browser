@@ -1,0 +1,32 @@
+namespace walden
+
+// Motivos espelham os priv consts de pagina_imagem.blood: 1 aba privada,
+// 2 estado fora do contrato. O opcode do menu é 240 (faixa 240..249
+// reservada).
+
+test "a common live tab is allowed" {
+    let plan = pagina_imagem(0, 1)
+    assert plan.allow == 1 && plan.reason == 0
+}
+
+test "a private tab is refused with a named reason" {
+    let plan = pagina_imagem(1, 1)
+    assert plan.allow == 0 && plan.reason == MOTIVO_PRIVADA
+}
+
+test "a dead or out-of-contract state fails closed" {
+    assert pagina_imagem(0, 0).allow == 0
+    assert pagina_imagem(0, 0).reason == MOTIVO_FORA_DO_CONTRATO
+    assert pagina_imagem(1, 0).allow == 0
+}
+
+test "out-of-contract facts fail closed" {
+    assert pagina_imagem(2, 1).allow == 0 && pagina_imagem(2, 1).reason == MOTIVO_FORA_DO_CONTRATO
+    assert pagina_imagem(4294967295, 1).allow == 0
+    assert pagina_imagem(0, 4294967295).allow == 0
+    assert pagina_imagem(4294967295, 4294967295).allow == 0
+}
+
+test "the pagina_imagem opcode is unique in the reserved range" {
+    assert PAGINA_IMAGEM == 240
+}

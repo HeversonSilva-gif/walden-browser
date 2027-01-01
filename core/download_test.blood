@@ -1,0 +1,33 @@
+namespace walden
+
+// Fatos espelham os priv consts de download.blood: motivo 1 = provável
+// download, motivo 2 = estado fora do contrato. O opcode reservado é 250
+// (faixa 250..259).
+
+test "the main frame with a download signal is denied with a named reason" {
+    assert download(1, 1, 1).allow == 0 && download(1, 1, 1).reason == MOTIVO_DOWNLOAD
+}
+
+test "the main frame without a signal navigates as before" {
+    assert download(1, 1, 0).allow == 1 && download(1, 1, 0).reason == 0
+}
+
+test "a sub-frame with a download signal passes intact" {
+    assert download(1, 0, 1).allow == 1 && download(1, 0, 1).reason == 0
+}
+
+test "a non-web scheme follows the existing host behavior" {
+    assert download(0, 1, 1).allow == 1 && download(0, 1, 1).reason == 0
+}
+
+test "an unknown state fails closed with a named reason" {
+    assert download(2, 1, 1).allow == 0 && download(2, 1, 1).reason == MOTIVO_DESCONHECIDO
+    assert download(1, 2, 1).allow == 0 && download(1, 2, 1).reason == MOTIVO_DESCONHECIDO
+    assert download(1, 1, 2).allow == 0 && download(1, 1, 2).reason == MOTIVO_DESCONHECIDO
+    assert download(4294967295, 4294967295, 4294967295).allow == 0
+    assert download(4294967295, 4294967295, 4294967295).reason == MOTIVO_DESCONHECIDO
+}
+
+test "the download opcode is unique in the reserved range" {
+    assert DOWNLOAD == 250
+}

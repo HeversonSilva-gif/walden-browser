@@ -281,6 +281,18 @@ impl Browser {
                 self.changed(id, instance);
                 return;
             }
+            Wake::Permission(id, instance, feature, origin) => {
+                self.record_permission_denial(id, instance, feature, origin);
+            }
+            Wake::Refused(id, instance, text) => {
+                if self
+                    .views
+                    .get(&id)
+                    .is_some_and(|page| page.instance() == instance)
+                {
+                    self.ui.toast(text);
+                }
+            }
             Wake::Context(id, generation, ticket, p, ix) => {
                 let Some(elapsed_ns) = self
                     .views
@@ -289,6 +301,7 @@ impl Browser {
                 else {
                     return;
                 };
+                let now_ns = self.ui.model.clock();
                 if self
                     .ui
                     .model
@@ -296,6 +309,10 @@ impl Browser {
                         kind: 1,
                         reply: self.reply(id, generation),
                         elapsed_ns,
+                        // A hora veio do pedido (o menu guarda o Instant da
+                        // abertura; take_context devolve o decorrido): a
+                        // janela do gate mede a demora real.
+                        now_ns: now_ns.saturating_sub(elapsed_ns),
                         ..Default::default()
                     })
                     .menu
@@ -305,25 +322,37 @@ impl Browser {
                 }
                 self.show_context(events, id, p, ix, ticket);
             }
-            Wake::Float(id, g, ticket, ok) => self.float(events, id, g, ticket, ok),
+            Wake::Float(id, g, ticket, pedido_ns, ok) => {
+                self.float(events, id, g, ticket, pedido_ns, ok)
+            }
             Wake::Located(event, text) => self.locate_event(event, text),
+            Wake::Exported(text) => {
+                // Sucesso e falha aparecem na tela (a release não tem
+                // console); cancelar não emite evento nenhum.
+                self.ui.toast(text)
+            }
             Wake::Captured(id, g, kind, link) => self.captured(events, id, g, kind, link),
-            Wake::Selection(id, generation, ticket, text) => self.exchange(
+            Wake::Selection(id, generation, ticket, pedido_ns, text) => self.exchange(
                 model::LocalEvent {
                     id,
                     generation,
                     ticket,
                     kind: op::CONSUME,
                     empty: text.trim().is_empty().into(),
+                    // A hora veio do pedido (carimbada na emissão, junto do
+                    // ticket): a janela do gate mede a demora real.
+                    now_ns: pedido_ns,
                     ..Default::default()
                 },
                 Some(text),
             ),
-            Wake::Answer(id, ticket, text) => self.exchange(
+            Wake::Answer(id, ticket, pedido_ns, text) => self.exchange(
                 model::LocalEvent {
                     id,
                     ticket,
                     kind: 2,
+                    // Mesma regra: a hora do pedido, não a da chegada.
+                    now_ns: pedido_ns,
                     ..Default::default()
                 },
                 Some(text),

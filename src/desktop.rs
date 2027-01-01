@@ -24,7 +24,7 @@ pub fn context(events: &ActiveEventLoop, window: &Window) -> Result<Graphics> {
         .map_err(|e| format!("Falha ao abrir OpenGL. {e:?}"))
 }
 
-fn hwnd(window: &Window) -> HWND {
+pub fn hwnd(window: &Window) -> HWND {
     let RawWindowHandle::Win32(handle) = window.window_handle().unwrap().as_raw() else {
         unreachable!()
     };
@@ -121,6 +121,51 @@ impl Area {
     }
 }
 
+/// Diálogo nativo "Salvar como" para a exportação da página como imagem
+/// (PNG). Superfície nova do host — o precedente `snapshot` grava PNG sem
+/// diálogo, com caminho fixo. Roda na thread do chamador (o diálogo abre
+/// em thread própria, com o HWND da janela como dono cruzando a chamada
+/// como `isize`), para as outras abas e vídeos não pararem; a captura já
+/// aconteceu antes, então nada aqui depende da página. Cancelar (ou erro
+/// do diálogo) devolve nenhum caminho, e nada é gravado.
+pub fn save_image(owner: isize, suggested: &str) -> Option<std::path::PathBuf> {
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetSaveFileNameW, OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT,
+        OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+    // Filtro terminado em vazio duplo e extensão padrão vivem além da chamada.
+    let filter: Vec<u16> = "Imagem PNG\0*.png\0\0".encode_utf16().collect();
+    let ext: Vec<u16> = "png\0".encode_utf16().collect();
+    let mut file = [0u16; 260];
+    for (i, c) in suggested.encode_utf16().take(file.len() - 1).enumerate() {
+        file[i] = c;
+    }
+    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = owner as HWND;
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.lpstrFile = file.as_mut_ptr();
+    ofn.nMaxFile = file.len() as u32;
+    ofn.lpstrDefExt = ext.as_ptr();
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
+    // SAFETY: the dialog is modal; every buffer outlives the call and no
+    // page-supplied text reaches it — the suggested name comes from the
+    // sanitized page title.
+    if unsafe { GetSaveFileNameW(&mut ofn) } == 0 {
+        return None;
+    }
+    let end = match file.iter().position(|c| *c == 0) {
+        Some(end) => end,
+        // A name that fills the 260 u16 without a NUL never comes from the
+        // dialog (nor from the sanitized title); fail closed instead of
+        // inventing an empty path.
+        None => return None,
+    };
+    Some(std::path::PathBuf::from(String::from_utf16_lossy(
+        &file[..end],
+    )))
+}
+
 pub fn menu(window: &Window, at: PhysicalPosition<f64>, items: &[(u32, String)]) -> Option<u32> {
     if items.is_empty() {
         return None;
@@ -161,7 +206,7 @@ pub fn menu(window: &Window, at: PhysicalPosition<f64>, items: &[(u32, String)])
     }
 }
 
-fn frame(gfx: &dyn RenderingContext) -> Option<image::RgbaImage> {
+pub fn frame(gfx: &dyn RenderingContext) -> Option<image::RgbaImage> {
     let s = gfx.size();
     let rect = DeviceIntRect::new(
         DeviceIntPoint::zero(),

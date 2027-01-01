@@ -1,0 +1,24 @@
+namespace walden
+
+// Ids espelham os priv consts de busca.blood: 1 = DuckDuckGo HTML,
+// 2 = DuckDuckGo Lite. O id 0 configurado (perfil escrito antes do campo)
+// é o padrão atual. O opcode do painel é 230 (faixa 230..239 reservada).
+
+test "the default and the html id resolve to duckduckgo html" {
+    assert busca(0).accepted == 1 && busca(0).engine == ENGINE_HTML
+    assert busca(1).accepted == 1 && busca(1).engine == ENGINE_HTML
+}
+
+test "the lite id resolves to duckduckgo lite" {
+    assert busca(2).accepted == 1 && busca(2).engine == ENGINE_LITE
+}
+
+test "an unknown id fails closed" {
+    assert busca(3).accepted == 0 && busca(3).engine == 0
+    assert busca(99).accepted == 0 && busca(99).engine == 0
+    assert busca(4294967295).accepted == 0 && busca(4294967295).engine == 0
+}
+
+test "the busca opcode is unique in the reserved range" {
+    assert BUSCA_ENGINE == 230
+}

@@ -228,6 +228,7 @@ IPC_PATCH = {
     }""",
          r"""    pub fn new() -> Result<(OsIpcOneShotServer, String), WinError> {
         let pipe_id = make_pipe_id();
+        let pipe_name = make_pipe_name(&pipe_id, false);
         // Walden (AppContainer): only this bootstrap pipe carries a security
         // descriptor that includes the content AppContainer, and only when
         // the UI process publishes one (WALDEN_IPC_SERVER_SDDL):
@@ -236,6 +237,11 @@ IPC_PATCH = {
         let receiver = OsIpcReceiver::new_named(&pipe_name, security_attributes)?;
         Ok((OsIpcOneShotServer { receiver }, pipe_id.to_string()))
     }"""),
+        # Walden: make_pipe_name gained the local_namespace flag; names
+        # rebuilt from a bootstrap id (OsIpcSender::connect) keep the plain
+        # form (the call site must pass the new argument, E0061).
+        (r"""        let pipe_name = make_pipe_name(&Uuid::parse_str(&name).unwrap());""",
+         r"""        let pipe_name = make_pipe_name(&Uuid::parse_str(&name).unwrap(), false);"""),
         (r"""    fn new_named(pipe_name: &CString) -> Result<OsIpcReceiver, WinError> {
         unsafe {
             // create the pipe server
@@ -330,7 +336,12 @@ IPC_PATCH = {
 // Bindings are hand-rolled (advapi32/kernel32): no new dependency and no new
 // windows-crate feature.
 fn in_appcontainer() -> bool {
-    type RawHandle = *mut core::ffi::c_void;
+    // Walden (AppContainer): the answer never changes during the process,
+    // so query the token once and cache it (channel() calls this on every
+    // channel creation).
+    static IN_CONTAINER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *IN_CONTAINER.get_or_init(|| {
+        type RawHandle = *mut core::ffi::c_void;
     const TOKEN_QUERY: u32 = 0x0008;
     const TOKEN_IS_APPCONTAINER: i32 = 29;
     #[link(name = "advapi32")]
@@ -365,7 +376,8 @@ fn in_appcontainer() -> bool {
         );
         CloseHandle(token);
         ok != 0 && value != 0
-    }
+        }
+    })
 }
 
 // Walden (AppContainer): the IpcOneShotServer bootstrap pipe is the only pipe
@@ -415,7 +427,7 @@ fn walden_server_security_attributes(
         // Walden: the descriptor memory is intentionally left alive — the
         // bootstrap server is created once per process and the kernel copies
         // the descriptor during CreateNamedPipeA (no double free).
-        bInheritHandle: 0,
+        bInheritHandle: false.into(),
     }))
 }"""),
     ],
@@ -697,7 +709,7 @@ pub mod walden_appcontainer {
             if status == 0 {
                 return Err(format!(
                     "DeriveCapabilitySidsFromName({name}) failed (GetLastError={})",
-                    GetLastError()
+                    unsafe { GetLastError() }
                 ));
             }
             if sids.is_null() || sid_count == 0 {
@@ -887,6 +899,31 @@ CONSTELLATION_PATCH = {
         (
             "impl CommandMethods for process::Command {",
             WALDEN_APPCONTAINER + "\nimpl CommandMethods for process::Command {",
+        ),
+    ],
+    # Walden: the spawn error arrives before the pipeline is registered, so
+    # handle_send_error would ignore it (unknown Pipeline) and only log —
+    # the tab would stay blank after the 30 s accept timeout. Surface the
+    # failure in the webview instead, like a panic would.
+    "constellation.rs": [
+        (
+            """        let pipeline = match Pipeline::spawn(new_pipeline_info, event_loop, self, webview_hidden) {
+            Ok(pipeline) => pipeline,
+            Err(error) => return self.handle_send_error(new_pipeline_id, error),
+        };""",
+            """        let pipeline = match Pipeline::spawn(new_pipeline_info, event_loop, self, webview_hidden) {
+            Ok(pipeline) => pipeline,
+            Err(error) => {
+                // Walden: the pipeline is not registered yet, so
+                // handle_send_error would ignore this error and the tab
+                // would stay blank. Show the failure notice instead.
+                return self.handle_panic_in_webview(
+                    webview_id,
+                    &format!("Pipeline spawn failed ({error})"),
+                    &None,
+                );
+            },
+        };""",
         ),
     ],
 }

@@ -179,7 +179,9 @@ pub fn conceder_leitura_instalacao() {
             continue;
         }
         let resultado = std::process::Command::new(&icacls)
-            .arg(pasta)
+            // .arg consome o valor: pasta.display() é usado de novo abaixo
+            // (E0382), então empresta.
+            .arg(&pasta)
             .arg("/grant")
             .arg(format!("*{sid}:(OI)(CI)(RX)"))
             // CREATE_NO_WINDOW: sem a bandeira o icacls pisca um console a
@@ -187,9 +189,14 @@ pub fn conceder_leitura_instalacao() {
             // usada em src/updates.rs; com ela, de 56 a 60 ms).
             .creation_flags(0x0800_0000)
             .output();
-        let Ok(saida) = resultado else {
-            eprintln!("Aviso: icacls indisponível para {}: {err}", pasta.display());
-            continue;
+        // let…else não liga o erro (err não existe no ramo else, E0425):
+        // match mantém o aviso com a causa.
+        let saida = match resultado {
+            Ok(saida) => saida,
+            Err(err) => {
+                eprintln!("Aviso: icacls indisponível para {}: {err}", pasta.display());
+                continue;
+            }
         };
         if !saida.status.success() {
             // Pasta cujas permissões o usuário não pode alterar (código 5,
@@ -249,8 +256,8 @@ pub fn publicar_sdl_do_canal() {
         if ok != 0 {
             // SAFETY: a consulta preencheu a estrutura no início do buffer.
             let registro = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
-            if !registro.Sid.is_null() {
-                usuario = sid_para_texto(registro.Sid);
+            if !registro.User.Sid.is_null() {
+                usuario = sid_para_texto(registro.User.Sid);
             }
         }
     }

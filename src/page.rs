@@ -24,7 +24,7 @@ pub enum Capture {
     Note(std::time::Instant, Option<u64>),
     Favorite(u64),
     Session(u64, usize),
-    Inspect(u64, u32),
+    Inspect(u64, u32, u64),
     Sample(Option<u64>),
 }
 
@@ -221,6 +221,7 @@ impl Page {
         posted: u64,
         previous: &str,
         have_icon: bool,
+        known: bool,
     ) -> Option<(document::Update, Option<Url>)> {
         let news = self.delegate.notices.get()?;
         // Observe one location for the decision and its application. Only
@@ -247,7 +248,7 @@ impl Page {
             floating: self.pip.is_some().into(),
             have_icon: have_icon.into(),
         };
-        let plan = document::update(view, news);
+        let plan = document::update(view, news, known);
         if plan.consume == 0 {
             return None;
         }
@@ -467,7 +468,7 @@ impl Page {
                 link.video =
                     (*t >= 0. && (0.0..=u32::MAX as f64).contains(index) && index.fract() == 0.)
                         .then_some(*index as u32);
-                if let (Capture::Inspect(_, risk), [JSValue::Number(flags)]) = (&mut kind, extra)
+                if let (Capture::Inspect(_, risk, _), [JSValue::Number(flags)]) = (&mut kind, extra)
                     && (0.0..=7.0).contains(flags)
                     && flags.fract() == 0.0
                 {
@@ -478,6 +479,11 @@ impl Page {
         });
     }
     pub fn selection(&self, rev: u64) {
+        // A hora é a do pedido, não da resposta: o carimbo viaja junto do
+        // ticket e a janela de validação mede a demora real no gate — uma
+        // resposta atrasada da página é recusada, não revalidada com
+        // carimbo novo.
+        let now_ns = model::clock_ns();
         self.query(
             "String(window.getSelection() || '').trim().slice(0, 6000)",
             move |id, generation, v| {
@@ -486,13 +492,22 @@ impl Page {
                 } else {
                     String::new()
                 };
-                Wake::Selection(id, generation, rev, s)
+                Wake::Selection(id, generation, rev, now_ns, s)
             },
         )
     }
-    pub fn begin_pip(&self, hit: u64, ticket: u64) {
+    pub fn begin_pip(&self, hit: u64, ticket: u64, pedido_ns: u64) {
+        // A hora é a do pedido (a escolha do menu), não da resposta: o
+        // carimbo viaja junto do ticket e a janela de validação mede a
+        // demora real no gate.
         self.query(media::float(hit, ticket), move |id, generation, v| {
-            Wake::Float(id, generation, ticket, matches!(v, JSValue::Boolean(true)))
+            Wake::Float(
+                id,
+                generation,
+                ticket,
+                pedido_ns,
+                matches!(v, JSValue::Boolean(true)),
+            )
         });
     }
 

@@ -107,6 +107,7 @@ impl Review {
         };
         let mut rows = vec![board::Row::default(); 16];
         let mut text = vec![0; 2048];
+
         // SAFETY: initialized, disjoint metadata and output slices live only
         // for this synchronous call. Reject a trap before consulting the plan.
         let plan = unsafe {

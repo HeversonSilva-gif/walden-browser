@@ -13,6 +13,9 @@ priv const KEY_REOPEN: u32 = 28
 priv const KEY_SAVE_NOTE: u32 = 29
 priv const KEY_PLAY: u32 = 30
 priv const KEY_ZOOM: u32 = 31
+// Opcodes 200..209 belong to the private tab (core/privado.blood): 200 opens
+// one; the host applies the command without a session transition.
+priv const KEY_PRIVATE: u32 = 200
 
 @repr(C) @derive(Copy)
 pub struct DomainKey {
@@ -91,6 +94,7 @@ priv fn domain_shortcut(state: Session, key: DomainKey, bytes: [u8]) -> VisualRo
             "W" => return domain_once(key, VisualRoute { code: 2, arg: state.active }),
             "B" => return domain_once(key, VisualRoute { code: 6, arg: domain_flag(state.expanded == 0) }),
             "N" if key.shift != 0 => return domain_once(key, visual_open_panel(1)),
+            "N" => return domain_once(key, domain_bind(KEY_PRIVATE)),
             "A" if key.shift != 0 => return domain_once(key, visual_open_panel(2)),
             "D" => return domain_once(key, domain_bind(KEY_BOOKMARK)),
             "R" => return domain_bind(LEAVE_RELOAD),

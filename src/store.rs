@@ -1,6 +1,7 @@
 //! Local profile, encrypted for the current Windows user. There is no credentials schema.
 use crate::dpapi::protect;
 pub(crate) mod checkpoint;
+pub(crate) mod historico;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -29,6 +30,29 @@ pub struct Note {
     pub space: u32,
 }
 
+// Uma decisão persistida por origem (esquema://host:porta), para uma das
+// features expostas pelo núcleo (1 câmera, 2 microfone, 3 notificações,
+// 4 geolocalização). O estado segue o contrato de walden_permissao_v1:
+// 1 permitido, 2 negado — a ausência do registro é a negação padrão.
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+pub struct PermissionRule {
+    pub origin: String,
+    pub feature: u8,
+    pub state: u8,
+}
+
+// Teto de decisões registradas: pedidos negados de origens desconhecidas
+// criam registros sozinhos, e o perfil tem teto próprio de 16 MiB.
+pub(crate) const MAX_PERMISSIONS: usize = 500;
+
+// O contrato de walden_permissao_v1 vale também no disco: feature 1..=4,
+// state 1..=2 (1 permitido, 2 negado) e origem não vazia. Registro fora
+// do contrato é descartado na leitura do perfil — o painel nunca pode
+// transformar um registro corrompido em permissão com um toque.
+pub(crate) fn valid_permission_rule(rule: &PermissionRule) -> bool {
+    (1..=4).contains(&rule.feature) && (1..=2).contains(&rule.state) && !rule.origin.is_empty()
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct Research {
     pub label: String,
@@ -48,8 +72,13 @@ pub struct Profile {
     pub notes: Vec<Note>,
     pub sessions: Vec<Research>,
     pub exceptions: Vec<String>,
+    pub permissions: Vec<PermissionRule>,
     pub agent_model: String,
     pub manual_updates: bool,
+    // Opção de descarte de cookies na troca de espaço: guardada no perfil
+    // (como manual_updates) para sobreviver ao fechamento; campo aditivo —
+    // o contêiner tem serde(default) e perfis antigos continuam legíveis.
+    pub cookie_discard: bool,
     pub last_update_check: u64,
 }
 
@@ -180,7 +209,20 @@ fn write_protected(path: &std::path::Path, value: &impl Serialize) -> io::Result
 }
 
 fn read_profile(path: &std::path::Path) -> io::Result<Profile> {
-    Ok(read_protected(path)?.unwrap_or_default())
+    let mut profile: Profile = read_protected(path)?.unwrap_or_default();
+    // Descarte audível dos registros fora do contrato — a leitura continua
+    // válida; só a decisão inválida some, como nos demais arquivos.
+    let before = profile.permissions.len();
+    profile
+        .permissions
+        .retain(|rule| valid_permission_rule(rule));
+    if profile.permissions.len() != before {
+        eprintln!(
+            "walden: {} decisão(ões) de permissão fora do contrato descartada(s) do perfil",
+            before - profile.permissions.len()
+        );
+    }
+    Ok(profile)
 }
 
 fn read_protected<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> io::Result<Option<T>> {
@@ -205,6 +247,39 @@ mod tests {
     }
 
     #[test]
+    fn profiles_without_permissions_default_to_no_saved_decisions() {
+        // A profile written before the field migrates to the default: no
+        // saved decisions, which keeps the default denial everywhere.
+        let old: Profile =
+            serde_json::from_str(r#"{"expanded":true,"exceptions":["local.invalid"]}"#).unwrap();
+        assert!(old.permissions.is_empty());
+        let with: Profile = serde_json::from_str(
+            r#"{"permissions":[
+                {"origin":"https://exemplo.invalid","feature":1,"state":2},
+                {"origin":"http://localhost:8000","feature":4,"state":1}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(with.permissions.len(), 2);
+        assert_eq!(
+            (
+                with.permissions[0].origin.as_str(),
+                with.permissions[0].feature,
+                with.permissions[0].state
+            ),
+            ("https://exemplo.invalid", 1, 2)
+        );
+        assert_eq!(
+            (
+                with.permissions[1].origin.as_str(),
+                with.permissions[1].feature,
+                with.permissions[1].state
+            ),
+            ("http://localhost:8000", 4, 1)
+        );
+    }
+
+    #[test]
     fn old_library_records_keep_their_wire_defaults() {
         let profile: Profile = serde_json::from_str(r#"{
             "sessions":[{"label":"Ação","space":2,"pages":[{"title":"🦉","url":"https://local.invalid/","space":2}]}],
@@ -219,6 +294,35 @@ mod tests {
         assert_eq!(page.title, "🦉");
         assert!(profile.notes[0].page.is_none());
         assert_eq!(profile.exceptions, ["local.invalid"]);
+    }
+
+    #[test]
+    fn out_of_contract_permission_rules_are_dropped_from_the_profile() {
+        let origin = "https://exemplo.invalid";
+        assert!(valid_permission_rule(&PermissionRule {
+            origin: origin.into(),
+            feature: 1,
+            state: 2
+        }));
+        assert!(valid_permission_rule(&PermissionRule {
+            origin: origin.into(),
+            feature: 4,
+            state: 1
+        }));
+        // Feature fora de 1..=4, state fora de 1..=2 e origem vazia: fora
+        // do contrato, descartados na leitura do perfil.
+        for (feature, state) in [(0, 1), (5, 1), (255, 1), (1, 0), (1, 3), (2, 7)] {
+            assert!(!valid_permission_rule(&PermissionRule {
+                origin: origin.into(),
+                feature,
+                state
+            }));
+        }
+        assert!(!valid_permission_rule(&PermissionRule {
+            origin: String::new(),
+            feature: 1,
+            state: 1
+        }));
     }
 
     #[test]

@@ -9,6 +9,7 @@ use crate::{
     ui::{Command, Interface, paint_primary},
 };
 use egui::{Align2, FontId, Id, Key, Rect, Ui, UiBuilder, pos2, vec2};
+use std::borrow::Cow;
 
 use Face::*;
 
@@ -202,6 +203,9 @@ impl Interface {
             pending: self.model.leaving,
             journal: self.model.journal,
             find: self.model.find.state,
+            history_days: self.historico.days,
+            cookie_discard: self.model.session.cookie_discard,
+            cookie_arm: self.model.session.cookie_arm,
             ..Default::default()
         };
         if self.model.show(Panel::Notes) {
@@ -357,6 +361,8 @@ impl Interface {
                         &self.storage.profile,
                         &self.search,
                         tabs,
+                        &self.historico.entries,
+                        &self.storage.profile.permissions,
                     ) {
                         self.document(ui, &items, host);
                     }
@@ -752,7 +758,22 @@ impl Interface {
             }
             let name = self.row_text(item, doc)?;
             let face = Choice(doc.text(item.icon), theme().look.choice, None);
-            return self.control(ui, id, rect, name.as_ref(), face).then_some(0);
+            let toggled = self.control(ui, id, rect, name.as_ref(), face);
+            // A permission row (style 13) keeps its revoke tool in the
+            // reserved side column; the row's own activation is the toggle.
+            if item.style == 13 {
+                let tip = doc.text(item.other);
+                let revoked = !tip.is_empty()
+                    && self.control(
+                        ui,
+                        id.with(1),
+                        cells[1].translate(offset),
+                        tip,
+                        Close(name.as_ref()),
+                    );
+                return revoked.then_some(1).or(toggled.then_some(0));
+            }
+            return toggled.then_some(0);
         }
         if item.widget == 15 {
             let left = cells[0].translate(offset);
@@ -828,6 +849,21 @@ impl Interface {
             (18, 0 | 1) => &self.note(item.action)?.text,
             (18, 4) => &profile.favorites.get(i).filter(|p| p.space == space)?.title,
             (18, 5) => &saved()?.label,
+            (18, 12) => {
+                let visit = self.historico.entries.get(i).filter(|e| e.space == space)?;
+                return Some(if visit.title.is_empty() {
+                    Cow::Borrowed(visit.url.as_str())
+                } else {
+                    Cow::Borrowed(visit.title.as_str())
+                });
+            }
+            (18, 13) => {
+                // Decisões de permissão são globais por origem; o texto
+                // carrega recurso, origem e estado para a janela estreita
+                // truncar como nas outras listas.
+                let rule = profile.permissions.get(i)?;
+                return Some(Cow::Owned(permission_text(rule)));
+            }
             _ => return None,
         };
         Some(text.into())
@@ -859,10 +895,28 @@ impl Interface {
                 .filter(|p| p.space == state.space)
                 .cloned()
                 .map(Command::Follow),
+            104 => self
+                .historico
+                .entries
+                .get(index)
+                .filter(|e| e.space == state.space)
+                .map(|e| {
+                    Command::Follow(crate::store::Link {
+                        title: e.title.clone(),
+                        url: e.url.clone(),
+                        space: e.space,
+                        scroll: 0,
+                        seconds: None,
+                        video: None,
+                    })
+                }),
             103 => Some(Command::Restore(index, None)),
             op::RECOVER | op::FORGET => Some(Command::Act(Action(route.code, id))),
             106 | 107 if slot == 2 => Some(Command::Control(route.code, id)),
             108 | 130..=132 | 140..=143 | 160..=166 => Some(Command::Control(route.code, id)),
+            211 => Some(Command::Control(route.code, id)),
+            180..=182 => Some(Command::Control(route.code, id)),
+            190..=191 => Some(Command::Control(route.code, id)),
             109 | 110 => self
                 .model
                 .review(id)
@@ -877,6 +931,22 @@ impl Interface {
             self.command = command;
         }
     }
+}
+
+fn permission_text(rule: &crate::store::PermissionRule) -> String {
+    let feature = match rule.feature {
+        1 => "Câmera",
+        2 => "Microfone",
+        3 => "Notificações",
+        4 => "Geolocalização",
+        _ => "Recurso desconhecido",
+    };
+    let state = match rule.state {
+        1 => "permitido",
+        2 => "negado",
+        _ => "sem decisão",
+    };
+    format!("{feature}  ·  {state}  ·  {}", rule.origin)
 }
 
 #[cfg(test)]

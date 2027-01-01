@@ -146,7 +146,7 @@ pub fn catalog(state: Session, plan: SearchPlan, query: [u8], clauses: [SearchCl
 
 priv fn query_catalog(state: Session, plan: SearchPlan, query: [u8], clauses: [SearchClause], items: [BoardEntry], fields: [SearchField], source: [u8], mut rows: [BoardRow], mut bytes: [u8]) -> BoardHeader {
     if !restore_scope(state, plan.space) { return BoardHeader {} }
-    if state.panel == 1 || state.panel == 5 {
+    if state.panel == 1 || state.panel == 5 || state.panel == 11 || state.panel == 14 {
         if !query.is_empty() || !fields.is_empty() || !source.is_empty() || !clauses.is_empty() {
             return BoardHeader {}
         }

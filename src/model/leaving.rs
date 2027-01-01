@@ -10,11 +10,29 @@ impl Model {
         current: &[Snapshot],
         mut event: Event,
     ) -> ffi::walden_InspectStep {
+        event.next = document::token();
+        // The probe reports from a live page context. The event carries the
+        // clock of its origin, and the gate measures that stamp against the
+        // delivery clock; the delivery stamp reaches the core, re-applied
+        // after validation.
+        let now_ns = self.clock();
+        let known = self.tab(event.id).is_some();
+        if !super::gate(
+            "inspect",
+            event.id,
+            known,
+            0,
+            0,
+            event.now_ns,
+            now_ns,
+            super::MESSAGE_WINDOW_NS,
+        ) {
+            return ffi::walden_InspectStep::default();
+        }
         if event.kind == 1 {
             self.reviews.push(Default::default())
         }
-        event.next = document::token();
-        event.now_ns = self.epoch.elapsed().as_nanos() as u64;
+        event.now_ns = now_ns;
         // SAFETY: original and current may alias each other read-only. All
         // writable slots are initialized, disjoint and owned by this model.
         let step = checked(unsafe {

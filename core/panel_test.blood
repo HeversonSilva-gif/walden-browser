@@ -70,6 +70,46 @@ test "closed tabs, sleep decisions and saved sessions have separate commands" {
     assert panel_route(10, BoardRow { widget: 11 }, 0).arg == 1
 }
 
+test "history rows follow their address and panel controls stay in policy" {
+    let hit = BoardRow { widget: 18, action: 5, style: 12 }
+    let follow = panel_route(11, hit, 0)
+    assert follow.code == FOLLOW_HISTORY && follow.arg == 5
+    hit.style = 4
+    assert panel_route(11, hit, 0).code == 0
+    assert panel_route(4, BoardRow { widget: 18, action: 5, style: 12 }, 0).code == 0
+    let toggle = BoardRow { widget: 11, style: 1 }
+    assert panel_route(11, toggle, 0).code == HIST_TOGGLE
+    assert panel_route(11, toggle, 0).arg == 0
+    assert panel_route(11, BoardRow { widget: 11 }, 0).arg == 1
+    let clear = BoardRow { widget: 4, action: HIST_CLEAR }
+    assert panel_route(11, clear, 0).code == HIST_CLEAR
+    let window = BoardRow { widget: 10, action: HIST_WINDOW, argument: 90 }
+    assert panel_route(11, window, 0).code == HIST_WINDOW
+    assert panel_route(11, window, 0).arg == 90
+    window.argument = 60
+    assert panel_route(11, window, 0).code == 0
+    // A foreign command never reaches the host through panel 11.
+    assert panel_route(11, BoardRow { widget: 4, action: REMOVE_SESSION }, 0).code == 0
+    assert panel_route(11, BoardRow { widget: 17, action: 3 }, 0).code == 0
+}
+
+test "permission rows toggle their decision and the side tool revokes" {
+    let hit = BoardRow { widget: 18, action: 5, style: 13 }
+    let toggle = panel_route(14, hit, 0)
+    assert toggle.code == PERM_TOGGLE && toggle.arg == 5
+    // A foreign style never activates through panel 14, and a permission
+    // style never activates through the other result panels.
+    assert panel_route(14, BoardRow { widget: 18, action: 5, style: 12 }, 0).code == 0
+    assert panel_route(11, BoardRow { widget: 18, action: 5, style: 13 }, 0).code == 0
+    assert panel_route(4, BoardRow { widget: 18, action: 5, style: 13 }, 0).code == 0
+    // The revoke tool is slot 1 on the same row; other slots stay closed.
+    let revoke = panel_route(14, hit, 1)
+    assert revoke.code == PERM_REVOKE && revoke.arg == 5
+    assert panel_route(14, hit, 2).code == 0
+    // A foreign command never reaches the host through panel 14.
+    assert panel_route(14, BoardRow { widget: 17, action: 3 }, 0).code == 0
+}
+
 test "search routes keep the source of equal indices and the original tab id" {
     let hit = BoardRow { widget: 18, action: 87 }
     let notes = panel_route(9, hit, 0)

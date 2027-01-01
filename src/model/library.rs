@@ -32,6 +32,7 @@ pub fn plan(
     rows: &[SessionRow],
 ) -> Result<(ffi::walden_LibraryPlan, String), String> {
     let mut bytes = [0; 192];
+
     // SAFETY: all facts and rows are read-only. Only the bounded message
     // buffer is writable, and no reference outlives this call.
     let reply = super::checked(unsafe {

@@ -104,6 +104,10 @@ impl Browser {
         let permissions = Permissions::new(storage.profile.permissions.clone());
         let mut shell = Shell::new(events, proxy.clone(), test.is_some())?;
         let mut ui = Interface::new(&shell.gui, storage);
+        // A opção de descarte de cookies sobrevive ao fechamento: o perfil
+        // guarda a escolha (como manual_updates) e o núcleo recebe o estado
+        // no início da sessão.
+        ui.model.session.cookie_discard = u32::from(ui.storage.profile.cookie_discard);
         if test.as_ref().is_some_and(|t| !t.install) {
             ui.updates = crate::updates::Updates::detect(false, 0);
         }
@@ -307,15 +311,16 @@ impl Browser {
         if cookies::decide(cookies::EVENT_SWITCH, from, to).allow == 0 {
             return;
         }
-        // Nada a limpar, nada a avisar: sem página navegando desde o
-        // último descarte, o aviso e o registro seriam ruído.
-        if !self.cookie_dirty {
-            return;
-        }
+        // Limpar SEMPRE: a marca só liga quando uma página termina de
+        // carregar; uma aba já aberta que faz login por script grava
+        // cookies sem ligá-la, e a pessoa confirma sem nada limpo. A marca
+        // fica para o aviso e o registro.
         if let Some(servo) = &self.servo {
             servo.site_data_manager().clear_cookies(None);
         }
-        self.cookie_dirty = false;
+        if !std::mem::take(&mut self.cookie_dirty) {
+            return;
+        }
         eprintln!("walden: evento 210 descartou os jars de cookie em memória (troca de espaço)");
         self.ui.toast("Cookies descartados na troca de espaço.");
         self.pending.redraw = true;
@@ -706,7 +711,11 @@ impl Browser {
         // A troca de espaço é o gatilho do descarte decidido pela regra
         // walden_cookies_v1 (core/cookies.blood): os jars público e privado
         // do motor são limpos em memória e nada de cookie persiste.
-        if self.ui.model.session.space != space {
+        // Descartar SÓ na troca pedida pelo painel Espaços: mover a aba
+        // ativa para outro espaço também muda o espaço atual (e a mudança
+        // por si não tem confirmação prometida), mas o painel promete
+        // confirmação antes de cada troca de espaço.
+        if matches!(action, Action(op::SPACE, _)) && self.ui.model.session.space != space {
             self.discard_cookies(space, self.ui.model.session.space);
         }
 

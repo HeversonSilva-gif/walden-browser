@@ -586,12 +586,15 @@ impl Browser {
             }
             Command::Control(op::COOKIE_DISCARD_OPT, value @ 0..=1) => {
                 // A decisão é do painel Espaços; o estado vive no núcleo
-                // (Session.cookie_discard) e nasce desligado. O host só
-                // despacha e repinta.
+                // (Session.cookie_discard) e nasce desligado. O host
+                // despacha, guarda a escolha no perfil (como manual_updates:
+                // sobrevive ao fechamento) e repinta.
                 self.ui.model.dispatch(
                     Action(op::COOKIE_DISCARD_OPT, value),
                     domain::ActionFacts::default(),
                 );
+                self.ui.storage.profile.cookie_discard = value == 1;
+                self.ui.save();
                 self.pending.redraw = true;
             }
             Command::Control(code @ 180..=182, arg) => {

@@ -747,7 +747,7 @@ mod tests {
     #[test]
     fn session_v3_layout_and_suspend_actions_match_the_dll() {
         assert_eq!(size_of::<Tab>(), 7 * size_of::<u32>());
-        assert_eq!(size_of::<Session>(), 8 * size_of::<u32>());
+        assert_eq!(size_of::<Session>(), 10 * size_of::<u32>());
         let mut model = Model::new(false);
         assert!(model.apply(Action(op::NEW, 0)));
         assert_eq!(model.tab(1).unwrap().suspendable, 1);

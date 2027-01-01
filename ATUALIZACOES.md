@@ -30,7 +30,7 @@ As quatro permissões expostas — câmera, microfone, notificações e geolocal
 
 ### Cookies descartados na troca de espaço
 
-Trocar de espaço descarta os jars de cookie do motor em memória — os jars público e privado são limpos pela API pública do motor (`Servo::site_data_manager().clear_cookies()`) e nenhum cookie persiste em disco nesta versão. A decisão é da regra Blood `walden_cookies_v1` (`core/cookies.blood`); a aplicação, do host. A limitação é declarada no [guia](docs/GUIA.md#cookies-e-a-troca-de-espacos): o descarte é por troca, não partição — até a primeira troca da sessão, os espaços compartilham os mesmos cookies. A hipótese de partição por `CookieStoreId` foi refutada nas fontes do servo 0.9.0 e a abordagem de patch do motor foi abandonada nesta frente. A decisão de revisar e mesclar continua do mantenedor.
+Com a opção de descarte ligada no painel Espaços (desligada por padrão e guardada no perfil), trocar de espaço pelo painel descarta os jars de cookie do motor em memória — os jars público e privado são limpos pela API pública do motor (`Servo::site_data_manager().clear_cookies()`) e nenhum cookie persiste em disco nesta versão. A decisão é da regra Blood `walden_cookies_v1` (`core/cookies.blood`); a aplicação, do host. A limitação é declarada no [guia](docs/GUIA.md#cookies-e-a-troca-de-espacos): o descarte é por troca, não partição — até a primeira troca da sessão, os espaços compartilham os mesmos cookies. A hipótese de partição por `CookieStoreId` foi refutada nas fontes do servo 0.9.0 e a abordagem de patch do motor foi abandonada nesta frente. A decisão de revisar e mesclar continua do mantenedor.
 
 ### De onde vêm os pacotes
 

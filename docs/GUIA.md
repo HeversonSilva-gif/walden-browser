@@ -119,7 +119,7 @@ Para entender o peso dos outros navegadores abertos, use o [diagnóstico local d
 
 O agente é opcional. Com o [Ollama](https://ollama.com/) em execução, informe o nome de um modelo local já instalado, conforme `ollama list`. Se quiser incluir um trecho da página, selecione o texto, autorize uma leitura e confira a prévia antes de enviar. O agente não tem controle sobre o navegador.
 
-- **Dados locais.** O Windows protege o perfil com DPAPI no contexto da sua conta. Rascunhos não salvos ficam na memória. Os espaços separam a organização das abas; os cookies em memória são descartados a cada troca de espaço e nada deles vai a disco.
+- **Dados locais.** O Windows protege o perfil com DPAPI no contexto da sua conta. Rascunhos não salvos ficam na memória. Os espaços separam a organização das abas; com a opção de descarte ligada no painel Espaços (desligada por padrão e guardada no perfil), os cookies em memória são descartados a cada troca de espaço feita pelo painel, e nada deles vai a disco.
 - **Conexões.** As buscas confirmadas na barra de endereços usam o DuckDuckGo. O agente consulta o Ollama local quando você envia uma pergunta. A busca interna do espaço usa os dados locais.
 - **Proteção de rede.** O escudo usa [adblock-rust](https://github.com/brave/adblock-rust) e uma [lista reduzida de regras](../assets/filtros.txt). A cobertura é parcial. Não há filtros cosméticos nem atualização automática dessas listas.
 

@@ -158,7 +158,7 @@ Até essa execução, o resultado do modo privado segue **não confirmado**. O j
 
 ## Cookies descartados na troca de espaço (em validação)
 
-Trocar de espaço descarta os jars de cookie do motor em memória. A decisão é da regra Blood `walden_cookies_v1` (`core/cookies.blood`): uma troca real de espaço (1→2, 1→3 e voltas) autoriza o descarte dos dois jars — público e privado; evento desconhecido, espaço fora do contrato e troca para o mesmo espaço não descartam nada (falha fechada). O host aplica com a API pública do motor (`Servo::site_data_manager().clear_cookies()`, que limpa os dois jars) e avisa na barra: "Cookies descartados na troca de espaço". Nenhum cookie persiste em disco nesta versão (`temporary_storage`); a limitação declarada é que o descarte é **por troca**, não partição — até a primeira troca da sessão, os espaços compartilham os mesmos cookies. O motor não expõe contagens do jar, então o registro auditável é o evento (linha `evento 210` no log do host), não um total de cookies ou bytes.
+Com a opção de descarte ligada no painel Espaços (desligada por padrão e guardada no perfil), trocar de espaço pelo painel descarta os jars de cookie do motor em memória. A decisão é da regra Blood `walden_cookies_v1` (`core/cookies.blood`): uma troca real de espaço (1→2, 1→3 e voltas) pedida pelo painel autoriza o descarte dos dois jars — público e privado; evento desconhecido, espaço fora do contrato, troca para o mesmo espaço e movimento de aba entre espaços sem troca pelo painel não descartam nada (falha fechada). O host aplica com a API pública do motor (`Servo::site_data_manager().clear_cookies()`, que limpa os dois jars) e avisa na barra: "Cookies descartados na troca de espaço". Nenhum cookie persiste em disco nesta versão (`temporary_storage`); a limitação declarada é que o descarte é **por troca**, não partição — até a primeira troca da sessão, os espaços compartilham os mesmos cookies. O motor não expõe contagens do jar, então o registro auditável é o evento (linha `evento 210` no log do host), não um total de cookies ou bytes.
 
 **O que foi verificado no sandbox (Linux):** 72 testes Python dos scripts, `python -B scripts/revisar.py --indice` sem alertas, `git diff --cached --check`. `blood check`/`blood test`, `cargo test` e `cargo fmt --check` não rodam neste sandbox (sem toolchain Windows; `.obvious/obvious.md`).
 
@@ -166,7 +166,7 @@ Trocar de espaço descarta os jars de cookie do motor em memória. A decisão é
 
 **Verificação do descarte (procedimento, não simulável no sandbox):**
 
-1. Compile e abra o navegador com um perfil descritível e um site de teste que fixe um cookie de sessão visível (por exemplo, um endereço local que registre o valor recebido).
+1. Compile e abra o navegador com um perfil descritível e um site de teste que fixe um cookie de sessão visível (por exemplo, um endereço local que registre o valor recebido). Antes da primeira troca, ligue a opção de descarte no painel Espaços — sem ela a troca não descarta nada.
 2. Visite o site no espaço Pessoal e anote o estado de sessão do site.
 3. Troque para Trabalho e confirme o aviso "Cookies descartados na troca de espaço" e a linha `evento 210` no log. Visite o mesmo site: o estado de sessão deve vir zerado.
 4. Torne a fixar o cookie em Trabalho e volte a Pessoal: o estado deve vir zerado de novo — o descarte vale nos dois sentidos.

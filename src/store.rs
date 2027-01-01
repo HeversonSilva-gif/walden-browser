@@ -75,6 +75,10 @@ pub struct Profile {
     pub permissions: Vec<PermissionRule>,
     pub agent_model: String,
     pub manual_updates: bool,
+    // Opção de descarte de cookies na troca de espaço: guardada no perfil
+    // (como manual_updates) para sobreviver ao fechamento; campo aditivo —
+    // o contêiner tem serde(default) e perfis antigos continuam legíveis.
+    pub cookie_discard: bool,
     pub last_update_check: u64,
 }
 

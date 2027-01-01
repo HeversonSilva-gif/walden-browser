@@ -141,7 +141,7 @@ priv fn panel_control(panel: u32, row: BoardRow) -> VisualRoute {
                 arg == 0 && (code == 42 || code == 84 || (code >= ENABLE_RECOVERY && code <= RETRY_RECOVERY))
             }
         },
-        6 => code == 4 && library_space(arg),
+        6 => (code == 4 && library_space(arg)) || (code == COOKIE_DISCARD_OPT && arg <= 1),
         7 => match code {
             7 => arg == 6 || arg == 8 || arg == 9 || arg == 10 || arg == 11 || arg == 14 || arg == LOCATE_PANEL,
             8 | 9 => arg == 0,
@@ -211,6 +211,7 @@ priv fn panel_route(panel: u32, row: BoardRow, slot: u32) -> VisualRoute {
         3 | 4 | 10 => panel_control(panel, row),
         11 if panel == 10 => VisualRoute { code: AUTO_UPDATES, arg: visual_flag(row.style == 0) },
         11 if panel == 11 => VisualRoute { code: HIST_TOGGLE, arg: visual_flag(row.style == 0) },
+        11 if panel == 6 => VisualRoute { code: COOKIE_DISCARD_OPT, arg: visual_flag(row.style == 0) },
         15 if panel == RESOURCES && row.style == SCAN_TOGGLE => VisualRoute { code: SCAN_TOGGLE, arg },
         15 if panel == RESOURCES && row.style == 1 => VisualRoute { code: 12, arg },
         17 if panel == 5 => VisualRoute { code: OPEN_SESSION, arg },

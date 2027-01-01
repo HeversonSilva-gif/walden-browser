@@ -57,6 +57,10 @@ pub struct BoardState {
     remote: u32 = 0
     has_channel: u32 = 0
     has_report: u32 = 0
+    // Estado da opção de descarte de cookies (core/session.blood) e do
+    // destino armado esperando confirmação; 0 = desligada/nada.
+    cookie_discard: u32 = 0
+    cookie_arm: u32 = 0
     usage: Usage = Usage {}
     pending: Leave = Leave {}
     find: Locate = Locate {}
@@ -239,13 +243,27 @@ priv fn updates_board(mut doc: Document, state: BoardState, version: str, report
     }
 }
 
-priv fn spaces_board(mut doc: Document, space: u32) {
+priv fn spaces_board(mut doc: Document, state: BoardState) {
+    let space = state.space
     heading(mut doc, "Espaços", "profile")
-    paragraph(mut doc, "Cada espaço separa abas, notas, sessões e favoritos. Ao trocar de espaço, os cookies em memória são descartados; até a primeira troca da sessão, os sites compartilham a mesma navegação.")
+    paragraph(mut doc, "Cada espaço separa abas, notas, sessões e favoritos. Os cookies do motor são um conjunto só: os três espaços compartilham os mesmos cookies — antes e depois de qualquer troca — e as abas dos outros espaços seguem vivas em segundo plano.")
+    if state.cookie_arm != 0 {
+        gap(mut doc, 6.0)
+        paragraph(mut doc, "Você vai sair das contas abertas em todos os espaços. Escolha o mesmo destino de novo para confirmar a troca.")
+    }
     gap(mut doc, 6.0)
     choice(mut doc, VisualRoute { code: 4, arg: 1 }, "profile", "Pessoal", 41.0, space == 1)
     choice(mut doc, VisualRoute { code: 4, arg: 2 }, "bag", "Trabalho", 41.0, space == 2)
     choice(mut doc, VisualRoute { code: 4, arg: 3 }, "book", "Estudos", 41.0, space == 3)
+    rule(mut doc)
+    caption(mut doc, "Cookies ao trocar de espaço")
+    let label = store_label(mut doc, "Descartar cookies em memória ao trocar de espaço")
+    doc.rows.push(BoardRow { widget: 11, label, style: state.cookie_discard })
+    if state.cookie_discard != 0 {
+        paragraph(mut doc, "Cada troca de espaço limpa os jars de cookie do motor: você vai sair das contas abertas em todos os espaços. O Walden pede confirmação antes de cada troca.")
+    } else {
+        paragraph(mut doc, "Desligado por padrão: trocar de espaço preserva as contas abertas. Ao ligar, cada troca limpa os cookies em memória, com confirmação.")
+    }
 }
 
 priv fn notes_board(mut doc: Document, state: BoardState) {
@@ -430,7 +448,7 @@ priv fn build_board(state: BoardState, version: [u8], report: [u8], next: [u8], 
         2 => assistant_board(mut doc, state),
         3 => shield_board(mut doc, state),
         4 | 5 | 9 => library_board(mut doc, state),
-        6 => spaces_board(mut doc, state.space),
+        6 => spaces_board(mut doc, state),
         7 => options_board(mut doc, state, std.bytes.to_str(version) ?? ""),
         LEAVE_PANEL => leave_board(mut doc, state.pending),
         LOCATE_PANEL => locate_board(mut doc, state),

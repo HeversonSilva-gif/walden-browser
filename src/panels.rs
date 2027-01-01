@@ -204,6 +204,8 @@ impl Interface {
             journal: self.model.journal,
             find: self.model.find.state,
             history_days: self.historico.days,
+            cookie_discard: self.model.session.cookie_discard,
+            cookie_arm: self.model.session.cookie_arm,
             ..Default::default()
         };
         if self.model.show(Panel::Notes) {
@@ -912,6 +914,7 @@ impl Interface {
             op::RECOVER | op::FORGET => Some(Command::Act(Action(route.code, id))),
             106 | 107 if slot == 2 => Some(Command::Control(route.code, id)),
             108 | 130..=132 | 140..=143 | 160..=166 => Some(Command::Control(route.code, id)),
+            211 => Some(Command::Control(route.code, id)),
             180..=182 => Some(Command::Control(route.code, id)),
             190..=191 => Some(Command::Control(route.code, id)),
             109 | 110 => self

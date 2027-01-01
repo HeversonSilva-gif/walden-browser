@@ -542,3 +542,29 @@ test "dismissing a catalogue also drops its cached fields, resizing and rejected
     let masked = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 9 })
     assert masked.clear_catalog == 1 && masked.clear_home == 1
 }
+
+test "the cookie discard option is born off and an armed switch needs confirmation" {
+    let state = Session { space: 1, active: 1, last_id: 1 }
+    let tabs = [Tab { id: 1, space: 1, selected: 1 }]
+    let recent = Vec.filled<ClosedTab>(24, ClosedTab {})
+    // Nasce desligada: a troca vai direto, sem armação nem descarte.
+    assert state.cookie_discard == 0
+    let direct = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 4, arg: 2 })
+    assert direct.accepted == 1 && state.space == 2 && state.cookie_arm == 0
+    // Ligada: a primeira escolha arma a confirmação e não troca; repetir
+    // o mesmo destino confirma e troca.
+    let on = dispatch(mut state, mut tabs, mut recent, DomainAction { command: COOKIE_DISCARD_OPT, arg: 1 })
+    assert on.accepted == 1 && state.cookie_discard == 1
+    let armed = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 4, arg: 1 })
+    assert armed.accepted == 0 && state.cookie_arm == 1 && state.space == 2
+    let confirmed = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 4, arg: 1 })
+    assert confirmed.accepted == 1 && state.space == 1 && state.cookie_arm == 0
+    // Escolher outro destino rearma — o aviso segue a última escolha.
+    let rearmed = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 4, arg: 3 })
+    assert rearmed.accepted == 0 && state.cookie_arm == 3 && state.space == 1
+    // Desligar zera a opção, desarma e a troca volta a ir direto.
+    let off = dispatch(mut state, mut tabs, mut recent, DomainAction { command: COOKIE_DISCARD_OPT, arg: 0 })
+    assert off.accepted == 1 && state.cookie_discard == 0 && state.cookie_arm == 0
+    let easy = dispatch(mut state, mut tabs, mut recent, DomainAction { command: 4, arg: 2 })
+    assert easy.accepted == 1 && state.space == 2
+}

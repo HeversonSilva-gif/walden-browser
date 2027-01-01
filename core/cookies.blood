@@ -10,9 +10,12 @@ namespace walden
 // como contá-los e o descarte é todo ou nada.
 //
 // Opcodes 210..219 belong to the cookies. 210 is the host-side audit event
-// the interface logs when the discard fires; 211..219 stay reserved. Reasons
+// the interface logs when the discard fires; 211 is the panel toggle that
+// arms the option (the state lives in Session.cookie_discard, born off);
+// 212..219 stay reserved. Reasons
 // are part of the host log contract and are named in the test file header.
 priv const COOKIE_DISCARD: u32 = 210
+priv const COOKIE_DISCARD_OPT: u32 = 211
 
 priv const EVENT_SWITCH: u32 = 1
 

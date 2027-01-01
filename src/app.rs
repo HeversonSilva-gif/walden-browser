@@ -79,6 +79,10 @@ pub struct Browser {
     tile_history: [Option<tiles::Last>; 3],
     surfaces: Vec<model::Surface>,
     pending_frames: Vec<model::PendingFrame>,
+    // Melhor esforço auditável para "havia algo a limpar": fica verdadeira
+    // quando uma página da sessão navega por um endereço web desde o
+    // último descarte. O host não consegue contar cookies do motor.
+    cookie_dirty: bool,
 }
 
 impl Browser {
@@ -137,6 +141,7 @@ impl Browser {
             tile_history: Default::default(),
             surfaces: Vec::new(),
             pending_frames: Vec::new(),
+            cookie_dirty: false,
         };
         if app.test.is_none() {
             app.shell.window.set_visible(true);
@@ -288,16 +293,29 @@ impl Browser {
         );
     }
 
-    // O descarte é por troca, não partição: até a primeira troca, os
-    // espaços compartilham os cookies da sessão. O motor não expõe
-    // contagens — o registro auditável é o evento 210, não um total.
+    // Os cookies do motor são um conjunto só — a troca não separa nada;
+    // o descarte opcional (opção no núcleo, desligada por padrão) é o
+    // gatilho decidido pela regra walden_cookies_v1 (core/cookies.blood):
+    // os jars público e privado do motor são limpos em memória e nada de
+    // cookie persiste.
     fn discard_cookies(&mut self, from: u32, to: u32) {
+        // A opção vive no núcleo e nasce desligada: sem ela, a troca não
+        // descarta nada — as contas abertas nos três espaços permanecem.
+        if self.ui.model.session.cookie_discard == 0 {
+            return;
+        }
         if cookies::decide(cookies::EVENT_SWITCH, from, to).allow == 0 {
+            return;
+        }
+        // Nada a limpar, nada a avisar: sem página navegando desde o
+        // último descarte, o aviso e o registro seriam ruído.
+        if !self.cookie_dirty {
             return;
         }
         if let Some(servo) = &self.servo {
             servo.site_data_manager().clear_cookies(None);
         }
+        self.cookie_dirty = false;
         eprintln!("walden: evento 210 descartou os jars de cookie em memória (troca de espaço)");
         self.ui.toast("Cookies descartados na troca de espaço.");
         self.pending.redraw = true;
@@ -584,6 +602,7 @@ impl Browser {
         if let Some((visit_id, url, title)) = visit.as_ref() {
             let space = self.ui.model.tab(*visit_id).map_or(0, |tab| tab.space);
             self.ui.record_visit(*visit_id, space, title, url);
+            self.cookie_dirty = true;
         }
         self.pending.redraw = true;
     }
@@ -677,8 +696,11 @@ impl Browser {
             if effects.warn_panel != 0 {
                 self.ui
                     .toast("Pressione Esc para sair da apresentação e usar este painel.");
-                self.pending.redraw = true;
             }
+            // Uma ação recusada pode ter armado estado visível (a
+            // confirmação da troca de espaço com descarte de cookies):
+            // repinta para o painel mostrar o aviso.
+            self.pending.redraw = true;
             return;
         }
         // A troca de espaço é o gatilho do descarte decidido pela regra

@@ -8,7 +8,7 @@ namespace walden
 
 test "a private tab persists nothing" {
     for kind in 1..7 {
-        let decision = privado_decide(kind, 1)
+        let decision = privado_decide(kind.to_u32(), 1)
         assert decision.allow == 0 && decision.reason == REASON_REFUSED
     }
 }
@@ -27,7 +27,7 @@ test "checkpoint and recovery attempts of a private tab are refused" {
 
 test "a public tab keeps every existing behavior" {
     for kind in 1..9 {
-        let decision = privado_decide(kind, 0)
+        let decision = privado_decide(kind.to_u32(), 0)
         assert decision.allow == 1 && decision.reason == 0
     }
 }

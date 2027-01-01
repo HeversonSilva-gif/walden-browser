@@ -38,7 +38,6 @@ pub fn usage(
     partial: bool,
     history: &mut [Point],
 ) -> (ffi::walden_Usage, Trend) {
-
     let mut trend = Trend::default();
     // SAFETY: read-only samples, separate writable history and trend.
     // Counts are in elements. No reference is retained by Blood.
@@ -67,7 +66,6 @@ pub use ffi::{
 };
 
 pub fn pip_position(work: Bounds, size: (u32, u32), index: u32, peers: &[Bounds]) -> (i32, i32) {
-
     // SAFETY: the native windows are represented only by their physical bounds.
     let point = checked(unsafe {
         ffi::walden_pip_origin_v1(&work, size.0, size.1, index, peers.as_ptr(), peers.len())
@@ -277,7 +275,6 @@ fn log_rejection(kind: &'static str, origin: u32, reason: u32) {
 
 impl Model {
     pub fn place(&self, main_hidden: bool, content: Bounds, surfaces: &mut [Surface]) -> u32 {
-
         // SAFETY: the host owns every row in this non-aliasing batch.
         checked(unsafe {
             ffi::walden_place_surfaces_v2(
@@ -296,21 +293,16 @@ impl Model {
 
     pub(crate) fn assist(&mut self, mut event: LocalEvent) -> ffi::walden_LocalEffects {
         // The page context that emitted the event must be a live tab. The
-        // event carries the clock of its origin, and the gate measures that
-        // stamp against the delivery clock; the delivery stamp reaches the
-        // core, re-applied after validation.
+        // window here is zero on purpose: the local model can take longer
+        // than MESSAGE_WINDOW_NS (src/agent.rs) while the core waits up to
+        // 225 s (core/assistant_session.blood), so a 60 s gate here would
+        // discard slow, legitimate answers. local_delivery (core/
+        // assistant_session.blood) already checks the request number and the
+        // deadline, so staleness stays enforced in the core. The delivery
+        // stamp reaches the core, re-applied after validation.
         let now_ns = self.clock();
         let known = self.tab(event.id).is_some();
-        if !gate(
-            "assist",
-            event.id,
-            known,
-            0,
-            0,
-            event.now_ns,
-            now_ns,
-            MESSAGE_WINDOW_NS,
-        ) {
+        if !gate("assist", event.id, known, 0, 0, event.now_ns, now_ns, 0) {
             return ffi::walden_LocalEffects::default();
         }
         event.now_ns = now_ns;
@@ -426,7 +418,6 @@ impl Model {
         batch: RestoreSet,
         owners: impl ExactSizeIterator<Item = u32>,
     ) -> Option<std::ops::RangeInclusive<Id>> {
-
         let start = self.tabs.len();
         let previous = self.session.last_id;
         self.tabs.try_reserve(owners.len()).ok()?;
@@ -549,7 +540,7 @@ pub fn destination(input: &str) -> Result<Url, String> {
         0,
         0,
     ) {
-        return Err("O endereço passa do limite de 8192 bytes.");
+        return Err("O endereço passa do limite de 8192 bytes.".into());
     }
     // Up to 8192 input bytes plus the scheme, IPv6 brackets and diagnostic.
     let mut out = [0u8; 8192 + 128];

@@ -45,7 +45,7 @@ enum Wake {
     Repaint(Instant),
     Document(Id, u64),
     Context(Id, u64, u64, PhysicalPosition<f64>, Option<u32>),
-    Float(Id, u64, u64, bool),
+    Float(Id, u64, u64, u64, bool),
     Selection(Id, u64, u64, u64, String),
     Answer(Id, u64, u64, String),
     Captured(Id, u64, Capture, store::Link),

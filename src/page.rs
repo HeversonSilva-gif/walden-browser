@@ -24,7 +24,7 @@ pub enum Capture {
     Note(std::time::Instant, Option<u64>),
     Favorite(u64),
     Session(u64, usize),
-    Inspect(u64, u32),
+    Inspect(u64, u32, u64),
     Sample(Option<u64>),
 }
 
@@ -468,7 +468,7 @@ impl Page {
                 link.video =
                     (*t >= 0. && (0.0..=u32::MAX as f64).contains(index) && index.fract() == 0.)
                         .then_some(*index as u32);
-                if let (Capture::Inspect(_, risk), [JSValue::Number(flags)]) = (&mut kind, extra)
+                if let (Capture::Inspect(_, risk, _), [JSValue::Number(flags)]) = (&mut kind, extra)
                     && (0.0..=7.0).contains(flags)
                     && flags.fract() == 0.0
                 {
@@ -496,9 +496,18 @@ impl Page {
             },
         )
     }
-    pub fn begin_pip(&self, hit: u64, ticket: u64) {
+    pub fn begin_pip(&self, hit: u64, ticket: u64, pedido_ns: u64) {
+        // A hora é a do pedido (a escolha do menu), não da resposta: o
+        // carimbo viaja junto do ticket e a janela de validação mede a
+        // demora real no gate.
         self.query(media::float(hit, ticket), move |id, generation, v| {
-            Wake::Float(id, generation, ticket, matches!(v, JSValue::Boolean(true)))
+            Wake::Float(
+                id,
+                generation,
+                ticket,
+                pedido_ns,
+                matches!(v, JSValue::Boolean(true)),
+            )
         });
     }
 

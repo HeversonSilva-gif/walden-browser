@@ -22,7 +22,6 @@ pub struct Theme {
 pub fn theme() -> &'static Theme {
     static THEME: OnceLock<Theme> = OnceLock::new();
     THEME.get_or_init(|| {
-
         let mut t = Theme::default();
         let mut text = [0; 96];
         // SAFETY: the initialized destinations are disjoint and borrowed only here.

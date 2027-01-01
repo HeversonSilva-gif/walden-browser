@@ -9,7 +9,6 @@ impl super::Model {
         self.sheets[(self.session.space - 1) as usize]
     }
     pub fn edit_note(&mut self, event: NoteEvent) -> ffi::walden_NoteEffect {
-
         // SAFETY: three fixed editor slots. No native strings or references
         // are borrowed after the synchronous call.
         super::checked(unsafe {

@@ -59,7 +59,7 @@ impl Browser {
             ..Default::default()
         };
         match kind {
-            Capture::Inspect(ticket, risk) => {
+            Capture::Inspect(ticket, risk, pedido_ns) => {
                 self.inspect(
                     events,
                     model::leaving::Event {
@@ -68,7 +68,9 @@ impl Browser {
                         generation,
                         ticket,
                         risk: if stable { risk } else { 8 },
-                        now_ns: self.ui.model.clock(),
+                        // A hora veio do pedido (a chamada do probe), não da
+                        // chegada: a janela do gate mede a demora real.
+                        now_ns: pedido_ns,
                         ..Default::default()
                     },
                     Some(link),
@@ -600,6 +602,7 @@ impl Browser {
         id: Id,
         generation: u64,
         ticket: u64,
+        pedido_ns: u64,
         ok: bool,
     ) {
         let plan = self
@@ -610,7 +613,9 @@ impl Browser {
                 reply: self.reply(id, generation),
                 ticket,
                 compatible: ok.into(),
-                now_ns: self.ui.model.clock(),
+                // A hora veio do pedido (a escolha do menu), não da chegada:
+                // a janela do gate mede a demora real.
+                now_ns: pedido_ns,
                 ..Default::default()
             })
             .player;
@@ -675,10 +680,11 @@ impl Browser {
         let Some(chosen) = chosen else { return };
         let hit = index.map(|_| hit);
         let ticket = model::document::token();
+        let pedido_ns = self.ui.model.clock();
         let decision = self.ui.model.player_event(domain::PlayerEvent {
             kind: 2,
             ticket,
-            now_ns: self.ui.model.clock(),
+            now_ns: pedido_ns,
             reply: self.reply(id, page.generation()),
             menu: domain::Context {
                 chosen,
@@ -700,7 +706,7 @@ impl Browser {
         if plan.begin_pip != 0
             && let Some(hit) = hit
         {
-            page.begin_pip(hit, ticket);
+            page.begin_pip(hit, ticket, pedido_ns);
         }
         if (plan.play != 0 || plan.mute != 0) && hit.is_some() {
             page.script(media::control(hit, plan.mute != 0));

@@ -743,6 +743,7 @@ fn panel_bookmark_removal_removes_only_the_active_space_and_preserves_the_others
     // A troca de espaço desarma: nenhuma confirmação atravessa espaços e
     // os favoritos dos demais espaços permanecem intactos no perfil.
     h.ui.model.apply(Action(op::SPACE, 2));
+    h.ui.pages.insert(h.ui.model.active(), Default::default());
     h.pass(vec![]);
     assert_eq!(h.ui.armed_index(), None);
     assert_eq!(h.ui.storage.profile.favorites.len(), 2);

@@ -1,0 +1,307 @@
+namespace walden
+
+// Permission and TLS decisions stay in Blood. The host parses the URL,
+// stores grants and applies allow, deny or interrupt. Origin bytes are
+// the ASCII serialization of scheme, host and port, never a path.
+priv const PERM_DENY: u32 = 0
+priv const PERM_ALLOW: u32 = 1
+priv const PERM_ASK: u32 = 2
+priv const PERM_NONE: u32 = 3
+
+priv const FEAT_GEO: u32 = 1
+priv const FEAT_NOTIFY: u32 = 2
+priv const FEAT_PUSH: u32 = 3
+priv const FEAT_MIDI: u32 = 4
+priv const FEAT_CAMERA: u32 = 5
+priv const FEAT_MIC: u32 = 6
+priv const FEAT_SPEAKER: u32 = 7
+priv const FEAT_DEVICE: u32 = 8
+priv const FEAT_SYNC: u32 = 9
+priv const FEAT_BT: u32 = 10
+priv const FEAT_STORAGE: u32 = 11
+priv const FEAT_WAKE: u32 = 12
+priv const FEAT_PAD: u32 = 13
+
+@repr(C) @derive(Copy)
+pub struct PageGrant {
+    feature: u32 = 0
+    allowed: u32 = 0
+    start: u32 = 0
+    len: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct PageDecision {
+    action: u32 = 0
+    keep_origin: u32 = 0
+    hide_page: u32 = 0
+    bypass: u32 = 0
+}
+
+priv fn page_flag(value: bool) -> u32 {
+    if value { 1 } else { 0 }
+}
+
+priv fn origin_prefix(origin: [u8], prefix: str) -> bool {
+    if origin.len() < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if origin[i] != prefix.byte(i) { return false }
+    }
+    true
+}
+
+priv fn origin_https(origin: [u8]) -> bool {
+    origin_prefix(origin, "https://")
+}
+
+priv fn origin_http(origin: [u8]) -> bool {
+    origin_prefix(origin, "http://")
+}
+
+priv fn origin_host(origin: [u8]) -> [u8] {
+    let start: u64 = if origin_https(origin) { 8 } else if origin_http(origin) { 7 } else { 0 }
+    if start == 0 || start >= origin.len() { return origin[0..0] }
+    origin[start..origin.len()]
+}
+
+priv fn origin_local(origin: [u8]) -> bool {
+    let host = origin_host(origin)
+    if host.len() == 0 { return false }
+    let name_end = host.len()
+    if host[0] == 91 {
+        for i in 1..host.len() {
+            if host[i] == 93 { name_end = i + 1 }
+        }
+        let literal = std.bytes.to_str(host[1..if name_end > 1 { name_end - 1 } else { 0 }]) ?? ""
+        return literal == "::1"
+    }
+    for i in 0..host.len() {
+        if host[i] == 58 { name_end = i }
+    }
+    let name = std.bytes.to_str(host[0..name_end]) ?? ""
+    name == "localhost" || name == "127.0.0.1"
+}
+
+priv fn origin_ok(origin: [u8]) -> bool {
+    if origin.len() < 8 || origin.len() > 512 { return false }
+    if (std.bytes.to_str(origin) ?? "").len() != origin.len() { return false }
+    if !origin_http(origin) && !origin_https(origin) { return false }
+    let host = origin_host(origin)
+    if host.len() == 0 { return false }
+    for c in origin {
+        if c < 33 || c == 64 || c == 32 || c == 35 || c == 63 { return false }
+    }
+    let start: u64 = if origin_https(origin) { 8 } else { 7 }
+    for i in start..origin.len() {
+        if origin[i] == 47 { return false }
+    }
+    true
+}
+
+priv fn feature_known(feature: u32) -> bool {
+    feature >= FEAT_GEO && feature <= FEAT_PAD
+}
+
+priv fn feature_needs_secure(feature: u32) -> bool {
+    feature == FEAT_GEO || feature == FEAT_MIDI || feature == FEAT_CAMERA ||
+        feature == FEAT_MIC || feature == FEAT_SPEAKER || feature == FEAT_BT ||
+        feature == FEAT_WAKE
+}
+
+priv fn grant_match(origin: [u8], grant: PageGrant, blob: [u8]) -> bool {
+    let start = grant.start.to_u64()
+    let len = grant.len.to_u64()
+    if grant.feature == 0 || len == 0 || start > blob.len() || len > blob.len() - start {
+        return false
+    }
+    if len != origin.len() { return false }
+    for i in 0..len {
+        if blob[start + i] != origin[i] { return false }
+    }
+    true
+}
+
+priv fn stored_grant(origin: [u8], feature: u32, grants: [PageGrant], blob: [u8]) -> u32 {
+    for grant in grants {
+        if grant.feature == feature && grant_match(origin, grant, blob) {
+            return if grant.allowed != 0 { PERM_ALLOW } else { PERM_DENY }
+        }
+    }
+    PERM_NONE
+}
+
+priv fn permission_plan(origin: [u8], feature: u32, grants: [PageGrant], blob: [u8]) -> PageDecision {
+    if !origin_ok(origin) || !feature_known(feature) {
+        return PageDecision { action: PERM_DENY, keep_origin: 1, hide_page: 0 }
+    }
+    if feature_needs_secure(feature) && !origin_https(origin) && !origin_local(origin) {
+        return PageDecision { action: PERM_DENY, keep_origin: 1 }
+    }
+    let stored = stored_grant(origin, feature, grants, blob)
+    if stored == PERM_ALLOW || stored == PERM_DENY {
+        return PageDecision { action: stored, keep_origin: 1 }
+    }
+    PageDecision { action: PERM_ASK, keep_origin: 1, hide_page: 1 }
+}
+
+@export("walden_permission_v1")
+pub fn permission_decide(origin: [u8], feature: u32, grants: [PageGrant], blob: [u8]) -> PageDecision {
+    permission_plan(origin, feature, grants, blob)
+}
+
+@export("walden_permission_answer_v1")
+pub fn permission_answer(origin: [u8], feature: u32, allow: u32) -> PageDecision {
+    if !origin_ok(origin) || !feature_known(feature) {
+        return PageDecision { action: PERM_DENY, keep_origin: 1 }
+    }
+    if allow != 0 && feature_needs_secure(feature) && !origin_https(origin) && !origin_local(origin) {
+        return PageDecision { action: PERM_DENY, keep_origin: 1 }
+    }
+    PageDecision { action: if allow != 0 { PERM_ALLOW } else { PERM_DENY }, keep_origin: 1 }
+}
+
+priv fn tls_https_failed(https: u32, cert_ok: u32) -> bool {
+    https != 0 && cert_ok == 0
+}
+
+priv fn tls_must_interrupt(https: u32, cert_ok: u32, ignore_errors: u32) -> bool {
+    ignore_errors != 0 || tls_https_failed(https, cert_ok)
+}
+
+// Invalid or failed certificates interrupt. The origin stays visible.
+// There is no continue or temporary override.
+@export("walden_tls_v1")
+pub fn tls_decide(https: u32, cert_ok: u32, ignore_errors: u32) -> PageDecision {
+    if tls_must_interrupt(https, cert_ok, ignore_errors) {
+        return PageDecision { action: 1, keep_origin: 1, hide_page: 1, bypass: 0 }
+    }
+    PageDecision { action: 0, keep_origin: 1, hide_page: 0, bypass: 0 }
+}
+
+// The internal allowcert request is the whole URL, not a query value.
+// chrome:allowcert and chrome://allowcert match, including a later ? # or /.
+priv fn cert_target(url: [u8], form: str) -> bool {
+    if url.len() < form.len() { return false }
+    for i in 0..form.len() {
+        if url[i] != form.byte(i) { return false }
+    }
+    if url.len() == form.len() { return true }
+    let next = url[form.len()]
+    next == 63 || next == 35 || next == 47
+}
+
+@export("walden_cert_block_v1")
+pub fn cert_block(url: [u8]) -> u32 {
+    page_flag(cert_target(url, "chrome:allowcert") || cert_target(url, "chrome://allowcert"))
+}
+
+// A covered page cannot be clicked through. Failed, asking and certificate
+// interrupts all hide the native surface until the user acts.
+@export("walden_page_cover_v1")
+pub fn page_cover(failed: u32, asking: u32) -> u32 {
+    page_flag(failed != 0 || asking != 0)
+}
+
+// Deny immediately when the view is stale, the tab is in the background, or
+// the page is already interrupted. Consent is only for the visible origin.
+@export("walden_permission_gate_v1")
+pub fn permission_gate(same_view: u32, active_tab: u32, blocked: u32) -> u32 {
+    page_flag(same_view == 0 || active_tab == 0 || blocked != 0)
+}
+
+// A page can set its title. The TLS flag comes from the engine patch.
+@export("walden_cert_seen_v1")
+pub fn cert_seen(tls: u32, url: [u8], latched: u32) -> u32 {
+    page_flag(latched != 0 || tls != 0 || cert_block(url) != 0)
+}
+
+// Keep a certificate interrupt until the destination load has finished.
+// After that, every later notice judges the TLS flag, not the page title.
+@export("walden_cert_latch_v1")
+pub fn cert_latch(latched: u32, finished: u32) -> u32 {
+    page_flag(latched != 0 && finished == 0)
+}
+
+// Leaving the interrupted page starts the wait. It ends only when that same
+// navigation generation has finished. The previous document can still be Complete.
+@export("walden_cert_wait_v1")
+pub fn cert_wait(waiting: u32, cert: u32, left: u32, finished: u32) -> u32 {
+    let started = cert != 0 && left != 0
+    let held = waiting != 0 || started
+    page_flag(held && finished == 0)
+}
+
+// The interrupted generation is the one recorded when the warning appeared.
+// A later token is the navigation that left that page.
+priv fn cert_left_page(current: u64, left: u64) -> bool {
+    current != 0 && left != 0 && current != left
+}
+
+// This wait's load counts only after the page left the interrupted generation.
+// An earlier load on that same generation is stale, even if the view is Complete.
+@export("walden_cert_loaded_v1")
+pub fn cert_loaded(complete: u32, load_gen: u64, current: u64, left: u64) -> u32 {
+    if !cert_left_page(current, left) { return 0 }
+    if complete == 0 { return 1 }
+    if load_gen == 0 || load_gen != current { return 0 }
+    1
+}
+
+// A restore can stay Complete and keep the same URL. It belongs to this wait
+// only when its traversal finished and no load of a later generation began.
+@export("walden_cert_restored_v1")
+pub fn cert_restored(loaded: u32, trip: u32, current: u64, left: u64) -> u32 {
+    if loaded != 0 || trip == 0 { return 0 }
+    if !cert_left_page(current, left) { return 0 }
+    1
+}
+
+// Once this wait has a load or a restore, that current token is the generation
+// that must finish. An earlier token stays until then.
+@export("walden_cert_adopt_v1")
+pub fn cert_adopt(nav: u64, current: u64, take: u32) -> u64 {
+    if take != 0 && current != 0 { return current }
+    nav
+}
+
+// The generation finishes when it is the current one and Complete, and either
+// this wait saw that load leave Complete or the restore of that generation ended.
+// Another generation, a load still open, or Complete alone does not finish it.
+@export("walden_cert_finished_v1")
+pub fn cert_finished(nav: u64, current: u64, complete: u32, loaded: u32, restored: u32) -> u32 {
+    let same = nav != 0 && nav == current
+    let done = loaded != 0 || restored != 0
+    page_flag(same && complete != 0 && done)
+}
+
+// Servo 0.9.0 names only the feature. Without the requesting origin, deny.
+// The top-level URL is not the document that asked.
+@export("walden_permission_requester_v1")
+pub fn permission_requester(known: u32) -> PageDecision {
+    if known == 0 {
+        return PageDecision { action: PERM_DENY, keep_origin: 0 }
+    }
+    PageDecision { action: PERM_ASK, keep_origin: 1, hide_page: 1 }
+}
+
+// A finished certificate error document is not a ready page.
+@export("walden_cert_page_ready_v1")
+pub fn cert_page_ready(ready: u32, interrupted: u32) -> u32 {
+    let open = interrupted == 0
+    page_flag(ready != 0 && open)
+}
+
+// After the warning lifts, a completed destination can be ready again.
+// A title that arrives after the load still uses this restoration.
+@export("walden_cert_restore_ready_v1")
+pub fn cert_restore_ready(ready: u32, cleared: u32, complete: u32) -> u32 {
+    let restored = cleared != 0 && complete != 0
+    page_flag(ready != 0 || restored)
+}
+
+// A finished allow or deny is remembered for this origin and feature.
+// An unanswered prompt is not a grant.
+@export("walden_permission_remember_v1")
+pub fn permission_remember(action: u32) -> u32 {
+    page_flag(action == PERM_ALLOW || action == PERM_DENY)
+}

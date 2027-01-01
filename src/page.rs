@@ -3,15 +3,23 @@ use crate::{
     Wake,
     desktop::{self, Area, Graphics, Result},
     media,
-    model::{self, Id, PendingFrame, Surface, document, timing, web_url},
+    model::{self, Id, PendingFrame, Surface, document, page_security, timing, web_url},
     network::Shield,
     store::Link,
 };
 use servo::{
     JSValue, LoadStatus, NavigationRequest, PermissionRequest, RenderingContext, Servo,
-    WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
+    TraversalId, WebResourceLoad, WebView, WebViewBuilder, WebViewDelegate,
 };
-use std::{cell::Cell, rc::Rc, time::Instant};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Instant,
+};
+
+// Servo reports link hovers as status text. This value starts with U+0001,
+// which a page cannot put in a URL, and only the engine patch sends it.
+const TLS_FAILURE: &str = "\u{1}walden-certificate-failure";
 use url::Url;
 use winit::{
     dpi::{LogicalSize, PhysicalPosition},
@@ -38,6 +46,11 @@ struct Delegate {
     frames: Cell<u64>,
     frame_generation: Cell<u64>,
     generation: Cell<u64>,
+    tls_failed: Cell<bool>,
+    cover: Cell<bool>,
+    load_generation: Cell<u64>,
+    trip: RefCell<Option<TraversalId>>,
+    trip_done: RefCell<Option<TraversalId>>,
 }
 
 impl Delegate {
@@ -56,6 +69,8 @@ impl Delegate {
     fn requested(&self) {
         // Invalidate JS callbacks synchronously, before Servo sends Started.
         self.generation.set(document::token());
+        self.load_generation.set(0);
+        self.tls_failed.set(false);
         if self.notices.get().is_some_and(|n| n.crashed == 0) {
             self.notices.set(None);
         }
@@ -84,21 +99,40 @@ impl WebViewDelegate for Delegate {
         let started = matches!(status, LoadStatus::Started);
         if started {
             self.generation.set(document::token());
+            self.tls_failed.set(false);
+        }
+        if !matches!(status, LoadStatus::Complete) {
+            self.load_generation.set(self.generation.get());
         }
         self.notice(|n| {
             n.status = 1;
             n.started |= u32::from(started);
         });
     }
+    fn notify_traversal_complete(&self, _: WebView, traversal_id: TraversalId) {
+        // A restore can stay Complete. The matching traversal is what finishes it.
+        *self.trip_done.borrow_mut() = Some(traversal_id);
+        self.notice(|n| n.history = 1);
+    }
     fn notify_crashed(&self, _: WebView, _: String, _: Option<String>) {
         self.generation.set(document::token());
         self.notice(|n| n.crashed = 1);
     }
+    fn notify_status_text_changed(&self, _: WebView, status: Option<String>) {
+        if status.as_deref() == Some(TLS_FAILURE) {
+            self.tls_failed.set(true);
+            self.notice(|n| n.status = 1);
+        }
+    }
     fn request_permission(&self, _: WebView, request: PermissionRequest) {
-        request.deny()
+        // Servo 0.9.0 does not name the requesting document. Deny.
+        let _ = page_security::permission_requester(false);
+        request.deny();
     }
     fn request_navigation(&self, _: WebView, request: NavigationRequest) {
-        if web_url(&request.url) || request.url.as_str() == "about:blank" {
+        if page_security::cert_block(request.url.as_str()) {
+            request.deny()
+        } else if web_url(&request.url) || request.url.as_str() == "about:blank" {
             request.allow()
         } else {
             request.deny()
@@ -107,6 +141,12 @@ impl WebViewDelegate for Delegate {
     fn load_web_resource(&self, view: WebView, load: WebResourceLoad) {
         // The main request is the boundary for this document, including
         // reloads where Servo may omit the Started notification altogether.
+        if page_security::cert_block(load.request().url.as_url().as_str()) {
+            let url = load.request().url.as_url().clone();
+            load.intercept(servo::WebResourceResponse::new(url))
+                .cancel();
+            return;
+        }
         if load.request().is_for_main_frame {
             self.blocked.set(0);
         }
@@ -176,6 +216,11 @@ impl Page {
             frames: Cell::new(0),
             frame_generation: Cell::new(0),
             generation: Cell::new(document::token()),
+            tls_failed: Cell::new(false),
+            cover: Cell::new(false),
+            load_generation: Cell::new(0),
+            trip: RefCell::new(None),
+            trip_done: RefCell::new(None),
         });
         let view = WebViewBuilder::new(servo, gfx.clone())
             .url(url)
@@ -207,6 +252,35 @@ impl Page {
     }
     pub fn frames(&self) -> u64 {
         self.delegate.frames.get()
+    }
+    pub fn set_cover(&self, cover: bool) {
+        self.delegate.cover.set(cover);
+    }
+    pub fn cert_seen(&self, latched: bool) -> bool {
+        let url = self.view.url();
+        page_security::cert_seen(
+            self.delegate.tls_failed.get(),
+            url.as_ref().map_or("", |url| url.as_str()),
+            latched,
+        )
+    }
+    pub fn load_generation(&self) -> u64 {
+        self.delegate.load_generation.get()
+    }
+    pub fn note_load(&self) {
+        self.delegate.load_generation.set(self.generation());
+    }
+    pub fn watch_trip(&self, id: TraversalId) {
+        *self.delegate.trip.borrow_mut() = Some(id);
+        *self.delegate.trip_done.borrow_mut() = None;
+    }
+    pub fn trip_done(&self) -> bool {
+        let trip = self.delegate.trip.borrow();
+        trip.is_some() && *trip == *self.delegate.trip_done.borrow()
+    }
+    pub fn clear_trip(&self) {
+        *self.delegate.trip.borrow_mut() = None;
+        *self.delegate.trip_done.borrow_mut() = None;
     }
     pub fn can_sample(&self, link: &Link) -> bool {
         self.ready && matches!(self.view.load_status(), LoadStatus::Complete) && self.at_link(link)
@@ -266,14 +340,14 @@ impl Page {
         self.delegate.requested();
         self.view.load(url);
     }
-    pub fn history(&mut self, back: bool) {
+    pub fn history(&mut self, back: bool) -> TraversalId {
         // Invalidate pending borrows before the first asynchronous notice.
         // Fragment history need not trigger another load notification.
         self.delegate.requested();
         if back {
-            self.view.go_back(1);
+            self.view.go_back(1)
         } else {
-            self.view.go_forward(1);
+            self.view.go_forward(1)
         }
     }
     pub fn reload(&mut self) {
@@ -290,7 +364,7 @@ impl Page {
             id: self.delegate.id,
             visible: self.visible.into(),
             floating: self.pip.is_some().into(),
-            hidden: self.pip_hidden.into(),
+            hidden: (self.pip_hidden || self.delegate.cover.get()).into(),
             width: size.width,
             height: size.height,
             area: self.area,

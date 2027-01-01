@@ -30,7 +30,7 @@ pub struct VisualNode {
     // retain their full range, even on a compact rail.
     kind: u8 = 0
     role: u8 = 0
-    // Literal, tab title, address, space name, initial, or status message.
+    // Literal, tab title, address, space name, initial, status message, or permission origin.
     source: u8 = 0
     enabled: u8 = 1
     bounds: VisualRect = VisualRect {}
@@ -429,8 +429,12 @@ priv fn visual_content_scene(mut pen: VisualPen, state: Session, input: VisualIn
     } else if frame.surface == 3 {
         pen.nodes.push(VisualNode { kind: 8, bounds: r, radius: 14 })
         let center = visual_point(r.x + r.w / 2.0, r.y + r.h / 2.0 - 21.0)
-        let label = pen.span("Não foi possível abrir a página")
+        let label = pen.span(if input.cert != 0 { "O certificado deste site não é válido" } else { "Não foi possível abrir a página" })
         pen.nodes.push(VisualNode { kind: 5, bounds: center, label, size: 19.0, ink: c.foreground })
+        let origin = visual_rect(r.x + 24.0, center.y + 28.0, r.w - 48.0, 22.0)
+        pen.nodes.push(VisualNode {
+            kind: 5, bounds: origin, source: if frame.masked == 0 { 2 } else { 0 }, size: 14.0, ink: c.dim
+        })
         pen.primary(frame.primary, "Tentar novamente", VisualRoute { code: LEAVE_RELOAD })
     } else {
         pen.plate(r, 14, c.white, 0)

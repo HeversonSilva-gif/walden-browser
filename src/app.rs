@@ -2,7 +2,7 @@ use crate::{
     Wake, Waker, agent,
     desktop::{self, Area, Result},
     input, media,
-    model::{self, Action, Id, Panel, domain, op, suspension, timing},
+    model::{self, Action, Id, Panel, domain, op, page_security, suspension, timing},
     network::Shield,
     page::{Capture, Page},
     smoke::Smoke,
@@ -10,7 +10,7 @@ use crate::{
     ui::{Command, Info, Interface},
     window::Shell,
 };
-use servo::{Servo, ServoBuilder};
+use servo::{LoadStatus, Servo, ServoBuilder};
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -229,6 +229,12 @@ impl Browser {
 
     fn sync(&mut self) {
         self.surfaces.clear();
+        for (id, page) in &self.views {
+            let info = self.ui.pages.get(id);
+            let cover =
+                info.is_some_and(|info| page_security::cover(info.failed || info.cert, false));
+            page.set_cover(cover);
+        }
         self.surfaces.extend(self.views.values().map(Page::surface));
         let corner = self
             .ui
@@ -373,6 +379,7 @@ impl Browser {
                     .opts(servo::Opts {
                         multiprocess: true,
                         temporary_storage: true,
+                        ignore_certificate_errors: false,
                         ..Default::default()
                     })
                     .preferences(prefs)
@@ -447,6 +454,14 @@ impl Browser {
         let Some(info) = self.ui.pages.get_mut(&id) else {
             return;
         };
+        if info.cert && info.cert_from_gen == 0 {
+            info.cert_from_gen = page.generation();
+        }
+        if info.cert && !info.cert_wait && signal.revoke != 0 {
+            info.cert_nav = page.generation();
+            info.cert_load = false;
+            info.cert_restored = false;
+        }
         if signal.blank != 0 {
             *info = Info {
                 url: "about:blank".into(),
@@ -466,10 +481,6 @@ impl Browser {
         {
             info.title = title.chars().take(220).collect()
         }
-        if plan.history != 0 {
-            info.back = page.view.can_go_back();
-            info.forward = page.view.can_go_forward();
-        }
         if plan.load != 0 {
             page.ready = signal.ready != 0;
             page.ready_generation = plan.ready_generation;
@@ -477,6 +488,82 @@ impl Browser {
             if info.loading && info.background.is_some() {
                 info.background = Some(Instant::now());
             }
+        }
+        let settled = matches!(
+            page.view.load_status(),
+            LoadStatus::Complete | LoadStatus::Stopped
+        );
+        if info.cert_wait || info.cert && signal.revoke != 0 {
+            let current = page.generation();
+            info.cert_load |= page_security::cert_loaded(
+                settled,
+                page.load_generation(),
+                current,
+                info.cert_from_gen,
+            );
+            info.cert_restored |= page_security::cert_restored(
+                info.cert_load,
+                page.trip_done(),
+                current,
+                info.cert_from_gen,
+            );
+            info.cert_nav = page_security::cert_adopt(
+                info.cert_nav,
+                current,
+                info.cert_load || info.cert_restored,
+            );
+        }
+        let arrived = page_security::cert_finished(
+            info.cert_nav,
+            page.generation(),
+            settled,
+            info.cert_load,
+            info.cert_restored,
+        );
+        info.cert_wait =
+            page_security::cert_wait(info.cert_wait, info.cert, signal.revoke != 0, arrived);
+        let https = page.view.url().is_some_and(|url| url.scheme() == "https");
+        let finished = !info.cert_wait;
+        let cert = page.cert_seen(page_security::cert_latch(info.cert, finished));
+        let mut revealed = false;
+        if !cert && info.cert {
+            info.cert = false;
+            info.failed = false;
+            info.cert_wait = false;
+            info.cert_load = false;
+            info.cert_restored = false;
+            info.cert_nav = 0;
+            info.cert_from_gen = 0;
+            page.clear_trip();
+            page.ready = page_security::cert_restore_ready(page.ready, true, settled);
+            if page.ready {
+                page.ready_generation = page.generation();
+            }
+            revealed = true;
+        }
+        let tls = page_security::tls(https || cert, !cert, false);
+        if tls.action != 0 {
+            if tls.keep_origin != 0
+                && let Some(url) = page.view.url().filter(model::web_url)
+            {
+                info.url = url.into();
+            }
+            info.failed = true;
+            info.cert = true;
+            if info.cert_from_gen == 0 {
+                info.cert_from_gen = page.generation();
+            }
+            info.loading = false;
+            page.ready = page_security::cert_page_ready(page.ready, true);
+            drop((page, info));
+            self.pending.layout = true;
+            self.pending.redraw = true;
+            self.return_pip(id);
+            return;
+        }
+        if plan.history != 0 {
+            info.back = page.view.can_go_back();
+            info.forward = page.view.can_go_forward();
         }
         if plan.forget_resume != 0 {
             page.resume = None;
@@ -515,6 +602,10 @@ impl Browser {
                     egui::TextureOptions::LINEAR,
                 ));
             }
+        }
+        drop((page, info));
+        if revealed {
+            self.pending.layout = true;
         }
         self.pending.redraw = true;
     }

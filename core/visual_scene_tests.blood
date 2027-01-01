@@ -132,13 +132,32 @@ test "feedback belongs to the native layer and return-video always names the sou
     assert parts[scene.count - 1].source == 5
     input.floating = 0
     input.has_message = 0
-    let error = visual_scene(session, input, visual_plan(session, input), tabs, mut parts, mut text)
+    input.cert = 1
+    let plan = visual_plan(session, input)
+    let error = visual_scene(session, input, plan, tabs, mut parts, mut text)
     let action = parts[error.count - 1]
     assert action.kind == 17 && action.route.code == LEAVE_RELOAD
     assert visual_string(text, action.label) == "Tentar novamente"
-    let inconsistent = visual_plan(session, input)
+    for i in error.toolbar_end..error.count {
+        assert parts[i].source != 2
+    }
     session.presentation = 0
+    let shown = visual_plan(session, input)
+    let open = visual_scene(session, input, shown, tabs, mut parts, mut text)
+    let visible = false
+    for i in open.toolbar_end..open.count {
+        let part = parts[i]
+        if part.source == 2 {
+            visible = true
+            assert part.bounds.y + part.bounds.h <= shown.primary.y
+        }
+    }
+    assert visible
+    input.cert = 0
+    let inconsistent = visual_plan(session, input)
+    session.presentation = 1
     assert visual_scene(session, input, inconsistent, tabs, mut parts, mut text).ok == 0
+    session.presentation = 0
 }
 
 test "a native event cannot activate a disabled tool, an empty home search or a stale grip" {

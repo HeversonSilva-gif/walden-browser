@@ -126,9 +126,22 @@ fn main() -> Result<(), String> {
             .filter(|t| !t.is_empty() && t.len() <= 512 && args.next().is_none())
             .ok_or("Parâmetros do processo de conteúdo inválidos")?;
         isolation::restrict_content().map_err(|e| format!("Falha na proteção do processo. {e}"))?;
+        // Provas da PoC AppContainer (Entrega 1): inofensivas fora do caminho
+        // experimental e inofensivas mesmo dentro dele.
+        isolation::poc_provas_conteudo();
         servo::run_content_process(token);
         return Ok(());
     }
+    // Interface: garante ao AppContainer do conteúdo a leitura/execução da
+    // pasta de instalação (Frente A, Entrega 2) antes de qualquer lançamento.
+    // A falha fica registrada e segue: em C:\Program Files a concessão nem é
+    // necessária ("Todos os pacotes de aplicativos" já lê por herança); se o
+    // conteúdo não subir, o tempo limite do canal de bootstrap mostra o erro.
+    isolation::conceder_leitura_instalacao();
+    // Publica o descritor de segurança do canal de bootstrap (IpcOneShotServer
+    // do ipc-channel remendado): dá ao contêiner do conteúdo leitura/gravação
+    // no pipe, sem o que o canal responde 0x80070005 ao conteúdo.
+    isolation::publicar_sdl_do_canal();
     let event_loop = EventLoop::<Wake>::with_user_event()
         .build()
         .map_err(|e| e.to_string())?;

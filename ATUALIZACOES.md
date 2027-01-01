@@ -12,6 +12,10 @@ Quando o pacote fica pronto, termine seu trabalho e feche o navegador normalment
 
 A versão 0.1.0 não tinha iniciador. Para migrar dela, feche o programa e extraia o novo portátil em outra pasta, sem mesclar as DLLs. O perfil do Windows fica em local separado.
 
+### Isolamento do conteúdo
+
+O desenho desta versão é que os processos que renderizam páginas nasçam dentro de um AppContainer do Windows: não ler o perfil (protegido pela DPAPI), não gravar na pasta de instalação e não iniciar programas; o que a interface serve em nome deles é decisão do núcleo Blood. A execução em Windows x64 ainda não confirmou o comportamento: o resultado segue **não confirmado**, e os passos de reprodução estão em [VALIDACAO.md](VALIDACAO.md).
+
 ### De onde vêm os pacotes
 
 | Configuração do portátil | Comportamento |

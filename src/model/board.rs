@@ -788,7 +788,8 @@ pub fn seconds(value: Option<f64>) -> u64 {
     value
         .filter(|s| crate::media::valid_time(*s))
         .map_or(u64::MAX, |s| s as u64)
-}#[cfg(test)]
+}
+#[cfg(test)]
 mod search_tests {
     use super::*;
     use crate::store::{Link, Note, Profile, Research};
@@ -925,11 +926,27 @@ mod search_tests {
         hidden.presentation = 1;
         assert!(
             cache
-                .catalog(&hidden, "nevoa", std::iter::empty(), &profile, &[], &[], &[])
+                .catalog(
+                    &hidden,
+                    "nevoa",
+                    std::iter::empty(),
+                    &profile,
+                    &[],
+                    &[],
+                    &[]
+                )
                 .is_none()
         );
         let same = cache
-            .catalog(&state, " nevoa ", std::iter::empty(), &profile, &[], &[], &[])
+            .catalog(
+                &state,
+                " nevoa ",
+                std::iter::empty(),
+                &profile,
+                &[],
+                &[],
+                &[],
+            )
             .unwrap();
         assert!(Rc::ptr_eq(&first, &same));
 
@@ -975,22 +992,54 @@ mod search_tests {
             selected: 0,
         });
         let hit = cache
-            .catalog(&state, "РАДУГА trilha", std::iter::empty(), &profile, &[], &[], &[])
+            .catalog(
+                &state,
+                "РАДУГА trilha",
+                std::iter::empty(),
+                &profile,
+                &[],
+                &[],
+                &[],
+            )
             .unwrap();
         assert_eq!((hit.rows[4].style, hit.rows[4].action), (5, 0));
         profile.sessions[0].pinned = 2;
         let corrupt = cache
-            .catalog(&state, "Estudos", std::iter::empty(), &profile, &[], &[], &[])
+            .catalog(
+                &state,
+                "Estudos",
+                std::iter::empty(),
+                &profile,
+                &[],
+                &[],
+                &[],
+            )
             .unwrap();
         assert!(corrupt.rows.iter().all(|r| r.widget != 18));
         profile.sessions[0].pinned = 1;
         let valid = cache
-            .catalog(&state, "Estudos", std::iter::empty(), &profile, &[], &[], &[])
+            .catalog(
+                &state,
+                "Estudos",
+                std::iter::empty(),
+                &profile,
+                &[],
+                &[],
+                &[],
+            )
             .unwrap();
         assert!(valid.rows.iter().any(|r| r.widget == 18 && r.style == 5));
         profile.sessions[0].pages[0].space = 2;
         let mixed = cache
-            .catalog(&state, "Estudos", std::iter::empty(), &profile, &[], &[], &[])
+            .catalog(
+                &state,
+                "Estudos",
+                std::iter::empty(),
+                &profile,
+                &[],
+                &[],
+                &[],
+            )
             .unwrap();
         assert!(mixed.rows.iter().all(|r| r.widget != 18));
         assert!(cache.search.source.is_empty());

@@ -762,8 +762,13 @@ impl Interface {
             if item.style == 13 {
                 let tip = doc.text(item.other);
                 let revoked = !tip.is_empty()
-                    && self
-                        .control(ui, id.with(1), cells[1].translate(offset), tip, Close(name.as_ref()));
+                    && self.control(
+                        ui,
+                        id.with(1),
+                        cells[1].translate(offset),
+                        tip,
+                        Close(name.as_ref()),
+                    );
                 return revoked.then_some(1).or(toggled.then_some(0));
             }
             return toggled.then_some(0);

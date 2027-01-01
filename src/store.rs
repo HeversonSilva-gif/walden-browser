@@ -257,10 +257,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(with.permissions.len(), 2);
-        assert_eq!((with.permissions[0].origin.as_str(), with.permissions[0].feature, with.permissions[0].state),
-            ("https://exemplo.invalid", 1, 2));
-        assert_eq!((with.permissions[1].origin.as_str(), with.permissions[1].feature, with.permissions[1].state),
-            ("http://localhost:8000", 4, 1));
+        assert_eq!(
+            (
+                with.permissions[0].origin.as_str(),
+                with.permissions[0].feature,
+                with.permissions[0].state
+            ),
+            ("https://exemplo.invalid", 1, 2)
+        );
+        assert_eq!(
+            (
+                with.permissions[1].origin.as_str(),
+                with.permissions[1].feature,
+                with.permissions[1].state
+            ),
+            ("http://localhost:8000", 4, 1)
+        );
     }
 
     #[test]

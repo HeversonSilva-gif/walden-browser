@@ -12,7 +12,7 @@ use std::io;
 // Blood contract, named in historico_test.blood's header.
 pub(crate) const UNIT_BYTES: u32 = 192;
 
-#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub(crate) struct Entry {
     pub title: String,

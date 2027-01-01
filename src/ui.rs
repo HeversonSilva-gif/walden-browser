@@ -219,11 +219,7 @@ impl Interface {
         if crate::model::privado::decide(crate::model::privado::KIND_HISTORY, private).allow == 0 {
             return;
         }
-        if self.historico_sealed
-            || space == 0
-            || url.as_str().len() > 8192
-            || !web_url(url)
-        {
+        if self.historico_sealed || space == 0 || url.as_str().len() > 8192 || !web_url(url) {
             return;
         }
         // A duplicate of the newest record (a reload of the same page) is

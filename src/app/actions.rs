@@ -704,9 +704,7 @@ impl Browser {
     ) {
         // Uma resposta de vídeo para uma aba privada não abre janela: a
         // decisão é da regra; o host devolve o vídeo à aba e nada flutua.
-        if self.ui.model.privado.is(id)
-            && privado::decide(privado::KIND_PIP, true).allow == 0
-        {
+        if self.ui.model.privado.is(id) && privado::decide(privado::KIND_PIP, true).allow == 0 {
             if let Some(p) = self.views.get(&id) {
                 p.script(media::restore(ticket));
             }

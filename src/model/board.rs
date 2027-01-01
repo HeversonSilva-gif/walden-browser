@@ -694,9 +694,7 @@ impl Cache {
             items: 0,
             fields: 0,
         };
-        let overflow = snapshot
-            .collect(tabs, profile, recent, history)
-            .is_none();
+        let overflow = snapshot.collect(tabs, profile, recent, history).is_none();
         let changed = snapshot.finish(overflow);
         if !changed && let Some(document) = &cache.document {
             return Some(document.clone());
@@ -953,7 +951,14 @@ mod search_tests {
             selected: 0,
         });
         let hit = cache
-            .catalog(&state, "РАДУГА trilha", std::iter::empty(), &profile, &[], &[])
+            .catalog(
+                &state,
+                "РАДУГА trilha",
+                std::iter::empty(),
+                &profile,
+                &[],
+                &[],
+            )
             .unwrap();
         assert_eq!((hit.rows[4].style, hit.rows[4].action), (5, 0));
         profile.sessions[0].pinned = 2;

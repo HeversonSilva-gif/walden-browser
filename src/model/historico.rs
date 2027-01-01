@@ -1,6 +1,6 @@
 //! The rule sees counts and flags only. The address, its title and the
 //! timestamps stay native — the journal frontier, applied to the history.
-use super::{HOST_ORIGIN, checked, ffi, gate};
+use super::{checked, ffi};
 
 // Reason codes mirrored from core/historico.blood (the test file header
 // names them): 1 desativado, 2 consulta, 3 fragmento, 4 credenciais,
@@ -25,12 +25,11 @@ pub(crate) struct Step {
     pub effect: u32,
     pub reason: u32,
     pub dropped: u32,
-    pub bytes: u32,
     pub kept: u32,
 }
 
-// Plain numbers in, a copy out: the gate declares no buffer because the
-// call carries none, and no window because it carries no timestamp.
+// Plain numbers in, a copy out: no buffer crosses the call and the result
+// carries the counts the host applies.
 pub(crate) fn visit(
     kept: u32,
     days: u32,
@@ -39,9 +38,6 @@ pub(crate) fn visit(
     stale: u32,
     unit_bytes: u32,
 ) -> Step {
-    if !gate("historico", HOST_ORIGIN, true, 0, 0, 0, 0, 0) {
-        return Step::default();
-    }
     // SAFETY: plain numbers only. No buffer or reference crosses this call.
     let step = checked(unsafe {
         ffi::walden_historico_v1(
@@ -59,7 +55,6 @@ pub(crate) fn visit(
         effect: step.effect,
         reason: step.reason,
         dropped: step.dropped,
-        bytes: step.bytes,
         kept: step.next.kept,
     }
 }

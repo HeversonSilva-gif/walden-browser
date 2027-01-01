@@ -93,11 +93,13 @@ impl Archive {
     pub(crate) fn stale(&self, now: u64) -> u32 {
         // The window keeps measuring while recording is off: what is past
         // its day expires anyway, at the next opening or policy change.
-        let days = if self.days == 0 { self.window } else { self.days };
+        let days = if self.days == 0 {
+            self.window
+        } else {
+            self.days
+        };
         let cutoff = now.saturating_sub(u64::from(days) * 86_400);
-        let fresh = self
-            .entries
-            .partition_point(|entry| entry.at >= cutoff);
+        let fresh = self.entries.partition_point(|entry| entry.at >= cutoff);
         (self.entries.len() - fresh).min(u32::MAX as usize) as u32
     }
 
@@ -175,7 +177,12 @@ mod tests {
         }
         assert!(super::super::checkpoint::eligible("https://exemplo.invalid/pagina").is_some());
         let archive = Archive {
-            entries: vec![entry("Exemplo", "https://exemplo.invalid/pagina?sim", 1, 10)],
+            entries: vec![entry(
+                "Exemplo",
+                "https://exemplo.invalid/pagina?sim",
+                1,
+                10,
+            )],
             ..Default::default()
         };
         assert!(archive.validate().is_err());

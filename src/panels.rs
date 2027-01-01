@@ -875,14 +875,16 @@ impl Interface {
                 .entries
                 .get(index)
                 .filter(|e| e.space == state.space)
-                .map(|e| Command::Follow(crate::store::Link {
-                    title: e.title.clone(),
-                    url: e.url.clone(),
-                    space: e.space,
-                    scroll: 0,
-                    seconds: None,
-                    video: None,
-                })),
+                .map(|e| {
+                    Command::Follow(crate::store::Link {
+                        title: e.title.clone(),
+                        url: e.url.clone(),
+                        space: e.space,
+                        scroll: 0,
+                        seconds: None,
+                        video: None,
+                    })
+                }),
             103 => Some(Command::Restore(index, None)),
             op::RECOVER | op::FORGET => Some(Command::Act(Action(route.code, id))),
             106 | 107 if slot == 2 => Some(Command::Control(route.code, id)),

@@ -901,27 +901,40 @@ CONSTELLATION_PATCH = {
             WALDEN_APPCONTAINER + "\nimpl CommandMethods for process::Command {",
         ),
     ],
-    # Walden: the spawn error arrives before the pipeline is registered, so
-    # handle_send_error would ignore it (unknown Pipeline) and only log —
-    # the tab would stay blank after the 30 s accept timeout. Surface the
-    # failure in the webview instead, like a panic would.
+    # Walden: a falha de início do processo de conteúdo chega como SendError
+    # de get_or_create_event_loop_for_new_pipeline (o timeout de 30 s), não de
+    # Pipeline::spawn. handle_send_error a ignora (pipeline ainda não
+    # registrado) e a aba fica em branco; avise o embedder direto, como um
+    # panic faria.
     "constellation.rs": [
         (
-            """        let pipeline = match Pipeline::spawn(new_pipeline_info, event_loop, self, webview_hidden) {
-            Ok(pipeline) => pipeline,
+            """        let event_loop = match self.get_or_create_event_loop_for_new_pipeline(
+            webview_id,
+            parent_pipeline_id,
+            &load_data,
+            is_private,
+        ) {
+            Ok(event_loop) => event_loop,
             Err(error) => return self.handle_send_error(new_pipeline_id, error),
         };""",
-            """        let pipeline = match Pipeline::spawn(new_pipeline_info, event_loop, self, webview_hidden) {
-            Ok(pipeline) => pipeline,
+            """        let event_loop = match self.get_or_create_event_loop_for_new_pipeline(
+            webview_id,
+            parent_pipeline_id,
+            &load_data,
+            is_private,
+        ) {
+            Ok(event_loop) => event_loop,
             Err(error) => {
                 // Walden: the pipeline is not registered yet, so
                 // handle_send_error would ignore this error and the tab
-                // would stay blank. Show the failure notice instead.
-                return self.handle_panic_in_webview(
-                    webview_id,
-                    &format!("Pipeline spawn failed ({error})"),
-                    &None,
-                );
+                // would stay blank. Notify the embedder directly instead.
+                self.constellation_to_embedder_proxy
+                    .send(ConstellationToEmbedderMsg::Panic(
+                        webview_id,
+                        format!("Content process did not start ({error})"),
+                        None,
+                    ));
+                return;
             },
         };""",
         ),

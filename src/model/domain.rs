@@ -214,6 +214,7 @@ mod tests {
             CaptureFacts { serial: 0, ..facts },
             &mut pending,
             &mut rows,
+            true,
         );
         assert_eq!(
             (
@@ -224,7 +225,7 @@ mod tests {
             ),
             (0, 0, 1, 1)
         );
-        let applied = capture(state, reply, facts, &mut pending, &mut rows);
+        let applied = capture(state, reply, facts, &mut pending, &mut rows, true);
         assert_eq!(
             (
                 applied.commit,
@@ -234,7 +235,7 @@ mod tests {
             ),
             (1, 0, 0, 0)
         );
-        let twice = capture(state, reply, facts, &mut pending, &mut rows);
+        let twice = capture(state, reply, facts, &mut pending, &mut rows, true);
         assert_eq!((twice.commit, twice.update_position), (0, 0));
     }
 }

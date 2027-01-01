@@ -340,6 +340,10 @@ class PageSecurityTests(unittest.TestCase):
         motor = (ROOT / "scripts/motor.py").read_text(encoding="utf-8")
         self.assertIn("walden-certificate-failure", motor)
         self.assertIn("SslValidation", motor)
+        cleared = motor.find("EmbedderMsg::Status(window.webview_id(), None)")
+        signaled = motor.find("walden-certificate-failure")
+        self.assertGreater(cleared, 0)
+        self.assertLess(cleared, signaled)
 
 
 if __name__ == "__main__":

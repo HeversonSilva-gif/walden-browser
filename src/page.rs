@@ -331,9 +331,6 @@ impl Page {
     pub fn generation(&self) -> u64 {
         self.delegate.generation.get()
     }
-    pub fn instance(&self) -> u64 {
-        self.delegate.instance
-    }
     pub fn blocked(&self) -> u32 {
         self.delegate.blocked.get()
     }

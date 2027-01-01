@@ -122,6 +122,7 @@ PATCH = {
             """                NetworkError::SslValidation(reason, bytes) => {
                     if window.is_top_level() {
                         document.make_document_unsalvageable();
+                        document.send_to_embedder(EmbedderMsg::Status(window.webview_id(), None));
                         document.send_to_embedder(EmbedderMsg::Status(
                             window.webview_id(),
                             Some("\u0001walden-certificate-failure".to_owned()),

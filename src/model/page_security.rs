@@ -1,6 +1,10 @@
 //! Host adapter for Blood permission and TLS decisions. The host parses the
 //! URL, stores grants and applies the returned action. It never invents a
 //! bypass for a failed certificate.
+//!
+//! The window denies every page permission until Servo names the origin.
+//! The grant helpers stay compiled for the tests and the ABI.
+#![allow(dead_code)]
 use super::{checked, ffi};
 
 pub use ffi::{walden_PageDecision as Decision, walden_PageGrant as Grant};

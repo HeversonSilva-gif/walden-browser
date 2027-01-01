@@ -473,6 +473,19 @@ impl Page {
         self.gfx.present();
         true
     }
+    // A captura imediata do quadro visível — o mesmo caminho do snapshot
+    // (pinta e lê o quadro antes de apresentar), para a exportação como
+    // imagem: o quadro vem do momento do pedido, e nada aqui espera a
+    // prontidão do documento (um quadro cancelado pelo escudo nunca
+    // terminaria a espera).
+    pub fn capture(&self) -> Option<image::RgbaImage> {
+        let frames = self.frames();
+        if !self.visible || frames == 0 || self.gfx.make_current().is_err() {
+            return None;
+        }
+        self.view.paint();
+        desktop::frame(self.gfx.as_ref())
+    }
     pub fn script(&self, script: impl ToString) {
         self.view.evaluate_javascript(script, |_| {});
     }

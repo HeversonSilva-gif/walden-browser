@@ -898,30 +898,58 @@ impl Browser {
 
     // A captura é permitida pela regra (core/pagina_imagem.blood) antes do
     // diálogo: aba privada nega — nada toca o disco — e estado fora do
-    // contrato nega em falha fechada. O PNG vai para a pasta escolhida no
-    // diálogo, fora do perfil.
+    // contrato nega em falha fechada. O quadro é capturado antes do diálogo
+    // (o caminho imediato do snapshot), o diálogo abre em thread própria e
+    // o resultado — sucesso ou falha — volta como aviso na tela.
     pub(super) fn save_page_image(&mut self, id: Id) {
         let private = self.ui.model.privado.is(id);
         let live = self.views.contains_key(&id);
         let decision = pagina_imagem::decide(private, live);
         if decision.allow == 0 {
             if decision.reason == pagina_imagem::MOTIVO_PRIVADA {
-                self.ui.toast("O modo privado não salva páginas como imagem.");
+                self.ui
+                    .toast("O modo privado não salva páginas como imagem.");
             }
             return;
         }
         let Some(page) = self.views.get(&id) else {
             return;
         };
-        let suggested = pagina_imagem::file_name(page.view.page_title().as_deref());
-        let Some(path) = desktop::save_image(&page.window, &suggested) else {
-            return; // Cancelamento: nada acontece.
+        // Captura imediata: o quadro é do momento do pedido — nome e imagem
+        // saem da mesma página, e a captura não depende da prontidão do
+        // documento (um quadro cancelado pelo escudo nunca terminaria a
+        // espera da captura pedida depois do diálogo).
+        let Some(image) = page.capture() else {
+            self.ui.toast("Não consegui capturar a página agora.");
+            return;
         };
-        // Fonte: docs.rs/crate/servo/0.9.0/source/webview.rs — take_screenshot
-        // espera a prontidão do documento (load, imagens, fontes) e devolve um
-        // RgbaImage; sem rect, a captura é do viewport.
-        page.view
-            .take_screenshot(None, move |result| pagina_imagem::Export(path).save(result));
+        let suggested = pagina_imagem::file_name(page.view.page_title().as_deref());
+        let proxy = self.waker.0.clone();
+        let owner = desktop::hwnd(&page.window) as isize;
+        // O diálogo em thread própria: as outras abas e vídeos seguem
+        // vivos enquanto ele está aberto, e a imagem já capturada não
+        // depende do que a aba fizer depois.
+        let started = std::thread::Builder::new()
+            .name("walden-captura".into())
+            .spawn(move || {
+                let Some(path) = desktop::save_image(owner, &suggested) else {
+                    return; // Cancelamento: nada acontece (nem aviso).
+                };
+                let message = match pagina_imagem::Export(path.clone()).save(image) {
+                    Ok(()) => match path.file_name().and_then(|n| n.to_str()) {
+                        Some(name) => format!("Captura da página gravada como {name}."),
+                        None => "Captura da página gravada.".into(),
+                    },
+                    Err(e) => {
+                        eprintln!("walden: falha ao gravar a captura: {e}");
+                        "Não consegui gravar a captura da página.".into()
+                    }
+                };
+                let _ = proxy.send_event(Wake::Exported(message));
+            });
+        if started.is_err() {
+            self.ui.toast("Não consegui abrir o diálogo de captura.");
+        }
     }
 }
 

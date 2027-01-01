@@ -136,8 +136,8 @@ test "video menu has bounded output and preserves playback order" {
     menu.floating = 1
     assert domain_menu(menu, mut items) == 5 && items[0] == MENU_RETURN
     menu.video = 0
-    assert domain_menu(menu, mut items) == 4 && items[0] == MENU_NOTE && items[1] == MENU_BACK
-    assert items[2] == MENU_RELOAD && items[3] == MENU_COPY
+    assert domain_menu(menu, mut items) == 5 && items[0] == MENU_NOTE && items[1] == MENU_BACK
+    assert items[2] == MENU_RELOAD && items[3] == MENU_COPY && items[4] == MENU_SAVE_IMAGE
 }
 
 test "context notes preserve a draft and select before capturing a different page" {

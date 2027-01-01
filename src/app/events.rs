@@ -317,6 +317,11 @@ impl Browser {
                 self.float(events, id, g, ticket, pedido_ns, ok)
             }
             Wake::Located(event, text) => self.locate_event(event, text),
+            Wake::Exported(text) => {
+                // Sucesso e falha aparecem na tela (a release não tem
+                // console); cancelar não emite evento nenhum.
+                self.ui.toast(text)
+            }
             Wake::Captured(id, g, kind, link) => self.captured(events, id, g, kind, link),
             Wake::Selection(id, generation, ticket, pedido_ns, text) => self.exchange(
                 model::LocalEvent {

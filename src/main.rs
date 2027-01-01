@@ -55,6 +55,10 @@ enum Wake {
     Captured(Id, u64, Capture, store::Link),
     Located(model::locate::Event, String),
     Updated(updates::Report, bool),
+    // O resultado da exportação da página como imagem (diálogo gravou em
+    // thread própria): o aviso sai na tela quando o laço da interface
+    // recebe o evento — a release não tem console.
+    Exported(String),
 }
 
 #[derive(Clone)]

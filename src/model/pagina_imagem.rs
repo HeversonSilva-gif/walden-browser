@@ -21,9 +21,8 @@ pub(crate) fn decide(private: bool, live: bool) -> Decision {
         return Decision::default();
     }
     // SAFETY: plain numbers only. No buffer or reference crosses this call.
-    let decision = checked(unsafe {
-        ffi::walden_pagina_imagem_v1(u32::from(private), u32::from(live))
-    });
+    let decision =
+        checked(unsafe { ffi::walden_pagina_imagem_v1(u32::from(private), u32::from(live)) });
     // A falha fechada por estado fora do contrato não pode ficar calada.
     if decision.allow == 0 && decision.reason != MOTIVO_PRIVADA {
         eprintln!(
@@ -59,26 +58,16 @@ pub(crate) fn file_name(title: Option<&str>) -> String {
     name
 }
 
-// O coletor da captura assíncrona: o PNG vai exatamente para o caminho
-// escolhido no diálogo — nunca para o perfil. Teste do caminho, não da
-// captura: o comportamento real do `take_screenshot` só se observa em
-// Windows (fonte: docs.rs/crate/servo/0.9.0/source/webview.rs — sem rect,
-// a captura é do viewport).
+// O coletor da captura: o PNG vai exatamente para o caminho escolhido no
+// diálogo — nunca para o perfil. O formato é fixo (PNG): a extensão
+// digitada não escolhe o codificador — gravar por cima de um .jpg abria o
+// arquivo zerado e só depois o codificador recusava a transparência. O
+// resultado volta para o aviso na tela (a release não tem console).
 pub(crate) struct Export(pub(crate) std::path::PathBuf);
 
 impl Export {
-    pub(crate) fn save(&self, result: Result<servo::RgbaImage, servo::ScreenshotCaptureError>) {
-        match result {
-            Ok(image) => {
-                if let Err(e) = image.save(&self.0) {
-                    eprintln!(
-                        "walden: falha ao gravar a captura em {}: {e}",
-                        self.0.display()
-                    );
-                }
-            }
-            Err(e) => eprintln!("walden: a captura da página falhou: {e:?}"),
-        }
+    pub(crate) fn save(&self, image: image::RgbaImage) -> Result<(), String> {
+        image::save_with_format(&self.0, image, image::ImageFormat::Png).map_err(|e| e.to_string())
     }
 }
 
@@ -116,11 +105,16 @@ mod tests {
         std::fs::create_dir_all(&profile).unwrap();
 
         let path = chosen.join("pagina.png");
-        Export(path.clone()).save(Ok(servo::RgbaImage::new(2, 2)));
+        Export(path.clone())
+            .save(servo::RgbaImage::new(2, 2))
+            .unwrap();
 
         // O PNG escolhido existe e começa com a assinatura do formato.
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(&bytes[..8], &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+        assert_eq!(
+            &bytes[..8],
+            &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]
+        );
         // O perfil não recebeu arquivo nenhum.
         assert!(std::fs::read_dir(&profile).unwrap().next().is_none());
 
@@ -129,8 +123,14 @@ mod tests {
 
     #[test]
     fn the_suggested_name_stays_a_valid_windows_file_name() {
-        assert_eq!(file_name(Some("Documentação: Walden")), "Documentação Walden.png");
-        assert_eq!(file_name(Some("a/b\\c*d?e\"f<g>h|i")), "a b c d e f g h i.png");
+        assert_eq!(
+            file_name(Some("Documentação: Walden")),
+            "Documentação Walden.png"
+        );
+        assert_eq!(
+            file_name(Some("a/b\\c*d?e\"f<g>h|i")),
+            "a b c d e f g h i.png"
+        );
         assert_eq!(file_name(None), "pagina.png");
         assert_eq!(file_name(Some("\\/:*?\"<>|")), "pagina.png");
     }

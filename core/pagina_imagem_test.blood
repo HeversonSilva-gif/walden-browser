@@ -27,6 +27,6 @@ test "out-of-contract facts fail closed" {
     assert pagina_imagem(4294967295, 4294967295).allow == 0
 }
 
-test "the reserved opcode range stays collision-free" {
+test "the pagina_imagem opcode is unique in the reserved range" {
     assert PAGINA_IMAGEM == 240
 }

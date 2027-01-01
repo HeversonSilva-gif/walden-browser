@@ -597,12 +597,10 @@ impl Browser {
         if id == 0 {
             return;
         }
-        // Fechar uma aba privada é descarte total: a decisão é da regra
-        // (tipo DISCARD) e a aplicação é do host — a marca sai do modelo e
-        // o webview cai com o drop_view acima.
-        if self.ui.model.privado.is(id)
-            && privado::decide(privado::KIND_DISCARD, true).allow != 0
-        {
+        // A marca de privada só sai quando a aba fecha: a decisão é da
+        // função pura release_discard (model/privado.rs), testada contra
+        // navegação, suspensão, queda da página e fechamento.
+        if let Some(id) = privado::release_discard(effects) {
             self.ui.model.privado.discard(id);
         }
         if effects.clear_find != 0 {

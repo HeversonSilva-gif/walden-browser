@@ -130,7 +130,8 @@ impl Area {
 /// do diálogo) devolve nenhum caminho, e nada é gravado.
 pub fn save_image(owner: isize, suggested: &str) -> Option<std::path::PathBuf> {
     use windows_sys::Win32::UI::Controls::Dialogs::{
-        GetSaveFileNameW, OFN_HIDEREADONLY, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+        GetSaveFileNameW, OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT,
+        OFN_PATHMUSTEXIST, OPENFILENAMEW,
     };
     // Filtro terminado em vazio duplo e extensão padrão vivem além da chamada.
     let filter: Vec<u16> = "Imagem PNG\0*.png\0\0".encode_utf16().collect();
